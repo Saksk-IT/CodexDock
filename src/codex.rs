@@ -1,0 +1,409 @@
+//! Local official Codex CLI adapter. Login and refresh use isolated account homes.
+use crate::model::{now, Access, Account, Contact};
+use crate::upstream::quota_from_protocol;
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout, Command},
+    time::timeout,
+};
+
+const HIDDEN: u32 = 0x08000000;
+pub fn cli() -> Result<PathBuf> {
+    if let Some(p) = env::var_os("CODEXDOCK_CLI")
+        .map(PathBuf::from)
+        .filter(|s| s.is_absolute() && s.is_file())
+    {
+        return Ok(p);
+    }
+    let dirs = env::var_os("PATH").unwrap_or_default();
+    let candidates: Vec<_> = env::split_paths(&dirs)
+        .filter(|s| s.is_absolute())
+        .map(|s| s.join("codex.exe"))
+        .filter(|s| s.is_file())
+        .collect();
+    if let Some(p) = candidates
+        .iter()
+        .find(|p| p.parent().is_some_and(|dir| dir.ends_with("resources")))
+    {
+        return Ok(p.clone());
+    }
+    // Explorer's PATH may lack the CLI bundled with the Store app.
+    if let Some(p) = find_packaged_cli() {
+        return Ok(p);
+    }
+    candidates
+        .into_iter()
+        .next()
+        .context("没有找到 Codex。请安装 Codex 桌面版，或设置 CODEXDOCK_CLI")
+}
+fn find_packaged_cli() -> Option<PathBuf> {
+    let root = crate::launch::package::installed_root().ok()??;
+    let cli = root.join("app/resources/codex.exe");
+    (cli.is_absolute() && cli.is_file()).then_some(cli)
+}
+fn command(exe: &Path, home: &Path) -> Result<Command> {
+    std::fs::create_dir_all(home)?;
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(home)
+        .env("CODEX_HOME", home)
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(HIDDEN)
+        .kill_on_drop(true);
+    Ok(cmd)
+}
+
+struct Client {
+    child: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+    seq: u32,
+}
+impl Client {
+    async fn open(exe: &Path, home: &Path) -> Result<Self> {
+        let mut child = command(exe, home)?
+            .arg("app-server")
+            .spawn()
+            .context("无法启动官方 Codex 本地进程")?;
+        let lines = BufReader::new(child.stdout.take().context("无法读取 Codex 输出")?).lines();
+        let mut c = Self {
+            child,
+            lines,
+            seq: 0,
+        };
+        c.call("initialize",json!({"clientInfo":{"name":"codexdock","title":"CodexDock","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requestAttestation":false}})).await?;
+        c.send(json!({"method":"initialized"})).await?;
+        Ok(c)
+    }
+    async fn send(&mut self, request: Value) -> Result<()> {
+        let writer = self.child.stdin.as_mut().context("Codex 连接已关闭")?;
+        let mut encoded = serde_json::to_vec(&request)?;
+        encoded.push(10);
+        writer.write_all(&encoded).await?;
+        writer.flush().await?;
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<Value> {
+        let line = self.lines.next_line().await?.context("Codex 已关闭连接")?;
+        serde_json::from_str(&line).context("Codex 本地协议格式不兼容")
+    }
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.seq += 1;
+        self.send(json!({"method":method,"id":self.seq,"params":params}))
+            .await?;
+        timeout(Duration::from_secs(22), async {
+            loop {
+                let response = self.recv().await?;
+                if response["id"] != self.seq {
+                    continue;
+                }
+                if let Some(err) = response.get("error") {
+                    let msg = err["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if msg.contains("401")
+                        || msg.contains("not authenticated")
+                        || msg.contains("login required")
+                        || msg.contains("invalid_grant")
+                        || msg.contains("refresh_token_expired")
+                        || msg.contains("refresh_token_reused")
+                        || msg.contains("refresh_token_invalidated")
+                        || msg.contains("invalid_refresh_token")
+                        || msg.contains("refresh token was revoked")
+                        || msg.contains("refresh token has expired")
+                    {
+                        bail!("登录已失效")
+                    }
+                    bail!("Codex 请求未完成（{}）", method)
+                }
+                return Ok(response["result"].clone());
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("连接超时，请重试"))?
+    }
+    async fn authorize(&mut self) -> Result<()> {
+        let response = self
+            .call("account/login/start", json!({"type":"chatgpt"}))
+            .await?;
+        let url = response["authUrl"]
+            .as_str()
+            .context("未收到浏览器授权入口")?;
+        ensure!(
+            url.starts_with("https://auth.openai.com/") || url.starts_with("https://chatgpt.com/"),
+            "无法确认官方授权入口"
+        );
+        let id = response["loginId"].as_str().context("授权未开始")?;
+        let edge = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .context("请安装 Microsoft Edge 后使用无痕授权")?;
+        std::process::Command::new(edge)
+            .args(["--inprivate", "--new-window", url])
+            .spawn()
+            .context("无法打开 Edge")?;
+        timeout(Duration::from_secs(240), async {
+            loop {
+                let r = self.recv().await?;
+                if r["method"] == "account/login/completed" && r["params"]["loginId"] == id {
+                    ensure!(r["params"]["success"] == true, "授权已取消或失败");
+                    return Ok(());
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("授权超时，请重试"))?
+    }
+}
+
+fn merge_limits(a: &mut Account, r: &Value) -> Result<()> {
+    let workspace = r["accountId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if let Some(workspace) = workspace {
+        ensure!(
+            a.workspace
+                .account_id
+                .as_deref()
+                .is_none_or(|id| id == workspace),
+            "返回的额度与当前工作区不匹配，请核对登录账号"
+        );
+    }
+    let mut snap = &r["rateLimitsByLimitId"]["codex"];
+    if snap.is_null() {
+        snap = &r["rateLimits"]
+    }
+    ensure!(snap.is_object(), "暂未返回额度");
+    a.quota = Some(quota_from_protocol(snap)?);
+    if let Some(workspace) = workspace {
+        a.workspace.account_id = Some(workspace.to_owned());
+    }
+    a.allowed = r["ordinaryUsageAllowed"].as_bool();
+    (a.cards, a.card_until) =
+        crate::credits::parse_reset_credits_snapshot(&r["rateLimitResetCredits"]);
+    a.updated = now();
+    Ok(())
+}
+#[derive(Debug, Clone)]
+pub enum Job {
+    Refresh,
+    Login,
+    Local,
+    Redeem(String),
+    Message { label: String, prompt: String },
+    Verify,
+}
+pub struct Update {
+    pub account: Account,
+    pub note: String,
+    pub reply: Option<(String, String)>,
+}
+pub async fn run(exe: &Path, root: &Path, mut account: Account, job: &Job) -> Result<Update> {
+    let local = matches!(job, Job::Local);
+    let home = if local {
+        env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))
+            .context("未找到本机 Codex 目录")?
+    } else {
+        account.home(root)
+    };
+    let refresh =
+        !matches!(job, Job::Login | Job::Local) && crate::transfer::refresh_due(&account, root)?;
+    let mut cli = Client::open(exe, &home).await?;
+    if matches!(job, Job::Login) {
+        cli.authorize().await?
+    }
+    let response = cli
+        .call("account/read", json!({"refreshToken":refresh}))
+        .await?;
+    let user = &response["account"];
+    if user.is_null() {
+        bail!("尚未登录，请在浏览器中授权")
+    }
+    ensure!(user["type"] == "chatgpt", "仅支持 ChatGPT 账号");
+    let email = user["email"]
+        .as_str()
+        .context("未返回邮箱，无法确认账号")?
+        .trim()
+        .to_lowercase();
+    let uid = response["userId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if local {
+        account = Account::new(Contact {
+            email,
+            plan: user["planType"].as_str().unwrap_or("").into(),
+            ..Default::default()
+        })?;
+        return Ok(Update {
+            account,
+            note: "已读取本机账号资料，绑定前请为独立目录授权".into(),
+            reply: None,
+        });
+    }
+    ensure!(
+        email == account.contact.email.to_lowercase()
+            && account.uid.as_ref().is_none_or(|v| uid.as_ref() == Some(v)),
+        "登录的账号不匹配，请重新授权"
+    );
+    account.uid = uid;
+    crate::transfer::sync_profile_identity(&mut account, root)?;
+    if let Some(workspace) = user["workspaceName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        account.workspace_name = Some(workspace.to_owned());
+    }
+    account.contact.plan = user["planType"].as_str().unwrap_or("未知").to_owned();
+    account.access = Access::Verified;
+    account.issue.clear();
+    let mut note = "已刷新账号".to_owned();
+    let mut reply = None;
+    if let Job::Redeem(key) = job {
+        let r = cli
+            .call(
+                "account/rateLimitResetCredit/consume",
+                json!({"idempotencyKey":key}),
+            )
+            .await?;
+        note = match r["outcome"].as_str() {
+            Some("reset") => "已使用重置卡",
+            Some("nothingToReset") => "当前无需重置",
+            Some("noCredit") => "无可用重置卡",
+            Some("alreadyRedeemed") => "此次重置已处理",
+            _ => bail!("未确认重置结果，请刷新后再检查"),
+        }
+        .into();
+    }
+    let limits = cli.call("account/rateLimits/read", Value::Null).await?;
+    merge_limits(&mut account, &limits)?;
+    if let Job::Message { label, prompt } = job {
+        if label == "提前唤醒" {
+            ensure!(
+                account.can_wake(),
+                "该账号已开始计时或额度不可用，本次没有发送"
+            );
+        }
+        ensure!(
+            account.allowed != Some(false)
+                && [false, true]
+                    .iter()
+                    .all(|&w| account.limit(w).is_none_or(|s| s.0 > 0)),
+            "额度暂不可用"
+        );
+        let output = run_test(exe, &home, root, prompt).await?;
+        reply = Some((label.clone(), output));
+        note = format!("{label}已完成");
+        if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
+            let _ = merge_limits(&mut account, &r);
+        }
+    }
+    if !matches!(job, Job::Verify) {
+        if let Ok(Ok(v)) = timeout(
+            Duration::from_secs(7),
+            cli.call("account/usage/read", json!({})),
+        )
+        .await
+        {
+            if let Some(rows) = v["dailyUsageBuckets"].as_array() {
+                account.daily = rows
+                    .iter()
+                    .filter_map(|r| {
+                        Some((
+                            r["startDate"].as_str()?.get(..10)?.to_owned(),
+                            r["tokens"].as_u64()?,
+                        ))
+                    })
+                    .collect();
+            }
+        }
+    }
+    Ok(Update {
+        account,
+        note,
+        reply,
+    })
+}
+
+async fn run_test(exe: &Path, home: &Path, root: &Path, prompt: &str) -> Result<String> {
+    let dir = root.join("tasks").join(crate::model::new_id());
+    std::fs::create_dir_all(&dir)?;
+    let mut child = command(exe, home)?
+        .current_dir(&dir)
+        .args([
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "-",
+        ])
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(prompt.as_bytes()).await?;
+    }
+    let out = timeout(Duration::from_secs(180), child.wait_with_output())
+        .await
+        .context("任务超时，请检查账号状态")??;
+    let _ = std::fs::remove_dir(&dir);
+    ensure!(
+        out.status.success(),
+        "任务未完成，请检查 Codex 登录及模型设置"
+    );
+    let text = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .chars()
+        .take(120000)
+        .collect::<String>();
+    ensure!(!text.is_empty(), "没有收到回复");
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limits() {
+        let mut a = Account::default();
+        merge_limits(&mut a,&json!({"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":78,"resetsAt":501}},"rateLimitResetCredits":{"availableCount":2,"credits":[{"status":"available","expiresAt":4102444800_i64}]}})).unwrap();
+        assert_eq!(a.limit(true), Some((22, Some(501))));
+        assert_eq!(a.limit(false), None);
+        assert_eq!(a.cards, Some(2));
+        assert_eq!(a.card_until, Some(4102444800_i64));
+        a.workspace.account_id = Some("first".into());
+        assert!(merge_limits(&mut a, &json!({"accountId":"second","rateLimits":{}})).is_err());
+        assert_eq!(a.limit(true), Some((22, Some(501))));
+        assert_eq!(a.workspace.account_id.as_deref(), Some("first"));
+    }
+    #[tokio::test]
+    #[ignore = "requires installed Codex CLI"]
+    async fn isolated_cli() {
+        let tmp = env::temp_dir().join(crate::model::new_id());
+        let mut c = Client::open(&cli().unwrap(), &tmp).await.unwrap();
+        let r = c
+            .call("account/read", json!({"refreshToken":false}))
+            .await
+            .unwrap();
+        assert!(r["account"].is_null());
+        let _ = c.child.kill().await;
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+}

@@ -1,0 +1,490 @@
+pub mod package;
+use crate::{
+    model::{Account, Unit},
+    upstream::{build_codex_windows_profile_args, InstanceLaunchMode},
+};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    os::windows::{io::AsRawHandle, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*};
+
+fn birth(h: HANDLE) -> Result<u64> {
+    let mut t = [FILETIME::default(); 4];
+    unsafe {
+        GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3])?;
+    }
+    Ok((t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64)
+}
+// Do not release a binding if Windows denies access to its process.
+pub fn running(u: &Unit) -> Result<bool> {
+    let Some(pid) = u.profile.last_pid else {
+        return Ok(false);
+    };
+    unsafe {
+        let handle = match OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        ) {
+            Ok(h) => h,
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let same = birth(handle);
+        let wait = WaitForSingleObject(handle, 0);
+        let _ = CloseHandle(handle);
+        ensure!(wait != WAIT_FAILED, "无法核对运行状态");
+        Ok(same? == u.birth && wait == WAIT_TIMEOUT)
+    }
+}
+mod control;
+pub use control::{background, focus, stop};
+fn clean_command(exe: &Path, home: &Path, dir: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(dir).env("CODEX_HOME", home);
+    for name in [
+        "CODEX_CLI_PATH",
+        "CODEX_ELECTRON_USER_DATA_PATH",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "ELECTRON_RUN_AS_NODE",
+        "CODEX_APP_TOOLS_PIPE_PATH",
+        "DOCK_ARGS",
+        "DOCK_APP",
+        "DOCK_FAMILY",
+        "DOCK_HELPER",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
+fn desktop_command(exe: &Path, home: &Path, dir: &Path) -> Command {
+    let data = home.join("desktop");
+    let mut cmd = clean_command(exe, home, dir);
+    cmd.args(build_codex_windows_profile_args(&[], Some(&data)))
+        .env("CODEX_ELECTRON_USER_DATA_PATH", data)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+enum Desktop {
+    Store(package::Entry),
+    Direct(PathBuf),
+}
+fn store_path(p: &Path) -> bool {
+    p.components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+}
+fn resolve(cli: &Path) -> Result<Desktop> {
+    let custom = std::env::var_os("CODEXDOCK_DESKTOP").map(PathBuf::from);
+    if let Some(exe) = &custom {
+        ensure!(
+            exe.is_absolute() && exe != cli,
+            "请将 CODEXDOCK_DESKTOP 指向桌面程序"
+        );
+    }
+    let root = package::installed_root()?;
+    if let Some(exe) = &custom {
+        if !store_path(exe) && !root.as_ref().is_some_and(|r| exe.starts_with(r)) {
+            ensure!(exe.is_file(), "指定的 Codex 桌面程序不存在");
+            return Ok(Desktop::Direct(exe.clone()));
+        }
+        ensure!(
+            exe.components().any(|part| {
+                let part = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+                part.starts_with("openai.codex_") && part.ends_with("__2p2nqsd0c76g0")
+            }) || root.as_ref().is_some_and(|r| exe.starts_with(r)),
+            "商店程序与 Codex 包身份不匹配"
+        );
+    }
+    if let Some(root) = root {
+        return Ok(Desktop::Store(package::registered(&root)?));
+    }
+    ensure!(
+        custom.is_none() && !store_path(cli),
+        "找不到已注册的 Codex 商店包，请检查安装"
+    );
+    if let Some(resources) = cli.parent().filter(|p| p.ends_with("resources")) {
+        if let Some(app) = resources.parent() {
+            for name in ["ChatGPT.exe", "Codex.exe"] {
+                let exe = app.join(name);
+                if exe.is_file() {
+                    return Ok(Desktop::Direct(exe));
+                }
+            }
+        }
+    }
+    bail!("找不到桌面版，请设置 CODEXDOCK_DESKTOP 或选择 CLI")
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Started {
+    pub pid: u32,
+    pub birth: u64,
+}
+fn identify(pid: u32, packaged: bool) -> Result<Started> {
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )?;
+        let result = (|| {
+            if packaged {
+                package::check_family(handle)?;
+            }
+            let birth = birth(handle)?;
+            ensure!(
+                WaitForSingleObject(handle, 0) == WAIT_TIMEOUT,
+                "桌面进程已退出"
+            );
+            Ok(Started { pid, birth })
+        })();
+        let _ = CloseHandle(handle);
+        result
+    }
+}
+
+fn main_profile(args: &[std::ffi::OsString], data: &Path) -> bool {
+    let mut target = None;
+    let mut args = args.iter().skip(1);
+    while let Some(arg) = args.next() {
+        let arg = arg.to_string_lossy();
+        if arg.starts_with("--type=") || arg == "--type" || arg == "app-server" {
+            return false;
+        }
+        let value = if arg == "--user-data-dir" {
+            args.next().map(PathBuf::from)
+        } else {
+            arg.strip_prefix("--user-data-dir=").map(PathBuf::from)
+        };
+        if let Some(path) = value {
+            if target.replace(path).is_some() {
+                return false;
+            }
+        }
+    }
+    target.is_some_and(|p| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&data.to_string_lossy().replace('/', "\\"))
+    })
+}
+
+struct Snapshot {
+    pids: Vec<u32>,
+    matches: Vec<Started>,
+}
+
+impl Snapshot {
+    fn candidate(&self, before: &[u32], receipt: Option<u32>) -> Result<Option<Started>> {
+        ensure!(
+            self.matches.len() <= 1,
+            "同一独立目录出现多个桌面主进程，请关闭重复窗口"
+        );
+        let Some(&p) = self.matches.first() else {
+            return Ok(None);
+        };
+        // A successful launcher may hand off to a different PID. Accept that
+        // handoff only after the launcher exited and only for a new main process.
+        if before.contains(&p.pid)
+            || receipt.is_some_and(|id| id != p.pid && self.pids.contains(&id))
+        {
+            return Ok(None);
+        }
+        Ok(Some(p))
+    }
+}
+
+// Query arguments only for matching executables. A recycled PID, another
+// user's profile, a renderer and the default Codex window must all be ignored.
+fn snapshot(exe: &Path, data: &Path, packaged: bool) -> Result<Snapshot> {
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let name = exe.file_name().context("桌面程序路径无效")?;
+    let pids: Vec<_> = system
+        .processes()
+        .iter()
+        .filter_map(|(id, p)| p.name().eq_ignore_ascii_case(name).then_some(*id))
+        .collect();
+    let ids = pids.iter().map(|p| p.as_u32()).collect();
+    let detail = ProcessRefreshKind::nothing()
+        .with_exe(UpdateKind::Always)
+        .with_cmd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, detail);
+    let mut found = vec![];
+    for pid in pids {
+        let Some(p) = system.process(pid) else {
+            continue;
+        };
+        if p.exe().is_some_and(|path| {
+            path.to_string_lossy()
+                .eq_ignore_ascii_case(&exe.to_string_lossy())
+        }) && main_profile(p.cmd(), data)
+        {
+            found.push(identify(pid.as_u32(), packaged)?);
+        }
+    }
+    Ok(Snapshot {
+        pids: ids,
+        matches: found,
+    })
+}
+
+async fn start_desktop(home: &Path, dir: &Path, cli: &Path) -> Result<Started> {
+    let data = home.join("desktop");
+    std::fs::create_dir_all(&data)?;
+    let mut refreshed = false;
+    let (exe, packaged, receipt, before) = loop {
+        let desktop = resolve(cli)?;
+        let (exe, packaged) = match &desktop {
+            Desktop::Direct(path) => (path.clone(), false),
+            Desktop::Store(gui) => (gui.exe.clone(), true),
+        };
+        let before = snapshot(&exe, &data, packaged)?;
+        ensure!(
+            before.matches.is_empty(),
+            "此账号的独立桌面已打开，请先退出该窗口"
+        );
+        let receipt = match desktop {
+            Desktop::Store(gui) => match package::activate(gui, home, dir).await? {
+                Some(package::Reply::Stale) if !refreshed => {
+                    refreshed = true;
+                    continue;
+                }
+                Some(package::Reply::Stale) => bail!("商店包已更换，请稍后重试"),
+                Some(package::Reply::Failed) => {
+                    bail!("商店包未能创建桌面进程，请检查应用注册和项目目录")
+                }
+                Some(package::Reply::Started(pid)) => Some(pid),
+                None => None,
+            },
+            Desktop::Direct(_) => Some(
+                desktop_command(&exe, home, dir)
+                    .spawn()
+                    .context("无法启动 Codex 桌面版")?
+                    .id(),
+            ),
+        };
+        break (exe, packaged, receipt, before.pids);
+    };
+    let until = Instant::now() + Duration::from_secs(15);
+    let mut stable = None;
+    while Instant::now() < until {
+        let current = snapshot(&exe, &data, packaged)?;
+        match current.candidate(&before, receipt)? {
+            Some(p) => match stable {
+                Some((previous, since)) if p == previous => {
+                    if Instant::now().duration_since(since) >= Duration::from_millis(950) {
+                        return Ok(p);
+                    }
+                }
+                _ => stable = Some((p, Instant::now())),
+            },
+            None => stable = None,
+        }
+        tokio::time::sleep(Duration::from_millis(220)).await;
+    }
+    if receipt.is_none() {
+        bail!("商店激活未返回回执，未找到独立桌面。请检查 Windows 商店应用注册。")
+    }
+    bail!("未确认独立桌面主进程，请检查对应窗口是否正常打开。")
+}
+
+pub async fn start(u: &Unit, a: &Account, root: &Path, cli: &Path) -> Result<Started> {
+    ensure!(u.bound() == Some(&a.id) && a.active(), "请验证并绑定账号");
+    ensure!(!running(u)?, "实例已启动");
+    let home = a.home(root);
+    let dir = u
+        .profile
+        .working_dir
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("workspaces").join(&u.profile.id));
+    if u.profile.working_dir.is_none() {
+        std::fs::create_dir_all(&dir)?;
+    }
+    ensure!(dir.is_dir(), "项目目录不存在，请先编辑实例");
+    match u.profile.launch_mode {
+        InstanceLaunchMode::App => start_desktop(&home, &dir, cli).await,
+        InstanceLaunchMode::Cli => {
+            let mut child = clean_command(cli, &home, &dir)
+                .creation_flags(CREATE_NEW_CONSOLE.0)
+                .spawn()
+                .context("无法启动 Codex CLI")?;
+            let birth = birth(HANDLE(child.as_raw_handle()))?;
+            tokio::time::sleep(Duration::from_millis(950)).await;
+            ensure!(
+                child.try_wait()?.is_none(),
+                "Codex CLI 提前退出，请检查命令行安装"
+            );
+            Ok(Started {
+                pid: child.id(),
+                birth,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn launch_handoff_excludes_previous_instances() {
+        let candidate = Started { pid: 12, birth: 1 };
+        let mut s = Snapshot {
+            pids: vec![11, 12],
+            matches: vec![candidate],
+        };
+        assert_eq!(s.candidate(&[], Some(12)).unwrap(), Some(candidate));
+        assert_eq!(s.candidate(&[12], None).unwrap(), None);
+        assert_eq!(s.candidate(&[], Some(11)).unwrap(), None);
+        s.pids.remove(0);
+        assert_eq!(s.candidate(&[], Some(11)).unwrap(), Some(candidate));
+        s.matches.push(Started { pid: 13, birth: 2 });
+        assert!(s.candidate(&[], None).is_err());
+    }
+    #[tokio::test]
+    #[ignore = "set CODEXDOCK_TEST_HELPER to a built CodexDock.exe to open an empty Store profile"]
+    async fn isolated_store_desktop() {
+        if std::env::var_os("CODEXDOCK_TEST_HELPER").is_none() {
+            return;
+        }
+        let root = crate::tests::Sandbox::new();
+        let base = root.0.join("isolated 测试");
+        let mut account = Account::new(crate::model::Contact {
+            email: "test@example.org".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        account.access = crate::model::Access::Verified;
+        let home = account.home(&base);
+        let data = home.join("desktop");
+        let exe = crate::codex::cli().unwrap();
+        let Desktop::Store(gui) = resolve(&exe).unwrap() else {
+            panic!("Store app required")
+        };
+        println!(
+            "test root: {} / entry: {}",
+            root.0.display(),
+            gui.exe.display()
+        );
+        let mut unit = Unit::new(1, "Test".into(), None);
+        unit.profile.bind_account_id = Some(account.id.clone());
+        async fn wait_for(unit: &Unit, shown: bool) -> bool {
+            for _ in 0..80 {
+                if control::visible_main(unit).is_some() == shown {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(125)).await;
+            }
+            false
+        }
+        for round in 0..2 {
+            let started = start(&unit, &account, &base, &exe).await.unwrap();
+            unit.profile.last_pid = Some(started.pid);
+            unit.birth = started.birth;
+            println!("verified pid {} and package identity", started.pid);
+            let result: Result<()> = async {
+                ensure!(wait_for(&unit, true).await, "no visible main window");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                ensure!(snapshot(&gui.exe, &data, true)?.matches == vec![started]);
+                ensure!(std::fs::read_dir(&home)?.count() > 1);
+                ensure!(start_desktop(&home, &base, &exe)
+                    .await
+                    .is_err_and(|e| e.to_string().contains("已打开")));
+                let mut other = unit.clone();
+                other.profile.bind_account_id = Some(crate::model::new_id());
+                ensure!(
+                    stop(&other, &base).is_err() && running(&unit)?,
+                    "accepted mismatched profile"
+                );
+                let window = control::visible_main(&unit).context("missing main HWND")?;
+                unsafe {
+                    PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                }
+                ensure!(
+                    wait_for(&unit, false).await && background(&unit),
+                    "X did not hide the window"
+                );
+                println!("X hid instance, mismatched profile was rejected");
+                if round == 0 {
+                    focus(&unit)?;
+                    ensure!(wait_for(&unit, true).await, "failed to show hidden window");
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    ensure!(
+                        control::visible_main(&unit) == Some(window),
+                        "restored the wrong window"
+                    );
+                    unsafe {
+                        let _ = ShowWindowAsync(window, SW_MINIMIZE);
+                    }
+                    ensure!(wait_for(&unit, false).await, "failed to minimize");
+                    focus(&unit)?;
+                    ensure!(
+                        wait_for(&unit, true).await,
+                        "failed to restore minimized window"
+                    );
+                    println!("restored same HWND after X and minimization");
+                }
+                stop(&unit, &base)?;
+                ensure!(!running(&unit)?, "instance did not exit");
+                ensure!(snapshot(&gui.exe, &data, true)?.matches.is_empty());
+                println!(
+                    "stopped verified {} instance",
+                    if round == 0 { "visible" } else { "hidden" }
+                );
+                Ok(())
+            }
+            .await;
+            // A failed assertion must not leave the isolated fixture running.
+            if running(&unit).unwrap()
+                && snapshot(&gui.exe, &data, true).unwrap().matches == vec![started]
+            {
+                unsafe {
+                    let handle = OpenProcess(
+                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        false,
+                        started.pid,
+                    )
+                    .unwrap();
+                    assert_eq!(birth(handle).unwrap(), started.birth);
+                    TerminateProcess(handle, 0).unwrap();
+                    let _ = WaitForSingleObject(handle, 5000);
+                    let _ = CloseHandle(handle);
+                }
+            }
+            unit.stopped();
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            result.unwrap();
+        }
+    }
+    #[test]
+    fn main_process_requires_exact_and_unique_directory() {
+        let target = Path::new(r"C:\a b\工作");
+        let check =
+            |args: &[&str]| main_profile(&args.iter().map(Into::into).collect::<Vec<_>>(), target);
+        assert!(check(&["ChatGPT", "--user-data-dir=c:/A b/工作"]));
+        assert!(check(&["ChatGPT", "--user-data-dir", r"C:\a b\工作"]));
+        assert!(!check(&[
+            "ChatGPT",
+            "--type=renderer",
+            r"--user-data-dir=C:\a b\工作"
+        ]));
+        assert!(!check(&["ChatGPT", r"--user-data-dir=C:\a b\工作2"]));
+        assert!(!check(&[
+            "ChatGPT",
+            "--user-data-dir=other",
+            r"--user-data-dir=C:\a b\工作"
+        ]));
+        assert!(!check(&["ChatGPT"]));
+    }
+}
