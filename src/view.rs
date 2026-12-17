@@ -2,6 +2,7 @@ use crate::{
     app::{App, Operation, Popup},
     model::*,
     paint::*,
+    tasks::Kind,
     upstream::InstanceLaunchMode,
 };
 use chrono::{Local, TimeZone};
@@ -673,6 +674,7 @@ impl App {
                 top,
                 library::Library {
                     ids: &visible,
+                    authorizations: &self.authorizations,
                     selected: &self.selected,
                     filter: self.filter,
                     cards: self.cards_view,
@@ -814,12 +816,40 @@ impl App {
                         .take(9)
                     {
                         let top = y + 110. + j as f32 * 44. - self.sheet;
-                        let email = m
-                            .accounts
-                            .iter()
-                            .find(|a| a.id == id)
-                            .map(|a| a.contact.email.as_str())
-                            .unwrap_or("本机账号");
+                        let row = m.accounts.iter().enumerate().find(|(_, a)| a.id == id);
+                        let email = row.map_or("本机账号", |(_, a)| a.contact.email.as_str());
+                        if let (Kind::Login, Some((k, _))) = (kind, row) {
+                            let r = Rect(x + 24., top, 488., 39.);
+                            c.fill(r, if c.over(r) { LIGHT } else { BG }, 7.);
+                            if let Some(auth) = self.authorizations.get(id) {
+                                c.t(
+                                    x + 36.,
+                                    top + 6.,
+                                    26.,
+                                    &format!("{:02}", auth.number()),
+                                    13,
+                                    BLUE,
+                                    true,
+                                );
+                            }
+                            c.t(x + 64., top + 6., 303., email, 14, INK, false);
+                            c.right(
+                                x + 372.,
+                                top + 6.,
+                                54.,
+                                if active { "进行中" } else { "排队中" },
+                                12,
+                                SUB,
+                                false,
+                            );
+                            c.right(x + 430., top + 6., 70., "返回窗口", 13, BLUE, true);
+                            let start = top.max(y + 110.);
+                            let end = (top + 39.).min(y + 462.);
+                            if end > start {
+                                c.hit(Rect(r.0, start, r.2, end - start), ("resumeAuth", k));
+                            }
+                            continue;
+                        }
                         c.fill(Rect(x + 24., top, 488., 39.), BG, 7.);
                         c.t(x + 36., top + 6., 382., email, 14, INK, false);
                         c.right(
@@ -904,7 +934,9 @@ impl App {
                         &a.contact.email,
                         vec![
                             (
-                                if a.access == Access::Pending {
+                                if self.tasks.contains(Kind::Login, &a.id) {
+                                    "返回授权窗口"
+                                } else if a.access == Access::Pending {
                                     "立即授权"
                                 } else {
                                     "重新授权"

@@ -659,7 +659,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
 
 // Adapted from codex_account_projection.rs::build_auth_file_value. No unrelated
 // imported settings or URLs ever enter an instance's configuration.
-fn auth_file(a: &Account, session: &Session) -> Value {
+fn auth_file(workspace: &Workspace, session: &Session) -> Value {
     let tokens = &session.tokens;
     if tokens.id_token.is_empty() && tokens.refresh_token.is_none() {
         return json!({"OPENAI_API_KEY":null,"personal_access_token":tokens.access_token});
@@ -671,7 +671,7 @@ fn auth_file(a: &Account, session: &Session) -> Value {
             "id_token":tokens.id_token,
             "access_token":tokens.access_token,
             "refresh_token":tokens.refresh_token.as_deref().unwrap_or_default(),
-            "account_id":a.workspace.account_id,
+            "account_id":workspace.account_id,
         },
     });
     if let Some(stamp) = session.last_refresh.as_deref().and_then(|raw| {
@@ -686,6 +686,58 @@ fn auth_file(a: &Account, session: &Session) -> Value {
     out
 }
 
+// Only the HTTPS token response for this attempt reaches this path. Check the
+// expected profile before giving a candidate file to an isolated CLI process.
+pub fn login_candidate(a: &Account, value: &Value) -> Result<Zeroizing<Vec<u8>>> {
+    let (mut session, identity) = read_session(value)?.context("未返回登录信息")?;
+    ensure!(
+        !session.tokens.id_token.is_empty()
+            && session.tokens.refresh_token.is_some()
+            && identity.account_id.is_some(),
+        "授权信息不完整，请重新授权"
+    );
+    check_profile(a, &session, &identity)?;
+    let (id, access) = hints(&session.tokens);
+    for claims in [&id, &access] {
+        if let Some(workspace) = read_json_string(
+            &claims["https://api.openai.com/auth"],
+            &["chatgpt_account_id"],
+        ) {
+            ensure!(
+                Some(&workspace) == identity.account_id.as_ref(),
+                "登录的工作区不匹配"
+            );
+        }
+    }
+    ensure!(
+        read_json_string(&id, EMAIL)
+            .is_some_and(|email| email.eq_ignore_ascii_case(&a.contact.email)),
+        "登录的账号不匹配，请重新授权"
+    );
+    session.last_refresh = iso(crate::model::now());
+    Ok(Zeroizing::new(serde_json::to_vec(&auth_file(
+        &identity, &session,
+    ))?))
+}
+
+// An explicit browser login supersedes an unverified import only when the
+// matching ticket is accepted. Preserve any edits made while it was open.
+pub fn install_login(a: &mut Account, root: &Path, bytes: &[u8]) -> Result<()> {
+    let mut fields = Fields::load(a)?;
+    fields.session = None;
+    install_profile(a, root, bytes, fields)
+}
+
+fn install_profile(a: &mut Account, root: &Path, bytes: &[u8], fields: Fields) -> Result<()> {
+    let home = a.home(root);
+    fs::create_dir_all(&home)?;
+    let mut staged = a.clone();
+    fields.save(&mut staged)?;
+    write_atomic(&home.join("auth.json"), bytes).context("无法写入账号的独立登录目录")?;
+    a.portable = staged.portable;
+    Ok(())
+}
+
 // Called by an explicit refresh or instance operation, never by file import.
 // Update the encrypted record before invoking the CLI so retries cannot undo
 // a token rotation that occurred before a later quota request failed.
@@ -697,13 +749,11 @@ pub fn prepare_profile(a: &mut Account, root: &Path) -> Result<bool> {
     let Some(session) = fields.session.take() else {
         return Ok(false);
     };
-    let home = a.home(root);
-    let bytes = Zeroizing::new(serde_json::to_vec_pretty(&auth_file(a, &session))?);
-    fs::create_dir_all(&home)?;
-    let mut staged = a.clone();
-    fields.save(&mut staged)?;
-    write_atomic(&home.join("auth.json"), &bytes).context("无法写入账号的独立登录目录")?;
-    a.portable = staged.portable;
+    let bytes = Zeroizing::new(serde_json::to_vec_pretty(&auth_file(
+        &a.workspace,
+        &session,
+    ))?);
+    install_profile(a, root, &bytes, fields)?;
     Ok(true)
 }
 
@@ -713,8 +763,8 @@ pub fn awaiting_handoff(a: &Account) -> Result<bool> {
 
 // Verify that a new browser login or a rotated session still belongs to this
 // workspace. account/read supplies the authoritative email and user ID.
-pub fn sync_profile_identity(a: &mut Account, root: &Path) -> Result<()> {
-    let path = a.home(root).join("auth.json");
+pub fn sync_profile_identity(a: &mut Account, home: &Path) -> Result<()> {
+    let path = home.join("auth.json");
     if !path.try_exists()? {
         return Ok(());
     }

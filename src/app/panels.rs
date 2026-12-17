@@ -12,7 +12,21 @@ use windows::{
     },
 };
 
-pub(super) struct Authorization {
+pub(crate) struct Authorization {
+    pub(super) login: Login,
+    pub(super) window: Option<AuthWindow>,
+}
+
+impl Authorization {
+    pub fn number(&self) -> usize {
+        self.login.number
+    }
+    pub fn label(&self) -> Option<String> {
+        self.login.label()
+    }
+}
+
+pub(super) struct AuthWindow {
     // Destroy the EDIT before its parent window.
     pub form: Form,
     pub panel: Panel,
@@ -32,7 +46,7 @@ impl Drop for Panel {
 }
 
 impl Panel {
-    fn create(main: HWND, title: &str, design: (f32, f32)) -> Result<Self> {
+    fn create(main: HWND, title: &str, design: (f32, f32), cascade: usize) -> Result<Self> {
         unsafe {
             let module = GetModuleHandleW(None)?;
             let class = w!("CodexDock.TaskWindow");
@@ -65,13 +79,15 @@ impl Panel {
                 .min((r.bottom - r.top - dy) as f32 / design.1);
             let width = (design.0 * scale).round() as i32 + dx;
             let height = (design.1 * scale).round() as i32 + dy;
+            let offset = (cascade % 5) as i32 * (26. * scale) as i32;
+            let position = |space: i32| (space / 2 + offset).min(space).max(0);
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 class,
                 &HSTRING::from(format!("{title}  ·  CodexDock")),
                 style,
-                r.left + (r.right - r.left - width) / 2,
-                r.top + (r.bottom - r.top - height) / 2,
+                r.left + position(r.right - r.left - width),
+                r.top + position(r.bottom - r.top - height),
                 width,
                 height,
                 None,
@@ -139,15 +155,22 @@ impl Panel {
 }
 
 impl App {
-    pub fn auth_hwnd(&self) -> Option<HWND> {
-        self.authorization.as_ref().map(|a| a.panel.hwnd)
+    pub fn auth_id(&self, hwnd: HWND) -> Option<&str> {
+        self.authorizations
+            .iter()
+            .find_map(|(id, a)| (a.window.as_ref()?.panel.hwnd == hwnd).then_some(id.as_str()))
     }
-    pub(super) fn login_index(&self) -> Result<usize> {
-        let login = self.login.as_ref().context("本次授权已结束")?;
+    fn auth_window_mut(&mut self, hwnd: HWND) -> Option<&mut AuthWindow> {
+        self.authorizations
+            .values_mut()
+            .filter_map(|a| a.window.as_mut())
+            .find(|w| w.panel.hwnd == hwnd)
+    }
+    pub(super) fn login_index(&self, id: &str) -> Result<usize> {
         self.data
             .accounts
             .iter()
-            .position(|a| a.id == login.id)
+            .position(|a| a.id == id)
             .context("此账号已移除")
     }
     pub(super) fn start_login(&mut self, k: usize, auto_open: bool) -> Result<()> {
@@ -162,15 +185,27 @@ impl App {
                 .is_none_or(|i| self.data.units[i].profile.last_pid.is_none()),
             "请先停止使用这个账号的实例，再重新授权"
         );
-        let active = self.login.as_mut().filter(|l| l.failure.is_empty());
-        if let Some(login) = &active {
-            ensure!(login.id == account.id, "请先完成或取消当前账号的授权");
-            if let Some(auth) = &self.authorization {
-                auth.panel.show();
-                return Ok(());
-            }
+        let id = account.id.clone();
+        let active = self
+            .authorizations
+            .get(&id)
+            .filter(|a| a.login.failure.is_empty());
+        if let Some(window) = active.and_then(|a| a.window.as_ref()) {
+            window.panel.show();
+            return Ok(());
         }
-        let panel = Panel::create(self.hwnd, "账号授权", AUTH_SIZE)?;
+        // Pair the two titles without exposing account details in the taskbar.
+        let number = self
+            .authorizations
+            .get(&id)
+            .map(|a| a.login.number)
+            .unwrap_or_else(|| {
+                (1..)
+                    .find(|n| self.authorizations.values().all(|a| a.login.number != *n))
+                    .unwrap()
+            });
+        let title = format!("账号授权 {number:02}");
+        let panel = Panel::create(self.hwnd, &title, AUTH_SIZE, number - 1)?;
         let form = Form::new(
             panel.hwnd,
             &panel.canvas,
@@ -180,20 +215,26 @@ impl App {
             "提交回调",
             &[("回调链接", String::new())],
         )?;
-        let fresh = active.is_none();
-        if let Some(login) = active {
-            login.show(account)?;
+        let window = Some(AuthWindow { form, panel });
+        if active.is_some() {
+            let auth = self.authorizations.get_mut(&id).unwrap();
+            auth.login.show(account)?;
+            auth.window = window;
         } else {
-            let mut login = Login::new(account, auto_open, &self.root);
+            let mut login = Login::new(
+                account,
+                auto_open,
+                &self.root,
+                number,
+                self.callbacks.clone(),
+            );
             login.show(account)?;
-            self.login = Some(login);
-        }
-        self.authorization = Some(Authorization { form, panel });
-        if fresh {
+            self.authorizations
+                .insert(id.clone(), Authorization { login, window });
             self.enqueue(k, Job::Login);
         }
-        if let Some(auth) = &self.authorization {
-            auth.panel.show();
+        if let Some(window) = self.authorizations.get(&id).and_then(|a| a.window.as_ref()) {
+            window.panel.show();
         }
         Ok(())
     }
@@ -203,49 +244,48 @@ impl App {
         let op = self.operations.get(id).context("此操作已结束")?;
         if !self.progress.contains_key(id) {
             let title = format!("{}  ·  实例 {:02}", op.title, unit.number);
-            let panel = Panel::create(self.hwnd, &title, crate::view::progress_size(op))?;
+            let panel = Panel::create(self.hwnd, &title, crate::view::progress_size(op), 0)?;
             self.progress.insert(id.clone(), panel);
         }
         self.progress[id].show();
         Ok(())
     }
-    fn auth_action(&mut self, key: &str) -> Result<()> {
+    fn auth_action(&mut self, id: &str, key: &str) -> Result<()> {
         match key {
             "back" => {
-                self.authorization = None;
-                if let Some(mut login) = self.login.take().filter(|l| l.failure.is_empty()) {
-                    self.tasks.cancel_login();
-                    login.cancel();
-                    self.toast("已取消授权");
+                if let Some(mut a) = self
+                    .authorizations
+                    .remove(id)
+                    .filter(|a| a.login.failure.is_empty())
+                {
+                    self.tasks.cancel_login(id);
+                    a.login.cancel();
+                    self.toast(format!("已取消授权 {:02}", a.login.number));
                 }
             }
-            "retryAuth" => self.start_login(self.login_index()?, false)?,
+            "retryAuth" => self.start_login(self.login_index(id)?, false)?,
             "hideAuth" => {
-                if let Some(login) = &mut self.login {
-                    login.hide();
+                if let Some(a) = self.authorizations.get_mut(id) {
+                    a.login.hide();
+                    a.window = None;
                 }
-                self.authorization = None;
             }
             _ => {
-                let auth = self.authorization.as_mut().context("授权窗口已关闭")?;
-                self.login.as_mut().context("授权已结束")?.action(
-                    key,
-                    auth.panel.hwnd,
-                    &mut auth.form,
-                )?;
+                let a = self.authorizations.get_mut(id).context("授权已结束")?;
+                let window = a.window.as_mut().context("授权窗口已关闭")?;
+                a.login.action(key, window.panel.hwnd, &mut window.form)?;
             }
         }
         Ok(())
     }
     pub(super) fn panel_action(&mut self, hwnd: HWND, key: &str) {
-        if self.auth_hwnd() == Some(hwnd) {
-            if let Err(e) = self.auth_action(key) {
-                if let Some(auth) = &mut self.authorization {
-                    auth.form.error = e.to_string();
+        if let Some(id) = self.auth_id(hwnd).map(str::to_owned) {
+            let result = self.auth_action(&id, key);
+            if let Some(window) = self.auth_window_mut(hwnd) {
+                if let Err(e) = result {
+                    window.form.error = e.to_string();
                 }
-            }
-            if let Some(auth) = &self.authorization {
-                auth.panel.invalidate();
+                window.panel.invalidate();
             }
         } else if key == "back" {
             if let Some(id) = self
@@ -269,17 +309,19 @@ impl App {
         }
     }
     fn panel_mut(&mut self, hwnd: HWND) -> Option<&mut Panel> {
-        if let Some(auth) = self.authorization.as_mut().filter(|a| a.panel.hwnd == hwnd) {
-            Some(&mut auth.panel)
-        } else {
-            self.progress.values_mut().find(|p| p.hwnd == hwnd)
-        }
+        self.authorizations
+            .values_mut()
+            .filter_map(|a| a.window.as_mut())
+            .map(|w| &mut w.panel)
+            .find(|p| p.hwnd == hwnd)
+            .or_else(|| self.progress.values_mut().find(|p| p.hwnd == hwnd))
     }
     pub(super) fn paint_panel(&mut self, hwnd: HWND) {
-        if let Some(auth) = self.authorization.as_mut().filter(|a| a.panel.hwnd == hwnd) {
-            if let Some(login) = &self.login {
-                auth.panel.paint(|c| login.draw(&auth.form, c));
-            }
+        if let Some((login, window)) = self.authorizations.values_mut().find_map(|a| {
+            let window = a.window.as_mut()?;
+            (window.panel.hwnd == hwnd).then_some((&a.login, window))
+        }) {
+            window.panel.paint(|c| login.draw(&window.form, c));
         } else if let Some((id, panel)) = self.progress.iter_mut().find(|(_, p)| p.hwnd == hwnd) {
             if let (Some(op), Some(unit)) = (
                 self.operations.get(id),
@@ -339,7 +381,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_SIZE if !IsIconic(hwnd).as_bool() => {
                 panel.resize();
                 panel.invalidate();
-                if let Some(a) = app.authorization.as_mut().filter(|a| a.panel.hwnd == hwnd) {
+                if let Some(a) = app.auth_window_mut(hwnd) {
                     a.form.layout(&a.panel.canvas);
                 }
             }

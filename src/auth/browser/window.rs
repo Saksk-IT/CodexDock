@@ -1,13 +1,13 @@
 //! A separate non-modal window on the existing UI STA. Its title is set by
 //! the host, never from a web page title or an OAuth URL's query string.
-use super::{profile::Profile, Event, Window};
+use super::{Event, Profile, Window};
 use std::{
     cell::{Cell, OnceCell},
     rc::Rc,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Result, HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -17,7 +17,7 @@ use windows::{
 };
 
 impl Window {
-    pub fn create(profile: Profile) -> Result<Rc<Self>> {
+    pub fn create(profile: Profile, number: usize) -> Result<Rc<Self>> {
         unsafe {
             let module = GetModuleHandleW(None)?;
             let class = w!("CodexDock.AuthBrowser");
@@ -45,13 +45,16 @@ impl Window {
             let r = monitor.rcWork;
             let width = ((720. * scale) as i32).min(r.right - r.left);
             let height = ((820. * scale) as i32).min(r.bottom - r.top);
+            let offset = ((number - 1) % 5) as i32 * (26. * scale) as i32;
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 class,
-                w!("正在启动内置浏览器…  ·  CodexDock"),
+                &HSTRING::from(format!(
+                    "账号授权 {number:02}  ·  正在启动内置浏览器…  ·  CodexDock"
+                )),
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                (r.right + r.left - width) / 2,
-                (r.bottom + r.top - height) / 2,
+                ((r.right + r.left - width) / 2 + offset).min(r.right - width),
+                ((r.bottom + r.top - height) / 2 + offset).min(r.bottom - height),
                 width,
                 height,
                 None,
@@ -61,6 +64,7 @@ impl Window {
             )?;
             let window = Rc::new(Self {
                 hwnd,
+                number,
                 profile,
                 controller: OnceCell::new(),
                 closed: Cell::new(false),

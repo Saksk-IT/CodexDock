@@ -22,6 +22,26 @@ fn backup(a: &Account, root: &Path, sensitive: bool) -> Value {
 }
 
 #[test]
+fn login_candidate_requires_matching_workspace_and_complete_response() {
+    let mut account = crate::tests::account(0);
+    account.workspace.account_id = Some("team-a".to_owned());
+    let token = |workspace: &str| {
+        let claims = json!({"email":account.contact.email, "https://api.openai.com/auth":{"chatgpt_account_id":workspace}});
+        format!("test.{}.token", URL_SAFE_NO_PAD.encode(claims.to_string()))
+    };
+    let mut response = json!({"id_token": token("team-a"), "access_token": token("team-a"), "refresh_token":"fixture"});
+    assert!(login_candidate(&account, &response).is_ok());
+    response["access_token"] = json!(token("team-b"));
+    assert!(login_candidate(&account, &response).is_err());
+    response["id_token"] = json!(token("team-b"));
+    assert!(login_candidate(&account, &response).is_err());
+    response["access_token"] = json!(token("team-a"));
+    response["id_token"] = json!(token("team-a"));
+    response["refresh_token"] = Value::Null;
+    assert!(login_candidate(&account, &response).is_err());
+}
+
+#[test]
 fn text_private_fields_survive_restart_without_authorizing_or_leaking() {
     let t = Sandbox::new();
     let mut db = Store::open(&t.0).unwrap();
@@ -165,7 +185,7 @@ fn profile_handoff_never_replays_an_older_export() {
     official["tokens"]["account_id"] = json!("unrelated");
     write_atomic(&path, &serde_json::to_vec(&official).unwrap()).unwrap();
     assert!(export(&[&m.accounts[0]], &t.0, false).is_err());
-    assert!(sync_profile_identity(&mut m.accounts[0], &t.0).is_err());
+    assert!(sync_profile_identity(&mut m.accounts[0], path.parent().unwrap()).is_err());
 }
 
 #[test]

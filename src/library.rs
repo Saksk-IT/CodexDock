@@ -153,8 +153,24 @@ fn assignment(c: &mut Canvas, m: &Model, k: usize, x: f32, y: f32, w: f32) {
         c.hit(Rect(x + dx, y, w - dx, 26.), ("edit", k));
     }
 }
-fn quota_pair(c: &mut Canvas, r: Rect, a: &Account, k: usize, card: bool) {
+fn quota_pair(
+    c: &mut Canvas,
+    r: Rect,
+    a: &Account,
+    k: usize,
+    card: bool,
+    authorization: Option<&crate::app::Authorization>,
+) {
     let Rect(x, y, w, h) = r;
+    if let Some(label) = authorization.and_then(|a| a.label()) {
+        c.fill(r, LIGHT, 9.);
+        let top = y + (h - 26.) / 2.;
+        c.glyph("globe", x + 12., top + 5., 16., BLUE);
+        c.t(x + 36., top, w - 142., &label, 13, INK, true);
+        c.right(x + w - 104., top, 92., "返回授权窗口", 12, BLUE, true);
+        c.hit(r, ("resumeAuth", k));
+        return;
+    }
     if !a.active() {
         let pending = a.access == Access::Pending;
         let imported = a.access == Access::Imported;
@@ -322,6 +338,7 @@ fn quota_pair(c: &mut Canvas, r: Rect, a: &Account, k: usize, card: bool) {
 }
 pub struct Library<'a> {
     pub ids: &'a [usize],
+    pub authorizations: &'a std::collections::HashMap<String, crate::app::Authorization>,
     pub selected: &'a std::collections::HashSet<usize>,
     pub filter: usize,
     pub cards: bool,
@@ -412,6 +429,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
 fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     let Library {
         ids,
+        authorizations,
         selected: sel,
         filter,
         cards,
@@ -615,7 +633,14 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         c.hit(Rect(x + 39., y + 13. + dy, name_w, 26.), ("more", k));
         if cards {
             plan_line(c, Rect(x + 16., y + 46., cw - 32., 22.), a, true);
-            quota_pair(c, Rect(x + 16., y + 82., cw - 32., 87.), a, k, true);
+            quota_pair(
+                c,
+                Rect(x + 16., y + 82., cw - 32., 87.),
+                a,
+                k,
+                true,
+                authorizations.get(&a.id),
+            );
             c.fill(Rect(x + 16., y + 178., cw - 32., 1.), LINE, 0.);
             assignment(c, m, k, x + 16., y + 190., cw - 122.);
             credit(c, k, a, x + cw - 16., y + 190., true)
@@ -636,6 +661,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
                 a,
                 k,
                 false,
+                authorizations.get(&a.id),
             )
         }
     }

@@ -238,6 +238,34 @@ impl App {
 
     fn use_fixture_cli(&mut self) {
         self.cli = Some(crate::tests::fixture_cli(&self.root));
+        self.callbacks.mock_exchange = Some(|email| {
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+            use serde_json::json;
+            assert!(email.ends_with("@example.com"));
+            let payload =
+                json!({"email":email, "https://api.openai.com/auth":{"chatgpt_account_id":email}});
+            let token = format!(
+                "fixture.{}.test",
+                URL_SAFE_NO_PAD.encode(payload.to_string())
+            );
+            json!({"id_token":token, "access_token":token, "refresh_token":"offline"})
+        });
+    }
+    fn auth_window(&self, k: usize) -> &panels::AuthWindow {
+        self.authorizations[&self.data.accounts[k].id]
+            .window
+            .as_ref()
+            .unwrap()
+    }
+    fn auth_hwnd(&self, k: usize) -> HWND {
+        self.auth_window(k).panel.hwnd
+    }
+    fn callback_for(&self, k: usize) -> Option<String> {
+        let account = &self.data.accounts[k];
+        self.authorizations
+            .get(&account.id)?
+            .login
+            .test_callback(&account.contact.email)
     }
     pub(crate) fn verify_parallel_tasks(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         self.use_fixture_cli();
@@ -275,7 +303,7 @@ impl App {
         fs::write(homes[0].join("hold-read"), "").unwrap();
         self.act(("refreshOne", 0));
         self.act(("login", 3));
-        let auth = self.auth_hwnd().unwrap();
+        let auth = self.auth_hwnd(3);
         assert_ne!(self.hwnd, auth);
         assert!(self.form.is_none() && self.popup.is_none());
         self.draw().unwrap();
@@ -283,16 +311,13 @@ impl App {
         assert_eq!(self.page, 0);
         self.act(("interval", 0));
         self.dismiss();
-        assert_eq!(self.auth_hwnd(), Some(auth));
-        wait(self, |_| homes[3].join("port").exists());
+        assert_eq!(self.auth_hwnd(3), auth);
         let ready = |a: &mut App| {
             let t = Instant::now();
             loop {
                 a.tick();
-                a.paint_panel(a.auth_hwnd().unwrap());
-                if a.authorization
-                    .as_ref()
-                    .unwrap()
+                a.paint_panel(a.auth_hwnd(3));
+                if a.auth_window(3)
                     .panel
                     .canvas
                     .hits
@@ -311,10 +336,12 @@ impl App {
         // Capture the exact text sent by each button in the hidden EDIT control
         // instead of replacing the user's interactive clipboard.
         for key in ["copyEmail", "copyPassword", "copyCode", "copyUrl"] {
-            let f = &mut self.authorization.as_mut().unwrap().form;
-            self.login
-                .as_mut()
-                .unwrap()
+            let a = self
+                .authorizations
+                .get_mut(&self.data.accounts[3].id)
+                .unwrap();
+            let f = &mut a.window.as_mut().unwrap().form;
+            a.login
                 .handle(key, f, |s| {
                     fill(auth, s);
                     Ok(())
@@ -329,7 +356,8 @@ impl App {
                 }
                 _ => assert!(
                     value.starts_with("https://auth.openai.com/")
-                        && value.ends_with("state=fixture")
+                        && value.contains("code_challenge_method=S256")
+                        && value.contains("&state=")
                 ),
             }
             f.clear_input();
@@ -345,9 +373,7 @@ impl App {
             "hideAuth",
         ] {
             assert!(
-                self.authorization
-                    .as_ref()
-                    .unwrap()
+                self.auth_window(3)
                     .panel
                     .canvas
                     .hits
@@ -357,9 +383,7 @@ impl App {
             );
         }
         assert_eq!(
-            self.authorization
-                .as_ref()
-                .unwrap()
+            self.auth_window(3)
                 .panel
                 .canvas
                 .hits
@@ -369,7 +393,9 @@ impl App {
             1
         );
         self.panel_action(auth, "hideAuth");
-        assert!(self.authorization.is_none());
+        assert!(self.authorizations[&self.data.accounts[3].id]
+            .window
+            .is_none());
         for (k, page) in [(1, 3), (2, 4)] {
             fs::write(homes[k].join("hold"), "").unwrap();
             self.act(("nav", page));
@@ -402,15 +428,9 @@ impl App {
             .parse::<u32>()
             .unwrap()
         };
-        let pids: HashSet<_> = (0..4).map(pid).collect();
-        assert_eq!(pids.len(), 4);
-        eprintln!(
-            "distinct mock child PIDs: refresh={}, login={}, wake={}, test={}",
-            pid(0),
-            pid(3),
-            pid(1),
-            pid(2)
-        );
+        let pids: HashSet<_> = (0..3).map(pid).collect();
+        assert_eq!(pids.len(), 3);
+        assert!(self.callback_for(3).is_some());
         self.act(("nav", 1));
         snapshot(self, "parallel");
         assert!(self.canvas.hits.iter().any(|(_, k)| k.0 == "showAuth"));
@@ -427,13 +447,10 @@ impl App {
         self.dismiss();
         self.act(("showAuth", 0));
         ready(self);
-        self.panel_action(self.auth_hwnd().unwrap(), "back");
-        assert!(self.authorization.is_none() && self.login.is_none());
-        wait(self, |_| homes[3].join("cancelled").exists());
-        assert_eq!(
-            fs::read_to_string(homes[3].join("cancelled")).unwrap(),
-            pid(3).to_string()
-        );
+        self.panel_action(self.auth_hwnd(3), "back");
+        assert!(self.authorizations.is_empty());
+        wait(self, |a| !a.tasks.busy(&a.data.accounts[3].id));
+        assert!(!homes[3].join("auth.json").exists());
         assert_eq!(self.tasks.counts().count(), 3);
         assert_eq!(self.data.accounts[3].access, Access::Pending);
         assert!(self.data.accounts[3].issue.is_empty());
@@ -489,60 +506,52 @@ impl App {
         assert!(out.contains("重置时间未到") && out.contains("未发送消息"));
         fs::remove_file(homes[0].join("future-reset")).unwrap();
         self.act(("nav", 1));
-        fs::write(homes[3].join("deny"), "").unwrap();
         self.act(("login", 3));
+        ready(self);
+        self.authorizations[&self.data.accounts[3].id]
+            .login
+            .simulate_denial();
         wait(self, |a| a.idle());
-        assert!(!self.login.as_ref().unwrap().failure.is_empty());
-        self.paint_panel(self.auth_hwnd().unwrap());
+        assert!(!self.authorizations[&self.data.accounts[3].id]
+            .login
+            .failure
+            .is_empty());
+        self.paint_panel(self.auth_hwnd(3));
         assert!(self
-            .authorization
-            .as_ref()
-            .unwrap()
+            .auth_window(3)
             .panel
             .canvas
             .hits
             .iter()
             .any(|(_, k)| k.0 == "retryAuth"));
-        fs::remove_file(homes[3].join("deny")).unwrap();
-        self.panel_action(self.auth_hwnd().unwrap(), "retryAuth");
+        self.panel_action(self.auth_hwnd(3), "retryAuth");
         ready(self);
-        let port = fs::read_to_string(homes[3].join("port")).unwrap();
-        let callback = format!("http://localhost:{port}/auth/callback?code=demo&state=fixture");
-        let auth = self.auth_hwnd().unwrap();
-        fill(auth, &callback.replace("fixture", "previous"));
+        let callback = self.callback_for(3).unwrap();
+        let auth = self.auth_hwnd(3);
+        fill(auth, &callback.replace("state=", "state=previous"));
         self.panel_action(auth, "submit");
-        assert!(self
-            .authorization
-            .as_ref()
-            .unwrap()
-            .form
-            .error
-            .contains("不属于本次"));
+        assert!(self.auth_window(3).form.error.contains("不属于本次"));
         fill(auth, &callback);
         self.act(("showAuth", 0));
-        assert_eq!(self.auth_hwnd(), Some(auth));
-        assert_eq!(
-            self.authorization.as_ref().unwrap().form.values().unwrap(),
-            [callback]
-        );
+        assert_eq!(self.auth_hwnd(3), auth);
+        assert_eq!(self.auth_window(3).form.values().unwrap(), [callback]);
         self.act(("interval", 0));
         let settings = self.form.as_ref().unwrap().values().unwrap();
-        let auth_pid = pid(3);
         fs::write(homes[3].join("hold-quota"), "").unwrap();
         self.panel_action(auth, "submit");
         wait(self, |_| homes[3].join("quota.pid").exists());
-        assert_ne!(auth_pid, pid(3));
+        assert!(homes[3].join("auth.json").exists());
         assert!(self
             .tasks
             .contains(Kind::Refresh, &self.data.accounts[3].id));
-        assert!(
-            self.data.accounts[3].active() && self.authorization.is_none() && self.login.is_none()
-        );
+        assert!(self.data.accounts[3].active() && self.authorizations.is_empty());
         assert_eq!(settings, self.form.as_ref().unwrap().values().unwrap());
         self.dismiss();
         fs::remove_file(homes[3].join("hold-quota")).unwrap();
         wait(self, |a| a.idle());
-        assert!(self.data.accounts[3].active() && self.form.is_none() && self.login.is_none());
+        assert!(
+            self.data.accounts[3].active() && self.form.is_none() && self.authorizations.is_empty()
+        );
         assert_eq!(self.data.accounts[3].limit(true).unwrap().0, 91);
         self.act(("login", 3));
         ready(self);
@@ -550,10 +559,10 @@ impl App {
         self.last_tick = 0;
         self.tick();
         assert_eq!(self.tasks.list(Kind::Refresh).count(), 3);
-        self.panel_action(self.auth_hwnd().unwrap(), "back");
+        self.panel_action(self.auth_hwnd(3), "back");
         wait(self, |a| a.idle());
         self.act(("login", 3));
-        self.panel_action(self.auth_hwnd().unwrap(), "back"); // Cancel before the link is ready.
+        self.panel_action(self.auth_hwnd(3), "back"); // Cancel before the link is ready.
         wait(self, |a| a.idle());
         assert!(self.data.accounts[3].active());
         self.verify_test_results(&homes, snapshot);
@@ -854,6 +863,178 @@ impl App {
     }
 }
 
+// This uses a real IPv4 loopback connection, with the exchange itself stubbed.
+fn visit_callback(url: &str) -> u16 {
+    use std::io::{Read, Write};
+    let uri: ureq::http::Uri = url.parse().unwrap();
+    assert_eq!(uri.host(), Some("127.0.0.1"));
+    let address = uri.authority().unwrap().as_str();
+    let mut socket = std::net::TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    write!(
+        socket,
+        "GET {} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n",
+        uri.path_and_query().unwrap()
+    )
+    .unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).unwrap();
+    assert!(!reply.contains("state=") && !reply.contains("code="));
+    reply[9..12].parse().unwrap()
+}
+
+#[test]
+fn parallel_authorizations_handle_wrong_stale_and_out_of_order_callbacks() {
+    use crate::tests;
+    use windows::Win32::{
+        System::Com::*,
+        UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
+    };
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let main = crate::create_window().unwrap();
+        let mut a = App::open(main, Canvas::create(main, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        a.use_fixture_cli();
+        a.data.updates.automatic = false;
+        a.data.refresh = 0;
+        a.data.accounts = (0..3).map(tests::account).collect();
+        let ids = [0, 1, 2].map(|i| a.data.accounts[i].id.clone());
+        let paths = [0, 1, 2].map(|i| {
+            let account = &mut a.data.accounts[i];
+            let home = account.home(&t.0);
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+            account.access = Access::Pending;
+            home.join("auth.json")
+        });
+        let previous = br#"{"personal_access_token":"previous"}"#;
+        let import = serde_json::json!({
+            "email":a.data.accounts[1].contact.email, "type":"codex",
+            "access_token":"offline-access", "id_token":"offline-id", "refresh_token":"offline-refresh"
+        });
+        a.import_accounts(transfer::parse_backup(&import.to_string()).unwrap())
+            .unwrap();
+        assert!(transfer::awaiting_handoff(&a.data.accounts[1]).unwrap());
+        fs::write(&paths[1], previous).unwrap();
+        a.commit().unwrap();
+        a.act(("nav", 1));
+        for k in 0..3 {
+            a.draw().unwrap();
+            if k == 1 {
+                a.act(("more", k));
+                a.draw().unwrap();
+            }
+            a.click_visible(("login", k));
+            wait(&mut a, |a| a.callback_for(k).is_some());
+        }
+        let [one, two, three] = [0, 1, 2].map(|i| a.auth_hwnd(i));
+        assert!(IsWindowEnabled(main).as_bool());
+        assert!(one != two && two != three && one != three);
+        for (i, hwnd) in [one, two, three].into_iter().enumerate() {
+            assert!(GetWindow(hwnd, GW_OWNER).is_err());
+            assert_eq!(a.auth_id(hwnd), Some(ids[i].as_str()));
+            assert_eq!(a.authorizations[&ids[i]].login.number, i + 1);
+        }
+        assert_eq!(a.tasks.counts().collect::<Vec<_>>(), [(Kind::Login, 3, 0)]);
+        let [first, second, third] = [0, 1, 2].map(|i| a.callback_for(i).unwrap());
+        assert_eq!(
+            first.split_once('?').unwrap().0,
+            third.split_once('?').unwrap().0
+        );
+        let fill = |hwnd, s: &str| {
+            let input = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, &HSTRING::from(s)).unwrap();
+        };
+        fill(one, "preserve input");
+        a.act(("login", 0));
+        assert_eq!(a.auth_hwnd(0), one);
+        assert_eq!(a.callback_for(0).unwrap(), first);
+        fill(two, &first);
+        a.panel_action(two, "submit");
+        assert!(a.auth_window(1).form.error.contains("不属于本次"));
+        assert!(a.auth_window(0).form.error.is_empty());
+        a.panel_action(three, "hideAuth");
+        a.draw().unwrap();
+        a.click_visible(("showAuth", 0));
+        assert!(matches!(a.popup, Some(Popup::Tasks(Kind::Login))));
+        a.draw().unwrap();
+        a.click_visible(("resumeAuth", 2));
+        assert_eq!(a.callback_for(2).unwrap(), third);
+        assert_eq!(a.auth_hwnd(1), two);
+        assert!(a.popup.is_none());
+        a.panel_action(two, "back");
+        a.act(("login", 1)); // Immediate retry while the previous worker is leaving.
+        wait(&mut a, |a| a.callback_for(1).is_some());
+        let retry = a.callback_for(1).unwrap();
+        assert_ne!(second, retry);
+        assert_eq!(visit_callback(&second), 400);
+        assert_eq!(
+            visit_callback(&third.replace("/auth/callback?", "/cancel?")),
+            400
+        );
+        assert_eq!(visit_callback(&third), 200);
+        assert_eq!(visit_callback(&third), 400);
+        wait(&mut a, |a| !a.tasks.busy(&ids[2]));
+        assert_eq!(a.authorizations.len(), 2);
+        assert!(a.data.accounts[2].active());
+        assert_eq!(a.callback_for(1).unwrap(), retry);
+        assert_eq!(a.auth_window(0).form.values().unwrap(), ["preserve input"]);
+        assert!(!paths[0].exists());
+        assert_eq!(fs::read(&paths[1]).unwrap(), previous);
+
+        // Correct state, wrong browser identity. Only this account sees the failure.
+        let wrong = a.authorizations[&ids[1]]
+            .login
+            .test_callback("wrong@example.com")
+            .unwrap();
+        assert_eq!(visit_callback(&wrong), 200);
+        wait(&mut a, |a| !a.tasks.busy(&ids[1]));
+        assert!(a.authorizations[&ids[1]].login.failure.contains("不匹配"));
+        assert_eq!(fs::read(&paths[1]).unwrap(), previous);
+        assert!(transfer::awaiting_handoff(&a.data.accounts[1]).unwrap());
+        assert_eq!(a.callback_for(0).unwrap(), first);
+        a.panel_action(a.auth_hwnd(1), "retryAuth");
+        wait(&mut a, |a| a.callback_for(1).is_some());
+        a.act(("interval", 0));
+        let settings = a.form.as_ref().unwrap().values().unwrap();
+        fill(a.auth_hwnd(1), &a.callback_for(1).unwrap());
+        a.panel_action(a.auth_hwnd(1), "submit");
+        wait(&mut a, |a| !a.tasks.busy(&ids[1]));
+        assert_eq!(a.authorizations.len(), 1);
+        assert!(!transfer::awaiting_handoff(&a.data.accounts[1]).unwrap());
+        assert_eq!(a.auth_hwnd(0), one);
+        assert_eq!(visit_callback(&first), 200);
+        wait(&mut a, |a| a.idle());
+        assert!(a.authorizations.is_empty());
+        assert_eq!(settings, a.form.as_ref().unwrap().values().unwrap());
+        for (account, path) in a.db.read().unwrap().accounts.iter().zip(&paths) {
+            assert!(account.active());
+            let file: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(file["tokens"]["account_id"], account.contact.email);
+        }
+
+        // The CLI has finished but the UI has not consumed the reply yet.
+        // Cancelling at this point must still prevent any write to the account.
+        a.dismiss();
+        a.act(("login", 0));
+        wait(&mut a, |a| a.callback_for(0).is_some());
+        fs::write(&paths[0], previous).unwrap();
+        assert_eq!(visit_callback(&a.callback_for(0).unwrap()), 200);
+        let reply = a.rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        assert!(reply.2.is_ok());
+        a.panel_action(a.auth_hwnd(0), "back");
+        a.response(reply);
+        assert!(a.idle() && a.authorizations.is_empty());
+        assert_eq!(fs::read(&paths[0]).unwrap(), previous);
+        drop(a);
+        DestroyWindow(main).unwrap();
+        CoUninitialize();
+    }
+}
+
 #[test]
 fn independent_windows_and_out_of_order_launches() {
     use crate::{tests, APP};
@@ -890,7 +1071,7 @@ fn independent_windows_and_out_of_order_launches() {
         let homes = [0, 1, 2].map(|i| a.data.units[i].home(&t.0));
         let ids = [0, 1, 2].map(|i| a.data.units[i].profile.id.clone());
         a.act(("login", 4));
-        let auth = a.auth_hwnd().unwrap();
+        let auth = a.auth_hwnd(4);
         assert!(IsWindowEnabled(main).as_bool() && GetWindow(auth, GW_OWNER).is_err());
         let input = FindWindowExW(auth, None, w!("Edit"), None).unwrap();
         assert!(!IsChild(main, input).as_bool());
@@ -926,7 +1107,7 @@ fn independent_windows_and_out_of_order_launches() {
         a.act(("nav", 1));
         a.act(("removeOne", 0)); // Re-index the accounts under all four workers.
         a.act(("submit", 0));
-        assert_eq!(a.login_index().unwrap(), 3);
+        assert_eq!(a.login_index(a.auth_id(auth).unwrap()).unwrap(), 3);
         a.act(("interval", 0));
         let settings = a.form.as_ref().unwrap().values().unwrap();
         let detail = a.progress[&ids[1]].hwnd;
@@ -944,7 +1125,7 @@ fn independent_windows_and_out_of_order_launches() {
         .unwrap();
         APP.with(|cell| {
             let app = cell.borrow();
-            let auth = app.as_ref().unwrap().authorization.as_ref().unwrap();
+            let auth = app.as_ref().unwrap().auth_window(3);
             assert!(auth.panel.canvas.scale < 1.);
             assert_eq!(auth.form.values().unwrap(), ["pending callback"]);
         });
@@ -960,7 +1141,7 @@ fn independent_windows_and_out_of_order_launches() {
         assert!(PeekMessageW(&mut esc, auth, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE).as_bool());
         DispatchMessageW(&esc);
         let mut a = APP.with(|cell| cell.borrow_mut().take().unwrap());
-        assert!(a.login.is_none() && !IsWindow(auth).as_bool());
+        assert!(a.authorizations.is_empty() && !IsWindow(auth).as_bool());
         assert_eq!((a.operations.len(), a.progress.len()), (3, 2));
         assert_eq!(a.form.as_ref().unwrap().values().unwrap(), settings);
 

@@ -88,7 +88,7 @@ pub(super) unsafe fn start(
     )?;
 
     // Embedded challenges can use HTTPS, but only a top-level redirect can
-    // complete OAuth. Keep subframes off the CLI's HTTP loopback listener.
+    // complete OAuth. Keep subframes off the HTTP loopback listener.
     web.add_FrameNavigationStarting(
         &NavigationStartingEventHandler::create(Box::new(|_, args| {
             if let Some(args) = args {
@@ -116,7 +116,10 @@ pub(super) unsafe fn start(
                 web.Source(&mut value)?;
                 let url = Zeroizing::new(take_pwstr(value));
                 if let Some(host) = trusted_host(&url) {
-                    let title = format!("{host}   ·   独立会话   |   CodexDock 内置浏览器");
+                    let title = format!(
+                        "{host}   ·   账号授权 {:02}   |   CodexDock 内置浏览器",
+                        window.number
+                    );
                     SetWindowTextW(window.hwnd, &HSTRING::from(title))?;
                 } else if login.is_destination(&url) {
                     window.finish(match login.callback(&url) {

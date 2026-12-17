@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    auth::{Login, Progress},
+    auth::{clear_abandoned, Login, Progress},
     tests::{account, Sandbox},
 };
 use std::{
@@ -39,7 +39,7 @@ fn unavailable_browser_leaves_authorization_open_for_manual_callback() {
     let root = Sandbox::new();
     fs::create_dir_all(&root.0).unwrap();
     fs::write(root.0.join("auth-browser"), "not a directory").unwrap();
-    let mut login = Login::new(&account(0), true, &root.0);
+    let mut login = Login::new(&account(0), true, &root.0, 1, Default::default());
     let mut worker = login.take_worker().unwrap();
     let entry = Entry::parse("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture").unwrap();
     worker
@@ -83,7 +83,7 @@ fn webview_sends_https_to_login_proxy() {
     let proxy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     proxy.set_nonblocking(true).unwrap();
     let endpoint = crate::proxy::Endpoint::new(proxy.local_addr().unwrap().port()).unwrap();
-    let mut login = Login::new(&account(0), true, &sandbox.0);
+    let mut login = Login::new(&account(0), true, &sandbox.0, 1, Default::default());
     let mut worker = login.take_worker().unwrap();
     let mut entry = Entry::parse("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture").unwrap();
     *entry.url = "https://redirect.test/fixture".into();
@@ -158,7 +158,7 @@ fn fresh_page(login: &mut Login) {
     });
 }
 
-fn server_redirect(login: &Login, port: u16) {
+fn server_redirect(login: &Login, port: u16, state: &str) {
     use webview2_com::WebResourceRequestedEventHandler;
     let window = &login.browser.as_ref().unwrap().0;
     unsafe {
@@ -168,7 +168,7 @@ fn server_redirect(login: &Login, port: u16) {
             .unwrap()
             .Environment()
             .unwrap();
-        let location = format!("Location: http://localhost:{port}/auth/callback?code=fake&state=fixture\r\nContent-Length: 0");
+        let location = format!("Location: http://localhost:{port}/auth/callback?code=fake&state={state}\r\nContent-Length: 0");
         web.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let args = args.unwrap();
@@ -221,18 +221,40 @@ fn isolated_webview_and_callback() {
     fs::write(site.join("redirect.html"), format!(r#"<!doctype html><script>
         location.replace("http://localhost:{port}/auth/callback?code=fake&state=" + location.search.slice(1));
     </script>"#)).unwrap();
-    let mut entry = Entry::parse(&format!("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback&state=fixture")).unwrap();
-    *entry.url = "https://login.test/index.html".into();
-    let mut login = Login::new(&account(0), true, &sandbox.0);
-    let mut worker = login.take_worker().unwrap();
-    worker
-        .dialog
-        .progress
-        .send(Progress::Ready(entry, None))
-        .unwrap();
-    login.poll().unwrap();
+    let open = |i| {
+        let mut entry = Entry::parse(&format!("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback&state=fixture{i}")).unwrap();
+        *entry.url = "https://login.test/index.html".into();
+        let mut login = Login::new(&account(i), true, &sandbox.0, i + 1, Default::default());
+        let worker = login.take_worker().unwrap();
+        worker
+            .dialog
+            .progress
+            .send(Progress::Ready(entry, None))
+            .unwrap();
+        login.poll().unwrap();
+        (login, worker)
+    };
+    let (mut login, mut worker) = open(0);
+    let (mut other, mut other_worker) = open(1);
+    let (mut third, mut third_worker) = open(2);
     fresh_page(&mut login);
+    fresh_page(&mut other);
+    fresh_page(&mut third);
     let first = login.browser.as_ref().unwrap().0.profile.path.clone();
+    let middle = other.browser.as_ref().unwrap().0.profile.path.clone();
+    let final_view = third.browser.as_ref().unwrap().0.profile.path.clone();
+    assert!(first != middle && first != final_view && middle != final_view);
+    server_redirect(&third, port, "fixture2");
+    other.cancel();
+    wait_for(|| {
+        third.poll().unwrap();
+        third.submitting
+    });
+    assert!(third_worker.dialog.callback.try_recv().is_ok());
+    assert!(other_worker.cancelled.try_recv().is_ok());
+    assert!(worker.dialog.callback.try_recv().is_err());
+    assert!(!login.submitting && login.browser.is_some());
+    wait_for(|| !middle.exists() && !final_view.exists());
     login.hide();
     assert!(login.browser.is_some());
     login.open().unwrap();
@@ -240,7 +262,7 @@ fn isolated_webview_and_callback() {
     assert_ne!(first, second);
     fresh_page(&mut login);
 
-    // Reject a stale redirect without submitting it or ending the CLI attempt.
+    // Reject a stale redirect without ending the current attempt.
     unsafe {
         let window = &login.browser.as_ref().unwrap().0;
         let web = window.controller.get().unwrap().CoreWebView2().unwrap();
@@ -265,7 +287,7 @@ fn isolated_webview_and_callback() {
     login.open().unwrap();
     fresh_page(&mut login);
     let last = login.browser.as_ref().unwrap().0.profile.path.clone();
-    server_redirect(&login, port);
+    server_redirect(&login, port, "fixture0");
     wait_for(|| {
         login.poll().unwrap();
         login.submitting

@@ -7,7 +7,15 @@ impl Login {
         let Rect(x, y, w, h) = form.rect;
         c.fill(Rect(x + 24., y + 20., 36., 36.), LIGHT, 10.);
         c.glyph("globe", x + 32., y + 28., 20., BLUE);
-        c.t(x + 72., y + 24., 154., "登录资料", 19, INK, true);
+        c.t(
+            x + 72.,
+            y + 24.,
+            154.,
+            &format!("账号授权 {:02}", self.number),
+            19,
+            INK,
+            true,
+        );
         let failed = !self.failure.is_empty();
         let ready = self.entry.is_some() && !self.submitting && !failed;
         let (status, ink) = if failed {
@@ -23,7 +31,7 @@ impl Login {
                 BLUE,
             )
         } else if self.worker.is_some() {
-            ("等待该账号的上一项操作结束".into(), SUB)
+            ("正在排队，开始后再计时".into(), SUB)
         } else {
             ("正在生成授权链接".into(), SUB)
         };

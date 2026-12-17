@@ -380,17 +380,20 @@ unsafe fn route_form_key(main: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || !matches!(msg.wParam.0, 9 | 27) {
         return false;
     }
-    let auth = APP.with(|cell| cell.borrow().as_ref().and_then(app::App::auth_hwnd));
-    for parent in [Some(main), auth].into_iter().flatten() {
-        if msg.hwnd != parent && !IsChild(parent, msg.hwnd).as_bool() {
-            continue;
-        }
-        if msg.wParam.0 == 27 && msg.hwnd != parent {
-            return PostMessageW(parent, WM_KEYDOWN, msg.wParam, msg.lParam).is_ok();
-        }
-        return msg.wParam.0 == 9 && IsDialogMessageW(parent, msg).as_bool();
+    let parent = GetAncestor(msg.hwnd, GA_ROOT);
+    if parent != main
+        && !APP.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|a| a.auth_id(parent).is_some())
+        })
+    {
+        return false;
     }
-    false
+    if msg.wParam.0 == 27 && msg.hwnd != parent {
+        return PostMessageW(parent, WM_KEYDOWN, msg.wParam, msg.lParam).is_ok();
+    }
+    msg.wParam.0 == 9 && IsDialogMessageW(parent, msg).as_bool()
 }
 
 unsafe fn run() -> anyhow::Result<()> {

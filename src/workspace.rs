@@ -655,7 +655,7 @@ pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks)
             Kind::Refresh => ("refresh", BLUE, LIGHT),
             _ => ("clock", INK, BG),
         };
-        let title = if kind == Kind::Login {
+        let title = if kind == Kind::Login && running + queued == 1 {
             if width < 90. {
                 "查看授权".to_string()
             } else {

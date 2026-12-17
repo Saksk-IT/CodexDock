@@ -1,20 +1,27 @@
-//! One local OAuth listener. Only the active dialog can send to this attempt.
+//! One isolated authorization attempt per account. External redirects share
+//! only the loopback listener and are matched to an attempt by OAuth state.
 mod browser;
 mod callback;
 mod credentials;
 mod dialog;
+mod loopback;
+mod oauth;
+mod profile;
 use crate::{
     forms::Form,
     model::{now, Account},
     proxy::Endpoint,
 };
 use anyhow::{bail, ensure, Context, Result};
-pub(crate) use browser::clear_abandoned;
 use browser::Browser;
 use callback::Callback;
 pub use callback::Entry;
 pub(crate) use credentials::copy;
 use credentials::Credentials;
+pub use loopback::Callbacks;
+#[cfg(test)]
+pub(crate) use oauth::verify_cli_link;
+pub(crate) use profile::{clear_abandoned, Profile};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -37,10 +44,12 @@ pub struct Worker {
 pub struct Dialog {
     pub progress: mpsc::Sender<Progress>,
     pub callback: async_channel::Receiver<Callback>,
+    callbacks: Callbacks,
 }
 
 pub struct Login {
     pub id: String,
+    pub number: usize,
     email: String,
     auto_open: bool,
     root: PathBuf,
@@ -61,12 +70,19 @@ pub struct Login {
 }
 
 impl Login {
-    pub fn new(account: &Account, auto_open: bool, root: &Path) -> Self {
+    pub fn new(
+        account: &Account,
+        auto_open: bool,
+        root: &Path,
+        number: usize,
+        callbacks: Callbacks,
+    ) -> Self {
         let (progress, events) = mpsc::channel();
         let (callback, input) = async_channel::channel(1);
         let (cancel, cancelled) = oneshot::channel();
         Self {
             id: account.id.clone(),
+            number,
             email: account.contact.email.clone(),
             auto_open,
             root: root.to_owned(),
@@ -76,6 +92,7 @@ impl Login {
                 dialog: Dialog {
                     progress,
                     callback: input,
+                    callbacks,
                 },
                 cancelled,
             }),
@@ -93,7 +110,7 @@ impl Login {
         }
     }
     pub fn show(&mut self, account: &Account) -> Result<()> {
-        ensure!(self.id == account.id, "请先完成或取消当前账号的授权");
+        ensure!(self.id == account.id, "授权窗口与账号不匹配");
         let fields = Credentials::load(account);
         self.private_error = fields.is_err();
         self.private = fields.unwrap_or_default();
@@ -106,6 +123,19 @@ impl Login {
     pub fn take_worker(&mut self) -> Option<Worker> {
         self.worker.take()
     }
+    pub fn label(&self) -> Option<String> {
+        if !self.failure.is_empty() {
+            return None;
+        }
+        let status = if self.worker.is_some() {
+            "排队中"
+        } else if self.checking || self.submitting {
+            "核对中"
+        } else {
+            "进行中"
+        };
+        Some(format!("授权 {:02} · {status}", self.number))
+    }
     pub fn cancel(&mut self) {
         self.browser = None;
         if let Some(signal) = self.cancel.take() {
@@ -113,17 +143,24 @@ impl Login {
         }
     }
     #[cfg(test)]
-    pub fn simulate_denial(&self) {
-        let entry = self.entry.as_ref().unwrap();
-        let fields = form_urlencoded::parse(entry.url.split_once('?').unwrap().1.as_bytes())
+    pub fn test_callback(&self, code: &str) -> Option<String> {
+        let entry = self.entry.as_ref()?;
+        let fields = form_urlencoded::parse(entry.url.split_once('?')?.1.as_bytes())
             .collect::<std::collections::HashMap<_, _>>();
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("state", &fields["state"])
-            .append_pair("error", "access_denied")
+            .append_pair("code", code)
             .finish();
-        let cb = entry
-            .callback(&format!("{}?{query}", fields["redirect_uri"]))
-            .unwrap();
+        Some(format!("{}?{query}", fields["redirect_uri"]))
+    }
+    #[cfg(test)]
+    pub fn simulate_denial(&self) {
+        let entry = self.entry.as_ref().unwrap();
+        let url = self
+            .test_callback("deny")
+            .unwrap()
+            .replace("&code=deny", "&error=access_denied");
+        let cb = entry.callback(&url).unwrap();
         assert!(self.callback.try_send(cb).is_ok());
     }
     pub fn failed(&mut self, message: String) {
@@ -170,7 +207,12 @@ impl Login {
         ensure!(!self.submitting, "回调已提交");
         let entry = self.entry.as_ref().context("授权链接还未生成")?;
         self.browser = None;
-        self.browser = Some(Browser::open(&self.root, entry.clone(), self.proxy)?);
+        self.browser = Some(Browser::open(
+            &self.root,
+            entry.clone(),
+            self.proxy,
+            self.number,
+        )?);
         Ok(())
     }
     fn submit(&mut self, callback: Callback) -> Result<()> {

@@ -2,13 +2,10 @@
 //! outcomes. The normal login poll closes the view outside of WebView2 callbacks.
 mod loader;
 mod navigation;
-mod profile;
 mod window;
 
-use super::{Callback, Entry};
+use super::{Callback, Entry, Profile};
 use anyhow::{ensure, Context, Result};
-pub(crate) use profile::clear_abandoned;
-use profile::Profile;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     path::Path,
@@ -39,6 +36,7 @@ pub(super) enum Event {
 
 struct Window {
     hwnd: HWND,
+    number: usize,
     controller: OnceCell<ICoreWebView2Controller>,
     closed: Cell<bool>,
     event: RefCell<Option<Event>>,
@@ -52,10 +50,11 @@ impl Browser {
         root: &Path,
         entry: Rc<Entry>,
         proxy: Option<crate::proxy::Endpoint>,
+        number: usize,
     ) -> Result<Self> {
         let profile =
             Profile::new(root).context("无法创建临时浏览器目录，请复制授权链接到外部浏览器。")?;
-        let browser = Self(Window::create(profile).context(UNAVAILABLE)?);
+        let browser = Self(Window::create(profile, number).context(UNAVAILABLE)?);
         let window = browser.0.clone();
         let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
             move |result, environment| {

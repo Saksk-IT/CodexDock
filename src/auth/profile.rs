@@ -1,4 +1,5 @@
-//! Only browser scratch data belongs here. Never touch Codex account homes.
+//! Scratch space for isolated browser views and separate login checks.
+//! Never touch existing Codex account homes.
 use anyhow::{ensure, Result};
 use std::{
     cell::Cell,
@@ -24,9 +25,10 @@ fn plain_dir(path: &Path) -> bool {
         .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
 }
 
-pub(super) struct Profile {
+pub(crate) struct Profile {
     pub path: PathBuf,
     process: Cell<Option<OwnedHandle>>,
+    login_file: bool,
 }
 
 impl Profile {
@@ -39,7 +41,15 @@ impl Profile {
         Ok(Self {
             path,
             process: Cell::new(None),
+            login_file: false,
         })
+    }
+
+    pub fn for_check(root: &Path, file: &[u8]) -> Result<Self> {
+        let mut scratch = Self::new(root)?;
+        scratch.login_file = true;
+        crate::transfer::write_atomic(&scratch.path.join("auth.json"), file)?;
+        Ok(scratch)
     }
 
     pub fn track(&self, pid: u32) {
@@ -53,6 +63,10 @@ impl Profile {
 impl Drop for Profile {
     fn drop(&mut self) {
         let path = self.path.clone();
+        // Also runs on cancellation or failure to initialize the verifier.
+        if self.login_file && plain_dir(&path) {
+            let _ = fs::remove_file(path.join("auth.json"));
+        }
         let process = self.process.take();
         // WebView2 releases files asynchronously after the last controller closes.
         let _ = thread::Builder::new().spawn(move || {

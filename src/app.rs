@@ -21,7 +21,8 @@ use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 mod operations;
 mod panels;
 pub use operations::Operation;
-use panels::{Authorization, Panel};
+pub(crate) use panels::Authorization;
+use panels::Panel;
 mod proxies;
 #[cfg(test)]
 mod qa;
@@ -68,11 +69,11 @@ pub struct App {
     pub test_history: Option<TestHistory>,
     pub operations: HashMap<String, Operation>,
     progress: HashMap<String, Panel>,
-    authorization: Option<Authorization>,
+    pub(crate) authorizations: HashMap<String, Authorization>,
+    callbacks: crate::auth::Callbacks,
     pub tested: HashSet<String>,
     pub cards_view: bool,
     pub tasks: Tasks,
-    pub login: Option<Login>,
     rx: Receiver<Response>,
     tx: Sender<Response>,
     cli: Option<PathBuf>,
@@ -122,10 +123,10 @@ impl App {
             test_history: None,
             operations: HashMap::new(),
             progress: HashMap::new(),
-            authorization: None,
+            authorizations: HashMap::new(),
+            callbacks: Default::default(),
             cards_view: true,
             tasks: Tasks::default(),
-            login: None,
             rx,
             tx,
             cli: None,
@@ -218,32 +219,34 @@ impl App {
             let a = if matches!(job, Job::Local) {
                 Account::default()
             } else if let Some(k) = self.data.accounts.iter().position(|a| a.id == id) {
-                let prepared = transfer::prepare_profile(&mut self.data.accounts[k], &self.root)
-                    .and_then(|changed| if changed { self.commit() } else { Ok(()) });
-                if let Err(e) = prepared {
-                    self.tasks.finish(ticket);
-                    self.job_error(ticket, job.kind(), e.to_string());
-                    continue;
+                if !matches!(job, Job::Login) {
+                    let prepared =
+                        transfer::prepare_profile(&mut self.data.accounts[k], &self.root)
+                            .and_then(|changed| if changed { self.commit() } else { Ok(()) });
+                    if let Err(e) = prepared {
+                        self.tasks.finish(ticket);
+                        self.job_error(ticket, job.kind(), &id, e.to_string());
+                        continue;
+                    }
                 }
                 self.data.accounts[k].clone()
             } else {
                 self.tasks.finish(ticket);
-                self.job_error(ticket, job.kind(), "找不到任务对应的账号".into());
+                self.job_error(ticket, job.kind(), &id, "找不到任务对应的账号".into());
                 continue;
             };
             let route = match self.task_route(&a, &job) {
                 Ok(route) => route,
                 Err(e) => {
                     self.tasks.finish(ticket);
-                    self.job_error(ticket, job.kind(), e.to_string());
+                    self.job_error(ticket, job.kind(), &id, e.to_string());
                     continue;
                 }
             };
             let login = if matches!(job, Job::Login) {
-                self.login
-                    .as_mut()
-                    .filter(|l| l.id == id)
-                    .and_then(Login::take_worker)
+                self.authorizations
+                    .get_mut(&id)
+                    .and_then(|a| a.login.take_worker())
             } else {
                 None
             };
@@ -305,11 +308,11 @@ impl App {
             self.cli = exe;
         }
         let kind = task.job.kind();
+        let id = task.id.clone();
         if let Err(e) = self.apply_result(task, reply) {
-            self.job_error(ticket, kind, e.to_string());
+            self.job_error(ticket, kind, &id, e.to_string());
         } else if kind == Kind::Login {
-            self.login = None;
-            self.authorization = None;
+            self.authorizations.remove(&id);
         }
     }
     fn apply_result(&mut self, task: Task, reply: Result<Update>) -> Result<()> {
@@ -336,7 +339,7 @@ impl App {
         };
         // A file may have arrived while a previous refresh was in flight.
         // A reply about the old profile must not promote the replacement.
-        if transfer::awaiting_handoff(&self.data.accounts[k])? {
+        if !matches!(job, Job::Login) && transfer::awaiting_handoff(&self.data.accounts[k])? {
             ensure!(
                 matches!(job, Job::Refresh),
                 "账号登录资料已经更新，请重新操作"
@@ -345,17 +348,28 @@ impl App {
         }
         match reply {
             Ok(mut update) => {
+                ensure!(update.account.id == id, "任务与账号不匹配");
                 if self.data.accounts.iter().any(|other| {
                     other.id != id
                         && other.uid.is_some()
                         && other.uid == update.account.uid
                         && other.workspace == update.account.workspace
                 }) {
-                    self.data.accounts[k].access = Access::Reauthorize;
-                    self.commit()?;
+                    if !matches!(job, Job::Login) {
+                        self.data.accounts[k].access = Access::Reauthorize;
+                        self.commit()?;
+                    }
                     bail!("该身份已存在，不能重复绑定")
                 }
                 let a = &mut self.data.accounts[k];
+                if matches!(job, Job::Login) {
+                    ensure!(
+                        a.directory() == update.account.directory(),
+                        "登录目录已经变更，请重新授权"
+                    );
+                    let bytes = update.login_file.take().context("未收到已核对的登录资料")?;
+                    transfer::install_login(a, &self.root, &bytes)?;
+                }
                 let plan = update.account.contact.plan;
                 update.account.portable = a.portable.clone();
                 update.account.proxy = a.proxy;
@@ -381,7 +395,10 @@ impl App {
             Err(err) => {
                 let msg = err.to_string();
                 let a = &mut self.data.accounts[k];
-                if msg.contains("尚未登录") || msg.contains("已失效") || msg.contains("不匹配")
+                if !matches!(job, Job::Login)
+                    && (msg.contains("尚未登录")
+                        || msg.contains("已失效")
+                        || msg.contains("不匹配"))
                 {
                     a.access = if a.access == Access::Pending {
                         Access::Pending
@@ -411,17 +428,21 @@ impl App {
     pub fn idle(&self) -> bool {
         self.tasks.idle() && !self.operating() && !self.proxy_ui.busy()
     }
-    fn job_error(&mut self, ticket: u64, kind: Kind, message: String) {
+    fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, message: String) {
         match kind {
             Kind::Test => self.finish_test(ticket, Err(message)),
             Kind::Verify => self.verification(ticket, Some(message)),
             Kind::Login => {
-                if let (Some(auth), Some(login)) = (&mut self.authorization, &mut self.login) {
-                    auth.form.error.clear();
-                    login.failed(message);
-                } else {
-                    self.login = None;
-                    self.toast(format!("授权未完成 · {message}"));
+                if let Some(a) = self.authorizations.get_mut(id) {
+                    if let Some(window) = &mut a.window {
+                        window.form.error.clear();
+                        window.form.clear_input();
+                        a.login.failed(message);
+                    } else {
+                        let number = a.login.number;
+                        self.authorizations.remove(id);
+                        self.toast(format!("授权 {number:02} 未完成 · {message}"));
+                    }
                 }
             }
             _ => self.toast(format!("{} · {message}", kind.title())),
@@ -436,22 +457,37 @@ impl App {
             }
             changed = true;
         }
-        if let Some(login) = self.login.as_mut().filter(|l| l.failure.is_empty()) {
-            match login.poll() {
+        let mut hidden_error = None;
+        for a in self
+            .authorizations
+            .values_mut()
+            .filter(|a| a.login.failure.is_empty())
+        {
+            match a.login.poll() {
                 Ok(progress) => changed |= progress,
                 Err(e) => {
-                    if let Some(window) = &mut self.authorization {
+                    if let Some(window) = &mut a.window {
                         window.form.error = e.to_string();
                     } else {
-                        self.toast(e);
+                        hidden_error = Some(format!("授权 {:02} · {e}", a.login.number));
                     }
                     changed = true;
                 }
             }
         }
+        if let Some(message) = hidden_error {
+            self.toast(message);
+        }
         while let Ok(message) = self.rx.try_recv() {
             self.response(message);
             self.pump();
+            changed = true;
+        }
+        if self.popup == Some(Popup::Tasks(Kind::Login))
+            && self.tasks.list(Kind::Login).next().is_none()
+        {
+            self.popup = None;
+            self.sheet = 0.;
             changed = true;
         }
         changed |= self.poll_operations();
@@ -479,8 +515,14 @@ impl App {
                 changed = true
             }
         }
-        if let Some(auth) = self.authorization.as_ref().filter(|_| changed || second) {
-            auth.panel.invalidate();
+        if changed || second {
+            for auth in self
+                .authorizations
+                .values()
+                .filter_map(|a| a.window.as_ref())
+            {
+                auth.panel.invalidate();
+            }
         }
         if changed {
             for panel in self.progress.values() {
@@ -799,7 +841,19 @@ impl App {
         self.sheet = 0.;
         match key {
             "nav" => self.go(k),
-            "showAuth" => self.start_login(self.login_index()?, false)?,
+            "showAuth" => {
+                let ids = self.tasks.list(Kind::Login).map(|(id, _)| id).collect::<Vec<_>>();
+                match ids.as_slice() {
+                    [id] => self.start_login(self.login_index(id)?, false)?,
+                    [] => (),
+                    _ => self.popup = Some(Popup::Tasks(Kind::Login)),
+                }
+            }
+            "resumeAuth" => {
+                if self.data.accounts.get(k).is_some_and(|a| self.tasks.contains(Kind::Login, &a.id)) {
+                    self.start_login(k, false)?;
+                }
+            }
             "progress" => self.show_progress(k)?,
             "tasks" => {
                 self.popup = self
@@ -1371,11 +1425,6 @@ impl App {
                 return Ok(());
             }
             "mail" | "savePending" => {
-                ensure!(
-                    key == "savePending"
-                        || self.login.as_ref().is_none_or(|l| !l.failure.is_empty()),
-                    "请先从底栏完成或取消当前授权"
-                );
                 let proxy = self
                     .form
                     .as_ref()
@@ -1443,10 +1492,8 @@ impl App {
                 }
                 self.selected.clear();
                 self.commit()?;
-                if self.login.is_some() && self.login_index().is_err() {
-                    self.authorization = None;
-                    self.login = None;
-                }
+                self.authorizations
+                    .retain(|id, _| self.data.accounts.iter().any(|a| a.id == *id));
                 self.tested = self.db.tested_accounts()?;
             }
             "redeem" => {

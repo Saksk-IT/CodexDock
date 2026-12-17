@@ -28,7 +28,7 @@ impl Kind {
     }
     fn limit(self) -> usize {
         match self {
-            Self::Refresh | Self::Verify => 4,
+            Self::Login | Self::Refresh | Self::Verify => 4,
             Self::Wake | Self::Test => 2,
             _ => 1,
         }
@@ -137,12 +137,12 @@ impl Tasks {
         lane.running.push(task.clone());
         Some(task)
     }
-    pub fn cancel_login(&mut self) {
+    pub fn cancel_login(&mut self, id: &str) {
         if let Some(lane) = self.lanes.get_mut(&Kind::Login) {
-            lane.pending.clear();
-            lane.ids.clear();
-            // Keep the port and profile reserved until the old child exits.
-            for task in &mut lane.running {
+            lane.pending.retain(|t| t.id != id);
+            lane.ids.remove(id);
+            // A retry must wait for this profile's old worker to exit.
+            for task in lane.running.iter_mut().filter(|t| t.id == id) {
                 task.cancelled = true;
             }
         }
@@ -212,14 +212,14 @@ mod tests {
         let b = tasks.start().unwrap();
         assert_eq!(b.id, "b");
         assert!(tasks.start().is_none());
-        tasks.cancel_login();
+        tasks.cancel_login("a");
         tasks.finish(refresh.ticket);
         let test = tasks.start().unwrap();
         assert_eq!(test.job.kind(), Kind::Test);
         tasks.finish(test.ticket);
         tasks.push("a".into(), Job::Login);
         let first = tasks.start().unwrap();
-        tasks.cancel_login();
+        tasks.cancel_login("a");
         tasks.push("a".into(), Job::Login);
         assert!(tasks.start().is_none());
         assert!(tasks.finish(first.ticket).is_none());
@@ -229,6 +229,29 @@ mod tests {
         assert!(tasks.busy("a"));
         tasks.finish(retry.ticket);
         tasks.finish(b.ticket);
+        assert!(tasks.idle());
+    }
+    #[test]
+    fn login_cancellation_only_releases_its_own_slot() {
+        let mut tasks = Tasks::default();
+        let tickets =
+            ["a", "b", "c", "d", "e", "f"].map(|id| tasks.push(id.into(), Job::Login).unwrap());
+        for ticket in &tickets[..4] {
+            assert_eq!(tasks.start().unwrap().ticket, *ticket);
+        }
+        assert!(tasks.start().is_none());
+        tasks.cancel_login("e");
+        tasks.cancel_login("b");
+        let retry = tasks.push("b".into(), Job::Login).unwrap();
+        assert!(tasks.push("c".into(), Job::Login).is_none());
+        assert!(tasks.finish(tickets[1]).is_none());
+        assert_eq!(tasks.start().unwrap().ticket, tickets[5]);
+        assert_eq!(tasks.finish(tickets[2]).unwrap().id, "c");
+        assert_eq!(tasks.start().unwrap().ticket, retry);
+        assert!(tasks.finish(tickets[1]).is_none());
+        for ticket in [retry, tickets[5], tickets[0], tickets[3]] {
+            assert!(tasks.finish(ticket).is_some());
+        }
         assert!(tasks.idle());
     }
 }

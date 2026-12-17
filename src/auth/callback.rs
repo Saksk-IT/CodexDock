@@ -1,20 +1,14 @@
-//! Forward a browser callback only to the loopback listener from this login.
-//! Never pass a pasted URL to a browser, proxy, shell, or redirect handler.
+//! Validate the complete redirect, including state, for every input path.
+//! A pasted URL never becomes an outgoing request.
 use anyhow::{ensure, Context, Result};
-use std::{net::Ipv4Addr, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    time::timeout,
-};
 use ureq::http::Uri;
 use zeroize::Zeroizing;
 
+#[derive(Clone)]
 pub struct Entry {
     pub url: Zeroizing<String>,
     redirect: String,
     state: Zeroizing<String>,
-    port: u16,
 }
 
 fn parameter(uri: &Uri, name: &str) -> Result<Option<String>> {
@@ -52,7 +46,6 @@ impl Entry {
         Ok(Self {
             url: Zeroizing::new(url.into()),
             redirect,
-            port,
             state: Zeroizing::new(state),
         })
     }
@@ -68,7 +61,7 @@ impl Entry {
                 && !text.contains(['#', '\\']),
             "请粘贴浏览器地址栏中的完整回调链接"
         );
-        let (base, query) = text
+        let (base, _) = text
             .split_once('?')
             .context("请粘贴含授权参数的完整回调链接")?;
         ensure!(
@@ -88,53 +81,13 @@ impl Entry {
             "回调链接缺少有效授权码"
         );
         Ok(Callback {
-            port: self.port,
-            query: Zeroizing::new(query.into()),
+            code: code.map(Zeroizing::new),
         })
     }
 }
 
 pub struct Callback {
-    port: u16,
-    query: Zeroizing<String>,
-}
-
-impl Callback {
-    async fn get(&self, path: &str) -> Result<u16> {
-        let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).await?;
-        let request = Zeroizing::new(format!(
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            self.port
-        ));
-        socket.write_all(request.as_bytes()).await?;
-        let mut status = [0; 12];
-        socket.read_exact(&mut status).await?;
-        ensure!(
-            matches!(&status[..9], b"HTTP/1.1 " | b"HTTP/1.0 "),
-            "回调服务响应异常"
-        );
-        let code = std::str::from_utf8(&status[9..])?.parse()?;
-        // Drain a bounded response without retaining headers (Location may
-        // contain sensitive metadata). Never follow a Location from the wire.
-        let _ = tokio::io::copy(&mut socket.take(128 * 1024), &mut tokio::io::sink()).await;
-        Ok(code)
-    }
-    pub async fn submit(&self) -> Result<()> {
-        timeout(Duration::from_secs(35), async {
-            let path = Zeroizing::new(format!("/auth/callback?{}", self.query.as_str()));
-            let code = self.get(&path).await?;
-            // The CLI completes the default browser flow on GET /success.
-            let code = if code == 302 {
-                self.get("/success").await?
-            } else {
-                code
-            };
-            ensure!(code == 200, "回调未被接受，请核对链接");
-            Ok(())
-        })
-        .await
-        .context("本机回调超时，请重试")?
-    }
+    pub(super) code: Option<Zeroizing<String>>,
 }
 
 #[cfg(test)]
@@ -173,39 +126,5 @@ mod tests {
                 .replace("auth.openai.com", "auth.openai.com@evil.example")
         )
         .is_err());
-    }
-    #[tokio::test]
-    async fn manual_callback_finishes_on_same_local_listener_only() {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            for (path, reply) in [
-                (
-                    "/auth/callback?code=a%2Bb&state=abc%2Bdef",
-                    "302 Found\r\nLocation: https://example.invalid/",
-                ),
-                ("/success", "200 OK"),
-            ] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(std::str::from_utf8(&buf[..n])
-                    .unwrap()
-                    .starts_with(&format!("GET {path} HTTP/1.1\r\n")));
-                socket
-                    .write_all(format!("HTTP/1.1 {reply}\r\nContent-Length: 0\r\n\r\n").as_bytes())
-                    .await
-                    .unwrap();
-            }
-        });
-        let callback = entry(port)
-            .callback(&format!(
-                "http://localhost:{port}/auth/callback?code=a%2Bb&state=abc%2Bdef"
-            ))
-            .unwrap();
-        callback.submit().await.unwrap();
-        server.await.unwrap();
     }
 }
