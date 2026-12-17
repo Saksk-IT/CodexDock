@@ -83,7 +83,7 @@ impl App {
         assert!(self.idle());
     }
 
-    pub(crate) fn verify_parallel_tasks(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+    fn use_fixture_cli(&mut self) {
         let exe = self.root.join("fixture.exe");
         assert!(Command::new("rustc")
             .args(["--edition=2021", "tests/fixtures/cli.rs", "-o"])
@@ -92,6 +92,9 @@ impl App {
             .unwrap()
             .success());
         self.cli = Some(exe);
+    }
+    pub(crate) fn verify_parallel_tasks(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+        self.use_fixture_cli();
         self.data = Model::fresh();
         self.data.updates.automatic = false;
         self.data.accounts = (0..3).map(crate::tests::account).collect();
@@ -331,5 +334,93 @@ impl App {
         self.dismiss(); // Cancel before the link is ready.
         wait(self, |a| a.idle());
         assert!(self.data.accounts[3].active());
+    }
+}
+
+#[test]
+fn tray_keeps_quota_timer_until_explicit_exit() {
+    use crate::{tests, tray, APP};
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::Com::*,
+        UI::{
+            Input::KeyboardAndMouse::{VK_RETURN, VK_UP},
+            WindowsAndMessaging::*,
+        },
+    };
+
+    unsafe extern "system" fn cancel_menu(_: HWND, _: u32, _: usize, _: u32) {
+        let _ = EndMenu();
+    }
+
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let mut a = App::open(hwnd, Canvas::create(hwnd, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        a.use_fixture_cli();
+        a.data.updates.automatic = false;
+        a.data.refresh = 120;
+        a.last_sync = now() - 120;
+        let account = tests::account(0);
+        let home = account.home(&t.0);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+        a.data.accounts.push(account);
+        a.commit().unwrap();
+        let taskbar_created = a.tray.taskbar_created;
+        assert_ne!(taskbar_created, 0);
+        APP.with(|cell| *cell.borrow_mut() = Some(a));
+        let send = |msg, wp, lp| SendMessageW(hwnd, msg, WPARAM(wp), LPARAM(lp));
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        assert_ne!(SetTimer(hwnd, 1, 20, None), 0);
+        send(WM_SYSCOMMAND, SC_CLOSE as usize, 0);
+        assert!(IsWindow(hwnd).as_bool() && !IsWindowVisible(hwnd).as_bool());
+        send(taskbar_created, 0, 0);
+
+        // Let Windows deliver the timer and the fixture CLI return new limits.
+        let start = Instant::now();
+        while !home.join("quota.pid").exists()
+            || !APP.with(|cell| cell.borrow().as_ref().unwrap().idle())
+        {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            let mut msg = MSG::default();
+            if PeekMessageW(&mut msg, hwnd, WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert_eq!(saved.accounts[0].limit(true).unwrap().0, 91);
+        assert!(!IsWindowVisible(hwnd).as_bool());
+
+        send(
+            tray::TRAY_EVENT,
+            tray::MANAGER_ID as usize,
+            WM_LBUTTONUP as isize,
+        );
+        assert!(IsWindowVisible(hwnd).as_bool());
+        send(WM_CLOSE, 0, 0);
+        send(WM_COMMAND, tray::OPEN, 0);
+        assert!(IsWindowVisible(hwnd).as_bool());
+        send(WM_CLOSE, 0, 0);
+        // Select the last command in the real right-click menu. Target only
+        // this test HWND and bound the wait if the menu fails to respond.
+        assert_ne!(SetTimer(hwnd, 2, 2000, Some(cancel_menu)), 0);
+        for key in [VK_UP, VK_RETURN] {
+            PostMessageW(hwnd, WM_KEYDOWN, WPARAM(key.0 as usize), LPARAM(1)).unwrap();
+        }
+        send(
+            tray::TRAY_EVENT,
+            tray::MANAGER_ID as usize,
+            WM_RBUTTONUP as isize,
+        );
+        let mut msg = MSG::default();
+        if PeekMessageW(&mut msg, hwnd, WM_COMMAND, WM_COMMAND, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+        assert!(!IsWindow(hwnd).as_bool());
+        APP.with(|cell| cell.borrow_mut().take());
+        CoUninitialize();
     }
 }

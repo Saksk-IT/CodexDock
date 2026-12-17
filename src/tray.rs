@@ -2,14 +2,42 @@ use crate::{
     model::Model,
     paint::{tone, TONES},
 };
-use windows::Win32::{
-    Foundation::HWND,
-    UI::{Shell::*, WindowsAndMessaging::*},
+use windows::{
+    core::w,
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
 };
 pub const TRAY_EVENT: u32 = WM_APP + 45;
+// Instance numbers are strictly positive. The manager exists even with no instances.
+pub const MANAGER_ID: u32 = 0;
+pub const OPEN: usize = 0x1001;
+pub const EXIT: usize = 0x1002;
+
+pub unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
+    let mut at = POINT::default();
+    GetCursorPos(&mut at)?;
+    let menu = CreatePopupMenu()?;
+    let result = (|| {
+        AppendMenuW(menu, MF_STRING, OPEN, w!("显示主窗口"))?;
+        AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
+        AppendMenuW(menu, MF_STRING, EXIT, w!("彻底退出"))?;
+        let _ = SetMenuDefaultItem(menu, OPEN as u32, 0);
+        let _ = SetForegroundWindow(hwnd);
+        // The shell needs a foreground owner and a queued message to dismiss
+        // the menu on an outside click, including when the owner is hidden.
+        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd, None);
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        Ok(())
+    })();
+    let _ = DestroyMenu(menu);
+    result
+}
 
 pub struct Tray {
     hwnd: HWND,
+    pub taskbar_created: u32,
     shown: Vec<u32>,
 }
 fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
@@ -66,10 +94,13 @@ fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
 }
 impl Tray {
     pub fn new(hwnd: HWND) -> Self {
-        Self {
+        let tray = Self {
             hwnd,
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             shown: vec![],
-        }
+        };
+        tray.ensure_manager();
+        tray
     }
     fn entry(&self, id: u32) -> NOTIFYICONDATAW {
         NOTIFYICONDATAW {
@@ -83,6 +114,30 @@ impl Tray {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.entry(id));
         }
+    }
+    fn put(&self, id: u32, image: HICON, tip: &str) -> bool {
+        let mut item = self.entry(id);
+        item.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        item.hIcon = image;
+        item.uCallbackMessage = TRAY_EVENT;
+        for (p, ch) in item.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
+            *p = ch;
+        }
+        unsafe {
+            ((id == MANAGER_ID || self.shown.contains(&id))
+                && Shell_NotifyIconW(NIM_MODIFY, &item).as_bool())
+                || Shell_NotifyIconW(NIM_ADD, &item).as_bool()
+        }
+    }
+    pub fn ensure_manager(&self) -> bool {
+        // Borrow the shared small icon from the window class, never destroy it.
+        let icon = unsafe { GetClassLongPtrW(self.hwnd, GCLP_HICONSM) };
+        icon != 0
+            && self.put(
+                MANAGER_ID,
+                HICON(icon as _),
+                "CodexDock · 左键显示主窗口，右键彻底退出",
+            )
     }
     pub fn sync(&mut self, m: &Model) {
         let mut live = vec![];
@@ -104,24 +159,15 @@ impl Tray {
             let Ok(image) = icon(u.number, values) else {
                 continue;
             };
-            let mut item = self.entry(id);
-            item.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-            item.hIcon = image;
-            item.uCallbackMessage = TRAY_EVENT;
             let labels = values.map(|v| v.map(|n| format!("{n}%")).unwrap_or("—".into()));
             let tip = format!(
                 "{id:02} {} · 左键打开实例，右键管理\n5 小时 {}   周额度 {}",
                 u.profile.name, labels[0], labels[1]
             );
-            for (p, ch) in item.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
-                *p = ch;
+            if self.put(id, image, &tip) {
+                live.push(id)
             }
             unsafe {
-                if (self.shown.contains(&id) && Shell_NotifyIconW(NIM_MODIFY, &item).as_bool())
-                    || Shell_NotifyIconW(NIM_ADD, &item).as_bool()
-                {
-                    live.push(id)
-                }
                 let _ = DestroyIcon(image);
             }
         }
@@ -135,6 +181,7 @@ impl Tray {
 }
 impl Drop for Tray {
     fn drop(&mut self) {
+        self.remove(MANAGER_ID);
         for &id in &self.shown {
             self.remove(id)
         }

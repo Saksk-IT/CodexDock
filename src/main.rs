@@ -36,6 +36,59 @@ fn size(hwnd: HWND) -> windows::core::Result<(u32, u32)> {
     unsafe { GetClientRect(hwnd, &mut rect)? }
     Ok((rect.right.max(1) as u32, rect.bottom.max(1) as u32))
 }
+unsafe fn show_main(hwnd: HWND) {
+    let how = if IsIconic(hwnd).as_bool() {
+        SW_RESTORE
+    } else {
+        SW_SHOW
+    };
+    let _ = ShowWindow(hwnd, how);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = InvalidateRect(hwnd, None, false);
+}
+
+unsafe fn close_main(hwnd: HWND, exit: bool) {
+    enum Action {
+        Hide,
+        Exit,
+        Show,
+    }
+    // Release the App borrow before ShowWindow/DestroyWindow dispatch more messages.
+    let action = APP.with(|cell| {
+        let Ok(mut ctx) = cell.try_borrow_mut() else {
+            return Action::Show;
+        };
+        let Some(a) = ctx.as_mut() else {
+            return Action::Exit;
+        };
+        // Never leave a hidden window without a way to bring it back.
+        if !exit && !a.updater.restart && a.tray.ensure_manager() {
+            return Action::Hide;
+        }
+        if a.operating() {
+            a.updater.restart = false;
+            a.toast("操作正在进行，请稍候");
+        } else if a.updater.restart && !a.idle() {
+            a.updater.restart = false;
+            a.toast("请等待当前任务完成后再重启");
+        } else if let Err(e) = a.updater.on_exit(&a.data.updates) {
+            a.toast(format!("更新失败，{e}。可再次选择「彻底退出」。"));
+        } else {
+            return Action::Exit;
+        }
+        Action::Show
+    });
+    match action {
+        Action::Hide => {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        Action::Exit => {
+            let _ = DestroyWindow(hwnd);
+        }
+        Action::Show => show_main(hwnd),
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(result) = frame::nonclient(hwnd, msg, wp, lp) {
         return result;
@@ -44,6 +97,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         taskbar::clear(hwnd);
         PostQuitMessage(0);
         return LRESULT(0);
+    }
+    // TrackPopupMenu runs a nested message loop. Keep the App available to
+    // WM_TIMER and to the menu's WM_COMMAND while it is open.
+    match msg {
+        tray::TRAY_EVENT if wp.0 == tray::MANAGER_ID as usize => {
+            match lp.0 as u32 {
+                WM_LBUTTONUP => show_main(hwnd),
+                WM_RBUTTONUP => tray::menu(hwnd).unwrap_or_else(|_| show_main(hwnd)),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_COMMAND if lp.0 == 0 && wp.0 == tray::OPEN => {
+            show_main(hwnd);
+            return LRESULT(0);
+        }
+        WM_COMMAND if lp.0 == 0 && wp.0 == tray::EXIT => {
+            close_main(hwnd, true);
+            return LRESULT(0);
+        }
+        WM_CLOSE => {
+            close_main(hwnd, false);
+            return LRESULT(0);
+        }
+        _ => {}
     }
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
@@ -173,6 +251,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_TIMER => {
                 repaint = a.tick();
             }
+            m if m != 0 && m == a.tray.taskbar_created => {
+                a.tray.sync(&a.data);
+                if !a.tray.ensure_manager() && !IsWindowVisible(hwnd).as_bool() {
+                    show_main(hwnd);
+                    a.toast("系统托盘暂不可用，已恢复主窗口");
+                }
+            }
             tray::TRAY_EVENT => {
                 if let Some(i) = a
                     .data
@@ -183,14 +268,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     match lp.0 as u32 {
                         WM_LBUTTONUP => {
                             if let Err(e) = launch::focus(&a.data.units[i]) {
-                                let _ = ShowWindow(hwnd, SW_RESTORE);
-                                let _ = SetForegroundWindow(hwnd);
+                                show_main(hwnd);
                                 a.toast(e);
                             }
                         }
                         WM_RBUTTONUP => {
-                            let _ = ShowWindow(hwnd, SW_RESTORE);
-                            let _ = SetForegroundWindow(hwnd);
+                            show_main(hwnd);
                             if a.form.is_none() && a.popup.is_none() {
                                 a.go(0);
                                 a.scroll = (i / 3) as f32 * 493.;
@@ -201,23 +284,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
             }
-            WM_CLOSE if a.operating() => {
-                a.updater.restart = false;
-                a.toast("操作正在进行，请稍候");
-            }
-            WM_CLOSE => {
-                if a.updater.restart && !a.idle() {
-                    a.updater.restart = false;
-                    a.toast("请等待当前任务完成后再重启");
-                } else if let Err(e) = a.updater.on_exit(&a.data.updates) {
-                    a.toast(format!("更新失败，{e}。再次关闭将直接退出。"));
-                } else {
-                    return false;
-                }
-            }
             _ => return false,
         }
-        if repaint {
+        if repaint && IsWindowVisible(hwnd).as_bool() {
             let _ = InvalidateRect(hwnd, None, false);
         }
         true
@@ -298,8 +367,7 @@ unsafe fn run() -> anyhow::Result<()> {
     let guard = CreateMutexW(None, false, w!("Local\\CodexDock.0.1"))?;
     if GetLastError() == ERROR_ALREADY_EXISTS {
         if let Ok(hw) = FindWindowW(w!("CodexDock.Native"), None) {
-            let _ = ShowWindow(hw, SW_RESTORE);
-            let _ = SetForegroundWindow(hw);
+            show_main(hw);
         }
         let _ = CloseHandle(guard);
         return Ok(());
