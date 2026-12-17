@@ -533,7 +533,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32) -> f32 {
     y + 82.4
 }
 
-pub fn footer(c: &mut Canvas, m: &Model, foot: f32, task: &str) {
+pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks) {
     let width = WIDTH + 2. * c.left;
     let l = 1. + (width * 0.0245).clamp(14., 28.) - c.left;
     let end = WIDTH - l;
@@ -594,7 +594,55 @@ pub fn footer(c: &mut Canvas, m: &Model, foot: f32, task: &str) {
     }
     c.fill(Rect(end - 57., foot + 11.5, 1., 16.), LINE, 0.);
     c.right(end - 54., foot + 6.5, 54., "本机数据", 12, SUB, false);
-    if !task.is_empty() {
-        c.right(l + 363., foot + 6.5, end - l - 553., task, 12, TAB, false)
+    use crate::tasks::Kind;
+    let counts: Vec<_> = tasks.counts().collect();
+    let width = ((end - l - 548.) / counts.len().max(1) as f32 - 6.).min(116.);
+    let mut right = end - 187.;
+    for (kind, running, queued) in counts.into_iter().rev() {
+        let (icon, color, bg) = match kind {
+            Kind::Login => ("globe", BLUE, LIGHT),
+            Kind::Wake => ("alarm", GREEN, PALES[0]),
+            Kind::Test => ("lab", TONES[1], PALES[1]),
+            Kind::Refresh => ("refresh", BLUE, LIGHT),
+            _ => ("clock", INK, BG),
+        };
+        let title = if kind == Kind::Login {
+            if width < 90. {
+                "查看授权".to_string()
+            } else {
+                "返回授权窗口".to_string()
+            }
+        } else if queued > 0 && width >= 105. {
+            format!("{} {running}/{}", kind.title(), running + queued)
+        } else {
+            format!("{} {}", kind.title(), running + queued)
+        };
+        let r = Rect(right - width, foot + 6., width, 27.);
+        c.fill(r, bg, 8.);
+        if c.over(r) {
+            c.outline(r, color, 8.);
+        }
+        let pad = if width >= 105. {
+            c.glyph(icon, r.0 + 9., foot + 12.5, 14., color);
+            19.
+        } else {
+            0.
+        };
+        c.center(
+            Rect(r.0 + pad, r.1, width - pad, r.3),
+            &title,
+            12,
+            color,
+            true,
+        );
+        c.hit(
+            r,
+            if kind == Kind::Login {
+                ("showAuth", 0)
+            } else {
+                ("tasks", kind as usize)
+            },
+        );
+        right -= width + 6.;
     }
 }

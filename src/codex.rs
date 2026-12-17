@@ -1,4 +1,5 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
+use crate::auth::{self, Progress};
 use crate::model::{now, Access, Account, Contact};
 use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -133,34 +134,40 @@ impl Client {
         .await
         .map_err(|_| anyhow!("连接超时，请重试"))?
     }
-    async fn authorize(&mut self) -> Result<()> {
+    async fn authorize(
+        &mut self,
+        pending: &mut Option<String>,
+        worker: &mut auth::Dialog,
+    ) -> Result<()> {
         let response = self
             .call("account/login/start", json!({"type":"chatgpt"}))
             .await?;
+        let id = response["loginId"].as_str().context("授权未开始")?;
+        *pending = Some(id.to_owned());
         let url = response["authUrl"]
             .as_str()
             .context("未收到浏览器授权入口")?;
-        ensure!(
-            url.starts_with("https://auth.openai.com/") || url.starts_with("https://chatgpt.com/"),
-            "无法确认官方授权入口"
-        );
-        let id = response["loginId"].as_str().context("授权未开始")?;
-        let edge = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        ]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
-        .context("请安装 Microsoft Edge 后使用无痕授权")?;
-        std::process::Command::new(edge)
-            .args(["--inprivate", "--new-window", url])
-            .spawn()
-            .context("无法打开 Edge")?;
-        timeout(Duration::from_secs(240), async {
+        let entry = auth::Entry::parse(url)?;
+        worker
+            .progress
+            .send(Progress::Ready(entry))
+            .map_err(|_| anyhow!("授权已取消"))?;
+        timeout(auth::TIMEOUT, async {
             loop {
-                let r = self.recv().await?;
-                if r["method"] == "account/login/completed" && r["params"]["loginId"] == id {
+                let r = tokio::select! {
+                    event = self.recv() => event?,
+                    callback = worker.callback.recv() => {
+                        callback.context("已取消授权")?.submit().await.context("本机回调未完成，请重新授权")?;
+                        continue;
+                    }
+                };
+                if r["method"] == "account/login/completed"
+                    && (r["params"]["loginId"] == id
+                        || (r["params"]["loginId"].is_null() && r["params"]["success"] == false))
+                {
+                    *pending = None;
                     ensure!(r["params"]["success"] == true, "授权已取消或失败");
+                    let _ = worker.progress.send(Progress::Checking);
                     return Ok(());
                 }
             }
@@ -205,7 +212,11 @@ pub enum Job {
     Login,
     Local,
     Redeem(String),
-    Message { label: String, prompt: String },
+    Message {
+        label: String,
+        prompt: String,
+        wake: bool,
+    },
     Verify,
 }
 pub struct Update {
@@ -213,7 +224,13 @@ pub struct Update {
     pub note: String,
     pub reply: Option<(String, String)>,
 }
-pub async fn run(exe: &Path, root: &Path, mut account: Account, job: &Job) -> Result<Update> {
+pub async fn run(
+    exe: &Path,
+    root: &Path,
+    account: Account,
+    job: &Job,
+    login: Option<auth::Worker>,
+) -> Result<Update> {
     let local = matches!(job, Job::Local);
     let home = if local {
         env::var_os("CODEX_HOME")
@@ -223,12 +240,51 @@ pub async fn run(exe: &Path, root: &Path, mut account: Account, job: &Job) -> Re
     } else {
         account.home(root)
     };
+    // Every task owns a separate app-server child. Never share its stdin,
+    // notifications, login listener, or process lifetime with another job.
+    if matches!(job, Job::Login) {
+        let mut worker = login.context("缺少授权窗口")?;
+        let mut cli = tokio::select! {
+            biased;
+            _ = &mut worker.cancelled => bail!("已取消授权"),
+            client = Client::open(exe, &home) => client?,
+        };
+        let mut pending = None;
+        let result = tokio::select! {
+            biased;
+            _ = &mut worker.cancelled => Err(anyhow!("已取消授权")),
+            result = async {
+                cli.authorize(&mut pending, &mut worker.dialog).await?;
+                sync(&mut cli, exe, root, &home, account, job).await
+            } => result,
+        };
+        if let Some(login_id) = pending {
+            // Try the official cancellation before disposing of this child.
+            // A hung server must never keep the authorization slot occupied.
+            let _ = timeout(
+                Duration::from_millis(700),
+                cli.call("account/login/cancel", json!({"loginId":login_id})),
+            )
+            .await;
+        }
+        let _ = cli.child.kill().await;
+        return result;
+    }
+    let mut cli = Client::open(exe, &home).await?;
+    sync(&mut cli, exe, root, &home, account, job).await
+}
+
+async fn sync(
+    cli: &mut Client,
+    exe: &Path,
+    root: &Path,
+    home: &Path,
+    mut account: Account,
+    job: &Job,
+) -> Result<Update> {
+    let local = matches!(job, Job::Local);
     let refresh =
         !matches!(job, Job::Login | Job::Local) && crate::transfer::refresh_due(&account, root)?;
-    let mut cli = Client::open(exe, &home).await?;
-    if matches!(job, Job::Login) {
-        cli.authorize().await?
-    }
     let response = cli
         .call("account/read", json!({"refreshToken":refresh}))
         .await?;
@@ -275,6 +331,20 @@ pub async fn run(exe: &Path, root: &Path, mut account: Account, job: &Job) -> Re
     account.contact.plan = user["planType"].as_str().unwrap_or("未知").to_owned();
     account.access = Access::Verified;
     account.issue.clear();
+    if matches!(job, Job::Login) {
+        // Once identity is confirmed, release the listener immediately. The
+        // normal refresh worker will acquire a fresh quota snapshot separately.
+        account.quota = None;
+        account.cards = None;
+        account.card_until = None;
+        account.allowed = None;
+        account.updated = 0;
+        return Ok(Update {
+            account,
+            note: "授权成功，正在同步额度".into(),
+            reply: None,
+        });
+    }
     let mut note = "已刷新账号".to_owned();
     let mut reply = None;
     if let Job::Redeem(key) = job {
@@ -295,8 +365,13 @@ pub async fn run(exe: &Path, root: &Path, mut account: Account, job: &Job) -> Re
     }
     let limits = cli.call("account/rateLimits/read", Value::Null).await?;
     merge_limits(&mut account, &limits)?;
-    if let Job::Message { label, prompt } = job {
-        if label == "提前唤醒" {
+    if let Job::Message {
+        label,
+        prompt,
+        wake,
+    } = job
+    {
+        if *wake {
             ensure!(
                 account.can_wake(),
                 "该账号已开始计时或额度不可用，本次没有发送"
@@ -309,7 +384,7 @@ pub async fn run(exe: &Path, root: &Path, mut account: Account, job: &Job) -> Re
                     .all(|&w| account.limit(w).is_none_or(|s| s.0 > 0)),
             "额度暂不可用"
         );
-        let output = run_test(exe, &home, root, prompt).await?;
+        let output = run_test(exe, home, root, prompt).await?;
         reply = Some((label.clone(), output));
         note = format!("{label}已完成");
         if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
@@ -392,6 +467,46 @@ mod tests {
         assert!(merge_limits(&mut a, &json!({"accountId":"second","rateLimits":{}})).is_err());
         assert_eq!(a.limit(true), Some((22, Some(501))));
         assert_eq!(a.workspace.account_id.as_deref(), Some("first"));
+    }
+    #[tokio::test]
+    #[ignore = "requires an installed Codex CLI and a free local OAuth callback port"]
+    async fn isolated_login_cancel() {
+        for denied in [false, true] {
+            // Do not start a login if another application's listener is active.
+            let check =
+                std::net::TcpListener::bind(("127.0.0.1", 1455)).expect("OAuth port is occupied");
+            drop(check);
+            let root = crate::tests::Sandbox::new();
+            let account = Account::new(Contact {
+                email: "test@example.org".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut login = auth::Login::new(&account, false);
+            let worker = login.take_worker();
+            let exe = cli().unwrap();
+            let path = root.0.clone();
+            let job =
+                tokio::spawn(async move { run(&exe, &path, account, &Job::Login, worker).await });
+            timeout(Duration::from_secs(25), async {
+                while !login.poll().unwrap() {
+                    assert!(!job.is_finished(), "CLI failed before generating the link");
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let expected = if denied {
+                login.simulate_denial();
+                "授权已取消或失败"
+            } else {
+                login.cancel();
+                "已取消授权"
+            };
+            let result = timeout(Duration::from_secs(5), job).await.unwrap().unwrap();
+            assert_eq!(result.err().unwrap().to_string(), expected);
+            assert!(std::net::TcpListener::bind(("127.0.0.1", 1455)).is_ok());
+        }
     }
     #[tokio::test]
     #[ignore = "requires installed Codex CLI"]
