@@ -1240,6 +1240,10 @@ impl App {
                     self.scroll = (self.data.units.len() - 1) as f32 / 3. * 490.;
                 } else {
                     let u = &mut self.data.units[k].profile;
+                    ensure!(
+                        u.last_pid.is_none() || mode == u.launch_mode,
+                        "请先停止实例，再更改启动方式"
+                    );
                     u.name = v[0].clone();
                     u.working_dir = path;
                     u.launch_mode = mode

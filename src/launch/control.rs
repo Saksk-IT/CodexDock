@@ -240,7 +240,9 @@ pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
         unsafe {
             TerminateProcess(h, 0).context("无法结束该实例的后台进程")?;
         }
-        ensure!(exited(h, 5000)?, "实例仍在退出，请稍后重试");
+        // Store processes can spend several seconds draining pending I/O.
+        // The caller is a worker, so wait on the original handle, off the UI.
+        ensure!(exited(h, 15000)?, "实例仍在退出，请稍后重试");
         Ok(())
     })();
     if exited(h, 0)? && birth(h)? == unit.birth {

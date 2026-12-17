@@ -433,14 +433,37 @@ mod tests {
                         wait_for(&unit, true).await,
                         "failed to restore minimized window"
                     );
-                    println!("restored same HWND after X and minimization");
+                    unsafe {
+                        let _ = ShowWindowAsync(window, SW_MINIMIZE);
+                    }
+                    ensure!(wait_for(&unit, false).await, "failed to minimize again");
+                    unsafe {
+                        PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                    }
+                    for _ in 0..30 {
+                        if background(&unit) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    ensure!(background(&unit), "failed to hide minimized window");
+                    focus(&unit)?;
+                    ensure!(
+                        wait_for(&unit, true).await && control::visible_main(&unit) == Some(window),
+                        "failed to restore hidden minimized window"
+                    );
+                    println!("restored same HWND after X, minimization and both together");
                 }
-                stop(&unit, &base)?;
+                let started_close = Instant::now();
+                let copy = unit.clone();
+                let path = base.clone();
+                tokio::task::spawn_blocking(move || stop(&copy, &path)).await??;
                 ensure!(!running(&unit)?, "instance did not exit");
                 ensure!(snapshot(&gui.exe, &data, true)?.matches.is_empty());
                 println!(
-                    "stopped verified {} instance",
-                    if round == 0 { "visible" } else { "hidden" }
+                    "stopped verified {} instance in {:?}",
+                    if round == 0 { "visible" } else { "hidden" },
+                    started_close.elapsed()
                 );
                 Ok(())
             }
