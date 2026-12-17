@@ -88,6 +88,7 @@ impl App {
                         return Ok(());
                     }
                     Target::Unit(i) => {
+                        self.check_unit(i)?;
                         let unit = &self.data.units[i];
                         ensure!(unit.profile.last_pid.is_none(), "请先停止实例，再修改代理");
                         ensure!(
@@ -98,6 +99,10 @@ impl App {
                         self.data.units[i].proxy = id;
                     }
                     Target::Account(k) => {
+                        ensure!(
+                            !self.reserved(&self.data.accounts[k].id),
+                            "请等待此账号的实例操作结束"
+                        );
                         let a = &mut self.data.accounts[k];
                         ensure!(!self.tasks.busy(&a.id), "请等待此账号的后台任务或授权结束");
                         a.proxy = id;

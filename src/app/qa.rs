@@ -86,18 +86,23 @@ impl App {
         }
         assert_eq!(lookup(self, 0, Job::Local), None);
         assert_eq!(self.data.units[0].proxy, Some(shared));
-        let previous = self.data.units[0].profile.bind_account_id.clone();
-        self.op = Some(Operation {
-            i: 0,
-            k: 3,
-            title: String::new(),
-            step: 2,
-            failure: String::new(),
-            was: previous,
-            requested_close: false,
-            run: true,
-        });
+        // Hold the two profiles so the real switch requests stay queued.
+        // Route resolution must use the destination unit of each request.
+        for k in [3, 6] {
+            self.tasks
+                .push(self.data.accounts[k].id.clone(), Job::Refresh)
+                .unwrap();
+            assert_eq!(self.tasks.start().unwrap().job.kind(), Kind::Refresh);
+        }
+        self.data.units[1].proxy = Some(dedicated);
+        self.begin(0, 3, true).unwrap();
+        self.begin(1, 6, true).unwrap();
         assert_eq!(lookup(self, 3, Job::Verify), Some(shared));
+        assert_eq!(lookup(self, 6, Job::Verify), Some(dedicated));
+        assert!(self.proxy_action(Target::Unit(0), "proxyClear", 0).is_err());
+        assert!(self
+            .proxy_action(Target::Account(3), "proxyClear", 0)
+            .is_err());
         self.data.accounts[3].proxy = Some(dedicated);
         assert_eq!(lookup(self, 3, Job::Verify), Some(dedicated));
         self.data.accounts[3].proxy = Some(uuid::Uuid::new_v4());
@@ -105,7 +110,9 @@ impl App {
             .task_route(&self.data.accounts[3], &Job::Verify)
             .is_err());
         self.data.accounts[3].proxy = None;
-        self.op = None;
+        self.data.units[1].proxy = None;
+        self.operations.clear();
+        self.tasks = Tasks::default();
         self.act(("proxyTab", 0));
         snapshot(self, "proxy-library");
         self.click_visible(("proxyDelete", 0));
@@ -268,14 +275,30 @@ impl App {
         fs::write(homes[0].join("hold-read"), "").unwrap();
         self.act(("refreshOne", 0));
         self.act(("login", 3));
-        assert!(self.auth_visible());
+        let auth = self.auth_hwnd().unwrap();
+        assert_ne!(self.hwnd, auth);
+        assert!(self.form.is_none() && self.popup.is_none());
+        self.draw().unwrap();
+        self.click_visible(("nav", 0));
+        assert_eq!(self.page, 0);
+        self.act(("interval", 0));
+        self.dismiss();
+        assert_eq!(self.auth_hwnd(), Some(auth));
         wait(self, |_| homes[3].join("port").exists());
         let ready = |a: &mut App| {
             let t = Instant::now();
             loop {
                 a.tick();
-                a.draw().unwrap();
-                if a.canvas.hits.iter().any(|(_, k)| k.0 == "copyUrl") {
+                a.paint_panel(a.auth_hwnd().unwrap());
+                if a.authorization
+                    .as_ref()
+                    .unwrap()
+                    .panel
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, k)| k.0 == "copyUrl")
+                {
                     break;
                 }
                 assert!(t.elapsed() < Duration::from_secs(4), "missing login link");
@@ -283,16 +306,17 @@ impl App {
             }
         };
         ready(self);
-        snapshot(self, "authorization");
+        self.draw().unwrap();
+        assert!(!self.canvas.hits.iter().any(|(_, k)| k.0 == "copyUrl"));
         // Capture the exact text sent by each button in the hidden EDIT control
         // instead of replacing the user's interactive clipboard.
         for key in ["copyEmail", "copyPassword", "copyCode", "copyUrl"] {
-            let f = self.form.as_mut().unwrap();
+            let f = &mut self.authorization.as_mut().unwrap().form;
             self.login
                 .as_mut()
                 .unwrap()
                 .handle(key, f, |s| {
-                    fill(self.hwnd, s);
+                    fill(auth, s);
                     Ok(())
                 })
                 .unwrap();
@@ -320,18 +344,32 @@ impl App {
             "submit",
             "hideAuth",
         ] {
-            assert!(self.canvas.hits.iter().any(|(_, k)| k.0 == key), "{key}");
+            assert!(
+                self.authorization
+                    .as_ref()
+                    .unwrap()
+                    .panel
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, k)| k.0 == key),
+                "{key}"
+            );
         }
         assert_eq!(
-            self.canvas
+            self.authorization
+                .as_ref()
+                .unwrap()
+                .panel
+                .canvas
                 .hits
                 .iter()
                 .filter(|(_, a)| a.0 == "back")
                 .count(),
-            2
+            1
         );
-        self.act(("hideAuth", 0));
-        assert!(!self.auth_visible());
+        self.panel_action(auth, "hideAuth");
+        assert!(self.authorization.is_none());
         for (k, page) in [(1, 3), (2, 4)] {
             fs::write(homes[k].join("hold"), "").unwrap();
             self.act(("nav", page));
@@ -389,8 +427,8 @@ impl App {
         self.dismiss();
         self.act(("showAuth", 0));
         ready(self);
-        self.act(("back", 0));
-        assert!(!self.auth_visible() && self.login.is_none());
+        self.panel_action(self.auth_hwnd().unwrap(), "back");
+        assert!(self.authorization.is_none() && self.login.is_none());
         wait(self, |_| homes[3].join("cancelled").exists());
         assert_eq!(
             fs::read_to_string(homes[3].join("cancelled")).unwrap(),
@@ -455,25 +493,53 @@ impl App {
         self.act(("login", 3));
         wait(self, |a| a.idle());
         assert!(!self.login.as_ref().unwrap().failure.is_empty());
-        snapshot(self, "auth-failure");
+        self.paint_panel(self.auth_hwnd().unwrap());
+        assert!(self
+            .authorization
+            .as_ref()
+            .unwrap()
+            .panel
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, k)| k.0 == "retryAuth"));
         fs::remove_file(homes[3].join("deny")).unwrap();
-        self.act(("retryAuth", 0));
+        self.panel_action(self.auth_hwnd().unwrap(), "retryAuth");
         ready(self);
         let port = fs::read_to_string(homes[3].join("port")).unwrap();
         let callback = format!("http://localhost:{port}/auth/callback?code=demo&state=fixture");
-        fill(self.hwnd, &callback.replace("fixture", "previous"));
-        self.act(("submit", 0));
-        assert!(self.form.as_ref().unwrap().error.contains("不属于本次"));
-        fill(self.hwnd, &callback);
+        let auth = self.auth_hwnd().unwrap();
+        fill(auth, &callback.replace("fixture", "previous"));
+        self.panel_action(auth, "submit");
+        assert!(self
+            .authorization
+            .as_ref()
+            .unwrap()
+            .form
+            .error
+            .contains("不属于本次"));
+        fill(auth, &callback);
+        self.act(("showAuth", 0));
+        assert_eq!(self.auth_hwnd(), Some(auth));
+        assert_eq!(
+            self.authorization.as_ref().unwrap().form.values().unwrap(),
+            [callback]
+        );
+        self.act(("interval", 0));
+        let settings = self.form.as_ref().unwrap().values().unwrap();
         let auth_pid = pid(3);
         fs::write(homes[3].join("hold-quota"), "").unwrap();
-        self.act(("submit", 0));
+        self.panel_action(auth, "submit");
         wait(self, |_| homes[3].join("quota.pid").exists());
         assert_ne!(auth_pid, pid(3));
         assert!(self
             .tasks
             .contains(Kind::Refresh, &self.data.accounts[3].id));
-        assert!(self.data.accounts[3].active() && self.form.is_none() && self.login.is_none());
+        assert!(
+            self.data.accounts[3].active() && self.authorization.is_none() && self.login.is_none()
+        );
+        assert_eq!(settings, self.form.as_ref().unwrap().values().unwrap());
+        self.dismiss();
         fs::remove_file(homes[3].join("hold-quota")).unwrap();
         wait(self, |a| a.idle());
         assert!(self.data.accounts[3].active() && self.form.is_none() && self.login.is_none());
@@ -484,11 +550,10 @@ impl App {
         self.last_tick = 0;
         self.tick();
         assert_eq!(self.tasks.list(Kind::Refresh).count(), 3);
-        assert!(self.auth_visible());
-        self.dismiss();
+        self.panel_action(self.auth_hwnd().unwrap(), "back");
         wait(self, |a| a.idle());
         self.act(("login", 3));
-        self.dismiss(); // Cancel before the link is ready.
+        self.panel_action(self.auth_hwnd().unwrap(), "back"); // Cancel before the link is ready.
         wait(self, |a| a.idle());
         assert!(self.data.accounts[3].active());
         self.verify_test_results(&homes, snapshot);
@@ -786,6 +851,192 @@ impl App {
             .any(|(_, key)| *key == ("copyResult", 0)));
         self.dismiss();
         self.dismiss();
+    }
+}
+
+#[test]
+fn independent_windows_and_out_of_order_launches() {
+    use crate::{tests, APP};
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::Com::*,
+        UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
+    };
+
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let main = crate::create_window().unwrap();
+        let mut a = App::open(main, Canvas::create(main, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        a.use_fixture_cli();
+        a.data.updates.automatic = false;
+        a.data.refresh = 0;
+        a.data.accounts = (0..6).map(tests::account).collect();
+        for i in 0..3 {
+            a.data.units[i].profile.launch_mode = InstanceLaunchMode::Cli;
+            a.data.assign(i, Some(i + 1)).unwrap();
+        }
+        a.commit().unwrap();
+        for account in &a.data.accounts {
+            let home = account.home(&t.0);
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+            fs::write(
+                home.join("auth.json"),
+                r#"{"personal_access_token":"fixture"}"#,
+            )
+            .unwrap();
+        }
+        let homes = [0, 1, 2].map(|i| a.data.units[i].home(&t.0));
+        let ids = [0, 1, 2].map(|i| a.data.units[i].profile.id.clone());
+        a.act(("login", 4));
+        let auth = a.auth_hwnd().unwrap();
+        assert!(IsWindowEnabled(main).as_bool() && GetWindow(auth, GW_OWNER).is_err());
+        let input = FindWindowExW(auth, None, w!("Edit"), None).unwrap();
+        assert!(!IsChild(main, input).as_bool());
+        for (i, home) in homes.iter().enumerate() {
+            fs::write(home.join("hold-read"), "").unwrap();
+            fs::write(home.join("mock-launch"), "").unwrap();
+            a.draw().unwrap();
+            a.click_visible(("run", i));
+            assert!(a.form.is_none() && a.popup.is_none());
+            a.draw().unwrap();
+            a.click_visible(("progress", i));
+            let panel = a.progress[&ids[i]].hwnd;
+            assert_ne!(panel, auth);
+            assert!(GetWindow(panel, GW_OWNER).is_err() && IsWindowEnabled(main).as_bool());
+            a.paint_panel(panel);
+        }
+        wait(&mut a, |_| {
+            homes.iter().all(|h| h.join("server.pid").exists())
+        });
+        assert_eq!(
+            a.tasks
+                .list(Kind::Verify)
+                .filter(|(_, active)| *active)
+                .count(),
+            3
+        );
+        assert!(a.begin(0, 1, true).is_err());
+        assert!(a.start_login(2, false).is_err());
+        assert!(a.submit(("release", 1), vec![]).is_err());
+        assert!(a.submit(("stop", 2), vec![]).is_err());
+        a.act(("refresh", 0));
+        assert_eq!(a.tasks.list(Kind::Refresh).count(), 0);
+        a.act(("nav", 1));
+        a.act(("removeOne", 0)); // Re-index the accounts under all four workers.
+        a.act(("submit", 0));
+        assert_eq!(a.login_index().unwrap(), 3);
+        a.act(("interval", 0));
+        let settings = a.form.as_ref().unwrap().values().unwrap();
+        let detail = a.progress[&ids[1]].hwnd;
+        SetWindowTextW(input, w!("pending callback")).unwrap();
+        APP.with(|cell| *cell.borrow_mut() = Some(a));
+        SetWindowPos(
+            auth,
+            None,
+            0,
+            0,
+            445,
+            380,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
+        APP.with(|cell| {
+            let app = cell.borrow();
+            let auth = app.as_ref().unwrap().authorization.as_ref().unwrap();
+            assert!(auth.panel.canvas.scale < 1.);
+            assert_eq!(auth.form.values().unwrap(), ["pending callback"]);
+        });
+        SendMessageW(detail, WM_CLOSE, WPARAM(0), LPARAM(0));
+        assert!(!IsWindow(detail).as_bool());
+        let mut esc = MSG {
+            hwnd: input,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(27),
+            ..Default::default()
+        };
+        assert!(crate::route_form_key(main, &esc));
+        assert!(PeekMessageW(&mut esc, auth, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE).as_bool());
+        DispatchMessageW(&esc);
+        let mut a = APP.with(|cell| cell.borrow_mut().take().unwrap());
+        assert!(a.login.is_none() && !IsWindow(auth).as_bool());
+        assert_eq!((a.operations.len(), a.progress.len()), (3, 2));
+        assert_eq!(a.form.as_ref().unwrap().values().unwrap(), settings);
+
+        // Leave the first verification blocked until both other launches finish.
+        for i in [2, 1] {
+            fs::remove_file(homes[i].join("hold-read")).unwrap();
+        }
+        wait(&mut a, |a| a.operations.len() == 1);
+        assert!(a.operations.contains_key(&ids[0]) && !a.idle());
+        assert_eq!(a.form.as_ref().unwrap().values().unwrap(), settings);
+        fs::remove_file(homes[0].join("hold-read")).unwrap();
+        wait(&mut a, |a| a.idle());
+        assert!(a.operations.is_empty() && a.progress.is_empty());
+        let saved = a.db.read().unwrap();
+        for (i, home) in homes.iter().enumerate() {
+            let pid = fs::read_to_string(home.join("launch.pid"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(saved.account(i), Some(i));
+            assert_eq!(saved.units[i].profile.last_pid, Some(pid));
+            assert!(launch::running(&saved.units[i]).unwrap());
+            fs::remove_file(home.join("mock-launch")).unwrap();
+        }
+        wait(&mut a, |a| {
+            a.data.units.iter().all(|u| !launch::running(u).unwrap())
+        });
+        a.check_processes();
+        a.dismiss();
+
+        // A launch failure may roll back only its own binding. During the
+        // switch the old and new accounts remain reserved even after Verify.
+        a.data.units[1].profile.working_dir = Some(t.0.join("missing").display().to_string());
+        a.begin(1, 4, true).unwrap();
+        assert!(a.begin(2, 4, false).is_err());
+        a.begin(2, 3, false).unwrap();
+        a.submit(("removeUnit", 0), vec![]).unwrap(); // Unit indices change too.
+        wait(&mut a, |a| {
+            a.operations.get(&ids[1]).is_some_and(|op| op.step() == 5)
+        });
+        assert!(a.start_login(1, false).is_err() && a.start_login(4, false).is_err());
+        wait(&mut a, |a| a.idle());
+        let saved = a.db.read().unwrap();
+        assert_eq!((saved.account(0), saved.account(1)), (Some(1), Some(3)));
+        assert!(a.operations[&ids[1]]
+            .failure()
+            .unwrap()
+            .contains("已恢复原绑定"));
+        a.act(("nav", 0));
+        a.draw().unwrap();
+        a.click_visible(("progress", 0));
+        let failed = a.progress[&ids[1]].hwnd;
+        a.paint_panel(failed);
+        a.panel_action(failed, "back");
+        assert!(a.operations.is_empty() && a.progress.is_empty());
+        // A verification failure is routed by ticket, including when another
+        // verification is still running and the first unit was removed.
+        fs::write(homes[1].join("mock-email"), "wrong@example.com").unwrap();
+        fs::write(
+            homes[2].join("mock-email"),
+            &a.data.accounts[3].contact.email,
+        )
+        .unwrap();
+        fs::write(homes[2].join("hold-read"), "").unwrap();
+        a.begin(1, 3, false).unwrap();
+        a.begin(0, 1, false).unwrap();
+        wait(&mut a, |a| a.operations[&ids[1]].failure().is_some());
+        assert!(a.operations[&ids[2]].failure().is_none());
+        assert!(a.notice.contains("02"));
+        fs::remove_file(homes[2].join("hold-read")).unwrap();
+        wait(&mut a, |a| a.idle());
+        assert_eq!(a.operations.len(), 1);
+        assert!(a.operations[&ids[1]].failure().unwrap().contains("不匹配"));
+        drop(a);
+        DestroyWindow(main).unwrap();
+        CoUninitialize();
     }
 }
 

@@ -5,10 +5,9 @@ use std::time::Instant;
 impl Login {
     pub fn draw(&self, form: &Form, c: &mut Canvas) {
         let Rect(x, y, w, h) = form.rect;
-        c.panel(form.rect);
         c.fill(Rect(x + 24., y + 20., 36., 36.), LIGHT, 10.);
         c.glyph("globe", x + 32., y + 28., 20., BLUE);
-        c.t(x + 72., y + 24., 154., "账号授权", 19, INK, true);
+        c.t(x + 72., y + 24., 154., "登录资料", 19, INK, true);
         let failed = !self.failure.is_empty();
         let ready = self.entry.is_some() && !self.submitting && !failed;
         let (status, ink) = if failed {
@@ -28,13 +27,7 @@ impl Login {
         } else {
             ("正在生成授权链接".into(), SUB)
         };
-        c.right(x + 262., y + 24., 296., &status, 13, ink, true);
-        c.tile(
-            Rect(x + w - 52., y + 20., 36., 36.),
-            "close",
-            ("back", 0),
-            false,
-        );
+        c.right(x + w - 320., y + 24., 296., &status, 13, ink, true);
 
         let now = now();
         let code = self.private.code(now);
@@ -173,10 +166,10 @@ impl Login {
             SUB,
             false,
         );
-        let (message, color) = if failed {
-            (self.failure.as_str(), RED)
-        } else if !form.error.is_empty() {
+        let (message, color) = if !form.error.is_empty() {
             (form.error.as_str(), RED)
+        } else if failed {
+            (self.failure.as_str(), RED)
         } else if let Some((hint, _)) = self.hint.filter(|(_, until)| *until > now) {
             (hint, GREEN)
         } else if self.private_error {

@@ -585,7 +585,17 @@ fn merge_row(a: &mut Account, row: Incoming, running: bool, root: &Path) -> Resu
     Ok(changed || write)
 }
 
+#[cfg(test)]
 pub fn import(model: &mut Model, rows: Vec<Incoming>, root: &Path) -> Result<(usize, usize)> {
+    import_checked(model, rows, root, |_| false)
+}
+
+pub fn import_checked(
+    model: &mut Model,
+    rows: Vec<Incoming>,
+    root: &Path,
+    reserved: impl Fn(&str) -> bool,
+) -> Result<(usize, usize)> {
     ensure!(!rows.is_empty(), "请选择有效的账号资料");
     let mut next = model.clone();
     let before = next.accounts.len();
@@ -607,6 +617,10 @@ pub fn import(model: &mut Model, rows: Vec<Incoming>, root: &Path) -> Result<(us
         let candidates = by_mail.entry(row.contact.email.to_lowercase()).or_default();
         if let Some(i) = find_existing(&next.accounts, candidates, &row.workspace) {
             let account = &mut next.accounts[i];
+            ensure!(
+                !reserved(&account.id),
+                "待更新的账号正在授权或用于实例操作，请稍后再导入"
+            );
             let busy = running.contains(account.id.as_str());
             if merge_row(account, row, busy, root)? && i < before {
                 updated.insert(i);

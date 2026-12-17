@@ -1,5 +1,5 @@
 use crate::{
-    app::{App, Popup},
+    app::{App, Operation, Popup},
     model::*,
     paint::*,
     upstream::InstanceLaunchMode,
@@ -159,7 +159,15 @@ fn box_head(c: &mut Canvas, w: f32, h: f32, title: &str) -> (f32, f32) {
     c.line(x + 1., y + 65., x + w - 1., y + 65., LINE, 1.);
     (x, y)
 }
-fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<usize>) -> f32 {
+fn switcher(
+    c: &mut Canvas,
+    m: &Model,
+    i: usize,
+    offset: f32,
+    selected: Option<usize>,
+    operations: &std::collections::HashMap<String, Operation>,
+) -> f32 {
+    let reserved = |k: usize| operations.values().any(|op| op.reserves(&m.accounts[k].id));
     let current = m.account(i);
     let owner = m.identity_owners();
     let mut available = Vec::new();
@@ -168,7 +176,7 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
         if current == Some(k) {
             continue;
         }
-        if a.can_verify() && owner(k).is_none_or(|owner| owner == i) {
+        if a.can_verify() && !reserved(k) && owner(k).is_none_or(|owner| owner == i) {
             available.push(k)
         } else {
             unavailable.push(k)
@@ -466,7 +474,13 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
         );
         let reason = owner(k)
             .map(|u| format!("实例 {:02} 已占用", m.units[u].number))
-            .unwrap_or_else(|| a.access.text().into());
+            .unwrap_or_else(|| {
+                if reserved(k) {
+                    "操作中".into()
+                } else {
+                    a.access.text().into()
+                }
+            });
         c.right(xx + 102., yy + 1., 84., &reason, 11, SUB, false);
     }
     c.pop();
@@ -521,6 +535,114 @@ fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: u
         )
     }
 }
+pub fn progress_size(op: &Operation) -> (f32, f32) {
+    (580., if op.target.is_some() { 462. } else { 212. })
+}
+
+pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
+    let (width, height) = progress_size(op);
+    let y = (c.height - height) / 2.;
+    let err = op.failure();
+    let ink = if err.is_some() { RED } else { BLUE };
+    let step = op.step();
+    let stop_only = op.target.is_none();
+    let progress = if stop_only {
+        50
+    } else {
+        [0, 14, 32, 52, 70, 84][step]
+    };
+    mark(c, 24., y + 20., unit.number, 32.);
+    c.t(70., y + 23., 318., &unit.profile.name, 17, INK, true);
+    c.right(390., y + 23., 166., op.status(), 14, ink, true);
+    c.fill(Rect(24., y + 65., width - 48., 6.), LINE, 3.);
+    c.fill(
+        Rect(24., y + 65., (width - 48.) * progress as f32 / 100., 6.),
+        ink,
+        3.,
+    );
+    let email = m
+        .accounts
+        .iter()
+        .find(|a| Some(&a.id) == op.target.as_ref())
+        .map(|a| a.contact.email.as_str())
+        .unwrap_or("账号已移除");
+    let rows = [
+        (
+            "检查目标实例",
+            unit.profile.working_dir.as_deref().unwrap_or("独立工作区"),
+        ),
+        ("检查账号占用", "确认未由其他实例占用"),
+        ("核验账号与额度", email),
+        ("停止原实例", "核对独立目录并等待进程退出，保留账号绑定"),
+        ("写入实例配置", "保留实例目录，同步登录信息"),
+        (
+            "启动并核对进程",
+            if !op.run {
+                "本次只绑定，不启动窗口"
+            } else if unit.profile.launch_mode == InstanceLaunchMode::App {
+                "核对桌面入口、独立目录和主进程"
+            } else {
+                "核对 CLI 进程及启动时间"
+            },
+        ),
+    ];
+    for (j, (label, desc)) in rows.into_iter().enumerate() {
+        if stop_only && j != 3 {
+            continue;
+        }
+        let top = y + 84. + if stop_only { 0. } else { j as f32 * 50. };
+        let (color, status) = if j < step {
+            if j == 3 && !op.requested_close {
+                (SUB, "已跳过")
+            } else {
+                (GREEN, "已完成")
+            }
+        } else if j == step {
+            if err.is_some() {
+                (RED, "未完成")
+            } else {
+                (BLUE, "进行中")
+            }
+        } else if j == 5 && !op.run {
+            (SUB, "无需启动")
+        } else {
+            (SUB, "等待中")
+        };
+        c.dot(34., top + 13., 8., color);
+        c.center(
+            Rect(24., top, 20., 26.),
+            if j < step { "✓" } else { "·" },
+            12,
+            PAPER,
+            true,
+        );
+        c.t(55., top, 399., label, 14, INK, true);
+        c.t(55., top + 20., 500., desc, 12, SUB, false);
+        c.right(452., top, 104., status, 13, color, false);
+    }
+    let bottom = y + height;
+    c.fill(Rect(24., bottom - 75., 532., 1.), LINE, 0.);
+    if let Some(reason) = err {
+        c.wrap(Rect(24., bottom - 69., 410., 64.), reason, 13, RED);
+    } else {
+        c.t(
+            24.,
+            bottom - 51.,
+            398.,
+            "关闭窗口后任务会继续，可在实例卡片查看进度。",
+            13,
+            SUB,
+            false,
+        );
+    }
+    c.button(
+        Rect(452., bottom - 56., 104., 36.),
+        if err.is_some() { "关闭" } else { "收起" },
+        ("back", 0),
+        0,
+    );
+}
+
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
         let visible = self.visible_accounts();
@@ -532,7 +654,6 @@ impl App {
                     && (self.page != 3 || self.data.accounts[*k].can_wake())
             });
         }
-        let auth_visible = self.auth_visible();
         let c = &mut self.canvas;
         let m = &self.data;
         c.start();
@@ -545,7 +666,7 @@ impl App {
             foot - crate::frame::HEIGHT,
         ));
         let end = match self.page {
-            0 => workspace::draw(c, m, top),
+            0 => workspace::draw(c, m, top, &self.operations),
             1 => library::draw(
                 c,
                 m,
@@ -610,21 +731,17 @@ impl App {
             );
         }
         if let Some(f) = &self.form {
-            if let Some(login) = self.login.as_ref().filter(|_| auth_visible) {
-                login.draw(f, c)
-            } else {
-                f.draw(c, &self.updater);
-                if let (Some(Popup::TestResults(i)), ("view", k)) = (self.popup, f.key) {
-                    let Rect(x, y, _, h) = f.rect;
-                    activity::result_flag(
-                        c,
-                        m,
-                        &self.test_batches[i],
-                        k,
-                        Rect(x + 26., y + h - 56., 112., 36.),
-                        f.rect,
-                    );
-                }
+            f.draw(c, &self.updater);
+            if let (Some(Popup::TestResults(i)), ("view", k)) = (self.popup, f.key) {
+                let Rect(x, y, _, h) = f.rect;
+                activity::result_flag(
+                    c,
+                    m,
+                    &self.test_batches[i],
+                    k,
+                    Rect(x + 26., y + h - 56., 112., 36.),
+                    f.rect,
+                );
             }
         } else if let Some(p) = self.popup {
             match p {
@@ -813,127 +930,13 @@ impl App {
                         k,
                     )
                 }
-                Popup::Pick(i) => self.sheet_end = switcher(c, m, i, self.sheet, self.picked),
-                Popup::Stopping(i) => {
-                    let u = &m.units[i];
-                    let (x, y) = box_head(
-                        c,
-                        454.,
-                        158.,
-                        &format!("正在停止实例 {:02} · {}", u.number, u.profile.name),
-                    );
-                    c.t(
-                        x + 25.,
-                        y + 88.,
-                        402.,
-                        "正在等待目标进程退出，账号绑定会保留。",
-                        14,
-                        SUB,
-                        false,
-                    );
-                }
-                Popup::Progress => {
-                    if let Some(o) = &self.op {
-                        let (x, y) = box_head(c, 619., 560., &o.title);
-                        let u = &m.units[o.i];
-                        let a = &m.accounts[o.k];
-                        let err = !o.failure.is_empty();
-                        let progress = [0, 14, 32, 52, 70, 84, 100][o.step];
-                        c.t(
-                            x + 27.,
-                            y + 79.,
-                            443.,
-                            &format!("实例 {:02}  ·  {}", u.number, u.profile.name),
-                            15,
-                            INK,
-                            true,
-                        );
-                        c.right(
-                            x + 467.,
-                            y + 79.,
-                            124.,
-                            &format!("{progress}%"),
-                            16,
-                            if err { RED } else { BLUE },
-                            true,
-                        );
-                        c.fill(Rect(x + 27., y + 116., 565., 7.), LINE, 4.);
-                        c.fill(
-                            Rect(x + 27., y + 116., 565. * progress as f32 / 100., 7.),
-                            if err { RED } else { BLUE },
-                            4.,
-                        );
-                        let confirmed = u
-                            .profile
-                            .last_pid
-                            .map(|id| format!("已确认实例进程 PID {id}"));
-                        let desc = [
-                            u.profile.working_dir.as_deref().unwrap_or("独立工作区"),
-                            "确认未由其他实例占用",
-                            &a.contact.email,
-                            "核对独立目录并等待进程退出",
-                            "保留实例目录，同步登录信息",
-                            if o.run && o.step == 6 {
-                                confirmed.as_deref().unwrap_or("进程已退出")
-                            } else if o.run && u.profile.launch_mode == InstanceLaunchMode::App {
-                                "核对桌面入口、独立目录和主进程"
-                            } else if o.run {
-                                "核对 CLI 进程及启动时间"
-                            } else {
-                                "本次只绑定，不启动窗口"
-                            },
-                        ];
-                        for (j, label) in [
-                            "检查目标实例",
-                            "检查账号占用",
-                            "核验账号与额度",
-                            "停止原实例",
-                            "写入实例配置",
-                            "启动并核对进程",
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            let yy = y + 140. + j as f32 * 57.;
-                            let (ink, txt) = if j < o.step {
-                                if (j == 3 && !o.requested_close) || (j == 5 && !o.run) {
-                                    (SUB, "已跳过")
-                                } else {
-                                    (GREEN, "已完成")
-                                }
-                            } else if j == o.step {
-                                if err {
-                                    (RED, "未完成")
-                                } else {
-                                    (BLUE, "进行中")
-                                }
-                            } else {
-                                (SUB, "等待中")
-                            };
-                            c.dot(x + 40., yy + 13., 9., ink);
-                            c.center(
-                                Rect(x + 30., yy, 20., 26.),
-                                if j < o.step { "✓" } else { "·" },
-                                12,
-                                PAPER,
-                                true,
-                            );
-                            c.t(x + 63., yy, 399., label, 15, INK, true);
-                            c.t(x + 63., yy + 23., 464., desc[j], 12, SUB, false);
-                            c.right(x + 486., yy, 103., txt, 13, ink, false);
-                        }
-                        if err || o.step == 6 {
-                            c.wrap(Rect(x + 27., y + 488., 409., 61.), &o.failure, 13, RED);
-                            c.button(Rect(x + 470., y + 492., 121., 37.), "关闭", ("back", 0), 1)
-                        } else {
-                            c.t(x + 28., y + 499., 542., "正在处理，请稍候…", 13, SUB, false)
-                        }
-                    }
+                Popup::Pick(i) => {
+                    self.sheet_end = switcher(c, m, i, self.sheet, self.picked, &self.operations)
                 }
             }
         }
         if !self.notice.is_empty()
-            && !auth_visible
+            && self.form.is_none()
             && !matches!(self.popup, Some(Popup::TestResults(_)))
         {
             let r = Rect(238., foot - 64., 644., 46.);

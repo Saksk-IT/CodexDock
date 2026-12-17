@@ -37,7 +37,7 @@ fn size(hwnd: HWND) -> windows::core::Result<(u32, u32)> {
     unsafe { GetClientRect(hwnd, &mut rect)? }
     Ok((rect.right.max(1) as u32, rect.bottom.max(1) as u32))
 }
-unsafe fn show_main(hwnd: HWND) {
+unsafe fn show_window(hwnd: HWND) {
     let how = if IsIconic(hwnd).as_bool() {
         SW_RESTORE
     } else {
@@ -86,7 +86,7 @@ unsafe fn close_main(hwnd: HWND, exit: bool) {
         Action::Exit => {
             let _ = DestroyWindow(hwnd);
         }
-        Action::Show => show_main(hwnd),
+        Action::Show => show_window(hwnd),
     }
 }
 
@@ -104,14 +104,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         tray::TRAY_EVENT if wp.0 == tray::MANAGER_ID as usize => {
             match lp.0 as u32 {
-                WM_LBUTTONUP => show_main(hwnd),
-                WM_RBUTTONUP => tray::menu(hwnd).unwrap_or_else(|_| show_main(hwnd)),
+                WM_LBUTTONUP => show_window(hwnd),
+                WM_RBUTTONUP => tray::menu(hwnd).unwrap_or_else(|_| show_window(hwnd)),
                 _ => {}
             }
             return LRESULT(0);
         }
         WM_COMMAND if lp.0 == 0 && wp.0 == tray::OPEN => {
-            show_main(hwnd);
+            show_window(hwnd);
             return LRESULT(0);
         }
         WM_COMMAND if lp.0 == 0 && wp.0 == tray::EXIT => {
@@ -268,7 +268,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.sync_quotas();
                 }
                 if !a.tray.ensure_manager() && !IsWindowVisible(hwnd).as_bool() {
-                    show_main(hwnd);
+                    show_window(hwnd);
                     a.toast("系统托盘暂不可用，已恢复主窗口");
                 }
             }
@@ -282,12 +282,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     match lp.0 as u32 {
                         WM_LBUTTONUP => {
                             if let Err(e) = launch::focus(&a.data.units[i]) {
-                                show_main(hwnd);
+                                show_window(hwnd);
                                 a.toast(e);
                             }
                         }
                         WM_RBUTTONUP => {
-                            show_main(hwnd);
+                            show_window(hwnd);
                             if a.form.is_none() && a.popup.is_none() {
                                 a.go(0);
                                 a.scroll = (i / 3) as f32 * 493.;
@@ -374,6 +374,25 @@ unsafe fn create_window() -> anyhow::Result<HWND> {
     )?;
     Ok(hwnd)
 }
+// Route keys from a native EDIT only to the window containing that control.
+// The WebView and unrelated top-level windows keep their own keyboard handling.
+unsafe fn route_form_key(main: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || !matches!(msg.wParam.0, 9 | 27) {
+        return false;
+    }
+    let auth = APP.with(|cell| cell.borrow().as_ref().and_then(app::App::auth_hwnd));
+    for parent in [Some(main), auth].into_iter().flatten() {
+        if msg.hwnd != parent && !IsChild(parent, msg.hwnd).as_bool() {
+            continue;
+        }
+        if msg.wParam.0 == 27 && msg.hwnd != parent {
+            return PostMessageW(parent, WM_KEYDOWN, msg.wParam, msg.lParam).is_ok();
+        }
+        return msg.wParam.0 == 9 && IsDialogMessageW(parent, msg).as_bool();
+    }
+    false
+}
+
 unsafe fn run() -> anyhow::Result<()> {
     let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -381,7 +400,7 @@ unsafe fn run() -> anyhow::Result<()> {
     let guard = CreateMutexW(None, false, w!("Local\\CodexDock.0.1"))?;
     if GetLastError() == ERROR_ALREADY_EXISTS {
         if let Ok(hw) = FindWindowW(w!("CodexDock.Native"), None) {
-            show_main(hw);
+            show_window(hw);
         }
         let _ = CloseHandle(guard);
         return Ok(());
@@ -395,15 +414,7 @@ unsafe fn run() -> anyhow::Result<()> {
     let _ = UpdateWindow(hwnd);
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-        if msg.message == WM_KEYDOWN && msg.wParam.0 == 27 && IsChild(hwnd, msg.hwnd).as_bool() {
-            let _ = PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
-            continue;
-        }
-        if msg.message == WM_KEYDOWN
-            && msg.wParam.0 == 9
-            && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool())
-            && IsDialogMessageW(hwnd, &msg).as_bool()
-        {
+        if route_form_key(hwnd, &msg) {
             continue;
         }
         let _ = TranslateMessage(&msg);

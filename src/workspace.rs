@@ -170,7 +170,7 @@ fn mini(c: &mut Canvas, a: &Account, r: Rect, i: usize, color: u32) {
     c.right(x + w - 108., y + 38., 108., &age, 12, SUB, false);
 }
 
-fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
+fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&crate::app::Operation>) {
     let Rect(x, y, w, _) = r;
     let u = &m.units[i];
     let a = m.account(i).map(|k| &m.accounts[k]);
@@ -193,9 +193,12 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
         true,
     );
     c.t(l + 50., y + 16., inner - 50., &p.name, 17, INK, true);
-    let folder = if u.restore_from.is_some() {
+    let failed = op.is_some_and(|op| op.failure().is_some());
+    let folder = if failed {
+        "操作未完成 · 查看原因"
+    } else if u.restore_from.is_some() {
         "下次启动将恢复旧数据"
-    } else if running {
+    } else if running || op.is_some() {
         p.working_dir
             .as_ref()
             .and_then(|v| std::path::Path::new(v).file_name()?.to_str())
@@ -208,7 +211,11 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
     } else {
         [0x345b59, 0x595477, 0x75533d][j]
     };
-    if let Some(binding) = u.proxy.as_ref().filter(|_| u.restore_from.is_none()) {
+    if failed {
+        c.glyph("alert", l + 50., y + 46., 13., RED);
+        c.t(l + 68., y + 40., inner - 68., folder, 12, RED, true);
+        c.hit(Rect(l + 46., y + 40., inner - 46., 28.), ("progress", i));
+    } else if let Some(binding) = u.proxy.as_ref().filter(|_| u.restore_from.is_none()) {
         c.glyph("globe", l + 50., y + 46., 13., tint);
         c.t(
             l + 68.,
@@ -316,7 +323,12 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
                 SUB,
                 false,
             );
-            c.hit(Rect(l, y + 78., inner, 323.), ("pick", i));
+            let action = if op.is_some_and(|o| o.failure().is_none()) {
+                "progress"
+            } else {
+                "pick"
+            };
+            c.hit(Rect(l, y + 78., inner, 323.), (action, i));
             y + 401.
         }
     };
@@ -347,6 +359,16 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
     c.glyph("right", end - 22., py + 9.5, 13., SUB);
     let w1 = (inner - 46.) / 2.06;
     let by = py + 44.;
+    if let Some(op) = op.filter(|o| o.failure().is_none()) {
+        let r = Rect(l, by, inner, 35.);
+        c.hit(r, ("progress", i));
+        c.fill(r, if c.over(r) { 0xdce8ff } else { LIGHT }, 8.);
+        c.glyph("clock", l + 11., by + 10., 15., TAB);
+        c.t(l + 34., by + 4., inner - 130., op.status(), 13, TAB, true);
+        c.right(end - 96., by + 4., 65., "查看进度", 13, TAB, true);
+        c.glyph("right", end - 24., by + 11., 13., TAB);
+        return;
+    }
     c.action(
         Rect(l, by, w1, 35.),
         "focus",
@@ -407,7 +429,12 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
         c.fill(Rect(end - 55., row + 7., 1., 12.), LINE, 0.);
     }
 }
-pub fn draw(c: &mut Canvas, m: &Model, top: f32) -> f32 {
+pub fn draw(
+    c: &mut Canvas,
+    m: &Model,
+    top: f32,
+    operations: &std::collections::HashMap<String, crate::app::Operation>,
+) -> f32 {
     let width = WIDTH + 2. * c.left;
     let l = 1. + (width * 0.0245).clamp(14., 28.) - c.left;
     let end = WIDTH - l;
@@ -476,7 +503,13 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32) -> f32 {
         };
         if y < c.height && y + h >= crate::frame::HEIGHT {
             for i in ids {
-                unit(c, m, i, Rect(l + (i % 3) as f32 * (cw + gap), y, cw, h));
+                unit(
+                    c,
+                    m,
+                    i,
+                    Rect(l + (i % 3) as f32 * (cw + gap), y, cw, h),
+                    operations.get(&m.units[i].profile.id),
+                );
             }
         }
         y += h + gap;

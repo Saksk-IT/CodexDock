@@ -109,12 +109,17 @@ impl Canvas {
         self.dpi_scale = scale.max(1.);
     }
     pub fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        self.resize_for(w, h, WIDTH, 620.)
+    }
+    pub fn resize_for(&mut self, w: u32, h: u32, width: f32, height: f32) -> Result<()> {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        self.scale = (w as f32 / WIDTH).min(h as f32 / 620.).min(self.dpi_scale);
+        self.scale = (w as f32 / width)
+            .min(h as f32 / height)
+            .min(self.dpi_scale);
         self.height = h as f32 / self.scale;
-        self.left = ((w as f32 / self.scale - WIDTH) * 0.5).max(0.);
+        self.left = ((w as f32 / self.scale - width) * 0.5).max(0.);
         unsafe {
             self.render
                 .SetTransform(&windows::Foundation::Numerics::Matrix3x2 {

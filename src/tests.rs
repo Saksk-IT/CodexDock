@@ -304,7 +304,7 @@ fn native_window_and_controls() {
         std::fs::write(&fixture, raw).unwrap();
         let files = std::slice::from_ref(&fixture);
         a.import_files(files).unwrap();
-        assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.op.is_none());
+        assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.operations.is_empty());
         assert_eq!(a.page, 1);
         assert_eq!(a.data.accounts.len(), 2);
         assert!(!t.0.join("profiles").exists());
@@ -329,12 +329,12 @@ fn native_window_and_controls() {
         std::fs::write(&fixture, r#"[{"email":"other@example.com"},{}]"#).unwrap();
         assert!(a.import_files(files).is_err());
         assert_eq!(a.data.accounts.len(), 2);
-        assert!(a.idle() && a.op.is_none());
+        assert!(a.idle() && a.operations.is_empty());
         std::fs::write(&fixture,r#"[{"type":"codex","email":"third@example.com","id_token":"demo","access_token":"fake","account_id":"workspace","refresh_token":"fixture"}]"#).unwrap();
         a.act(("files", 0));
         a.import_files(files).unwrap();
         assert_eq!(a.data.accounts[2].access, Access::Imported);
-        assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.op.is_none());
+        assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.operations.is_empty());
         assert!(!t.0.join("profiles").exists());
         snapshot(&mut a, "imported");
         a.act(("backup", 0));

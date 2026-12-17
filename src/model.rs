@@ -157,6 +157,12 @@ pub struct Account {
     pub daily: BTreeMap<String, u64>,
 }
 impl Account {
+    pub fn same_identity(&self, other: &Account) -> bool {
+        self.contact
+            .email
+            .eq_ignore_ascii_case(&other.contact.email)
+            || (self.uid.is_some() && self.uid == other.uid)
+    }
     pub fn new(mut contact: Contact) -> Result<Self> {
         contact.clean()?;
         Ok(Self {
@@ -468,11 +474,9 @@ impl Model {
             .collect();
         move |k| {
             let a = self.accounts.get(k)?;
-            bound.iter().find_map(|(i, other)| {
-                (a.contact.email.eq_ignore_ascii_case(&other.contact.email)
-                    || (a.uid.is_some() && a.uid == other.uid))
-                    .then_some(*i)
-            })
+            bound
+                .iter()
+                .find_map(|(i, other)| a.same_identity(other).then_some(*i))
         }
     }
     pub fn identity_owner(&self, k: usize) -> Option<usize> {

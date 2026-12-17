@@ -122,6 +122,7 @@ pub struct Entry {
     rect: Rect,
 }
 const QUOTA_ROW_HEIGHT: f32 = 42.;
+pub const AUTH_SIZE: (f32, f32) = (648., 534.);
 pub struct Form {
     pub mail_proxy: Option<(uuid::Uuid, String)>,
     pub title: String,
@@ -130,6 +131,7 @@ pub struct Form {
     help: String,
     fields: Vec<Entry>,
     font: HFONT,
+    font_height: i32,
     pub rect: Rect,
     pub error: String,
     pub test_accounts: Vec<String>,
@@ -148,18 +150,10 @@ impl Drop for Form {
     }
 }
 impl Form {
-    pub fn new(
-        owner: HWND,
-        canvas: &Canvas,
-        key: Action,
-        title: &str,
-        help: &str,
-        submit: &str,
-        items: &[(&str, String)],
-    ) -> Result<Self> {
-        let font = unsafe {
+    fn input_font(height: i32) -> HFONT {
+        unsafe {
             CreateFontW(
-                -(15. * canvas.scale) as i32,
+                -height,
                 0,
                 0,
                 0,
@@ -174,7 +168,19 @@ impl Form {
                 0,
                 w!("Microsoft YaHei UI"),
             )
-        };
+        }
+    }
+    pub fn new(
+        owner: HWND,
+        canvas: &Canvas,
+        key: Action,
+        title: &str,
+        help: &str,
+        submit: &str,
+        items: &[(&str, String)],
+    ) -> Result<Self> {
+        let font_height = (15. * canvas.scale) as i32;
+        let font = Self::input_font(font_height);
         let mut f = Self {
             mail_proxy: None,
             title: title.to_string(),
@@ -183,6 +189,7 @@ impl Form {
             help: help.to_owned(),
             fields: vec![],
             font,
+            font_height,
             rect: Rect(268., 0., 584., 0.),
             error: String::new(),
             test_accounts: Vec::new(),
@@ -269,7 +276,7 @@ impl Form {
             }
         }
         if key.0 == "authorize" {
-            f.rect = Rect(236., 0., 648., 534.);
+            f.rect = Rect(0., 0., AUTH_SIZE.0, AUTH_SIZE.1);
             f.fields[0].rect = Rect(24., 366., 512., 36.);
             unsafe {
                 SendMessageW(
@@ -297,6 +304,22 @@ impl Form {
     }
     pub fn layout(&mut self, c: &Canvas) {
         self.rect.1 = (c.height - self.rect.3) * 0.5;
+        // A modeless authorization window can move to a monitor with a
+        // different scale while its callback EDIT contains unsent input.
+        let height = (15. * c.scale) as i32;
+        if height != self.font_height && !self.fields.is_empty() {
+            let font = Self::input_font(height);
+            if !font.is_invalid() {
+                unsafe {
+                    for field in &self.fields {
+                        SendMessageW(field.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+                    }
+                    let _ = DeleteObject(self.font);
+                }
+                self.font = font;
+                self.font_height = height;
+            }
+        }
         for e in &self.fields {
             let r = e.rect;
             let s = c.scale;

@@ -1,4 +1,5 @@
 //! Offline executable used only by the native tests. Each profile must opt in.
+#![windows_subsystem = "windows"]
 use std::{
     fs,
     io::{self, BufRead, Read, Write},
@@ -47,6 +48,11 @@ fn main() {
             return;
         }
         Some("app-server") => {}
+        None if home.join("mock-launch").exists() => {
+            fs::write(home.join("launch.pid"), &pid).unwrap();
+            hold(&home.join("mock-launch"));
+            return;
+        }
         _ => panic!("unexpected command"),
     }
     fs::write(home.join("server.pid"), &pid).unwrap();

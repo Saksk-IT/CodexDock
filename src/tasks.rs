@@ -28,7 +28,7 @@ impl Kind {
     }
     fn limit(self) -> usize {
         match self {
-            Self::Refresh => 4,
+            Self::Refresh | Self::Verify => 4,
             Self::Wake | Self::Test => 2,
             _ => 1,
         }
@@ -80,7 +80,9 @@ impl Tasks {
         self.lanes.get(&kind).is_some_and(|q| q.ids.contains(id))
     }
     pub fn busy(&self, id: &str) -> bool {
-        self.lanes.values().any(|q| q.ids.contains(id))
+        self.lanes
+            .values()
+            .any(|q| q.ids.contains(id) || q.running.iter().any(|t| t.cancelled && t.id == id))
     }
     pub fn counts(&self) -> impl Iterator<Item = (Kind, usize, usize)> + '_ {
         self.lanes.iter().filter_map(|(&kind, lane)| {

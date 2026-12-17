@@ -130,7 +130,6 @@ impl App {
     pub(super) fn show_test_results(&mut self) -> bool {
         if self.test_batches.is_empty()
             || self.form.is_some()
-            || self.operating()
             || self.canvas.pressed.is_some()
             || !matches!(self.popup, None | Some(Popup::Tasks(Kind::Test)))
         {
