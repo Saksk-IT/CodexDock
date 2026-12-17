@@ -164,6 +164,8 @@ impl Login {
             (form.error.as_str(), RED)
         } else if let Some((hint, _)) = self.hint.filter(|(_, until)| *until > now) {
             (hint, GREEN)
+        } else if self.private_error {
+            ("无法解密本机登录资料，请手动登录或重新导入。", RED)
         } else {
             ("", SUB)
         };

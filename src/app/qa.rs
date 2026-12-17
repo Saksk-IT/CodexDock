@@ -241,6 +241,15 @@ impl App {
         assert!(self.data.accounts[3].active() && self.form.is_none() && self.login.is_none());
         assert_eq!(self.data.accounts[3].limit(true).unwrap().0, 91);
         self.act(("login", 3));
+        ready(self);
+        self.last_sync = now() - self.data.refresh - 1;
+        self.last_tick = 0;
+        self.tick();
+        assert_eq!(self.tasks.list(Kind::Refresh).count(), 3);
+        assert!(self.auth_visible());
+        self.dismiss();
+        wait(self, |a| a.idle());
+        self.act(("login", 3));
         self.dismiss(); // Cancel before the link is ready.
         wait(self, |a| a.idle());
         assert!(self.data.accounts[3].active());

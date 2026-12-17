@@ -471,33 +471,42 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an installed Codex CLI and a free local OAuth callback port"]
     async fn isolated_login_cancel() {
-        // Do not start a login if another application's listener is active.
-        let check =
-            std::net::TcpListener::bind(("127.0.0.1", 1455)).expect("OAuth port is occupied");
-        drop(check);
-        let root = crate::tests::Sandbox::new();
-        let account = Account::new(Contact {
-            email: "test@example.org".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let mut login = auth::Login::new(&account, false);
-        let worker = login.take_worker();
-        let exe = cli().unwrap();
-        let path = root.0.clone();
-        let job = tokio::spawn(async move { run(&exe, &path, account, &Job::Login, worker).await });
-        timeout(Duration::from_secs(25), async {
-            while !login.poll().unwrap() {
-                assert!(!job.is_finished(), "CLI failed before generating the link");
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .unwrap();
-        login.cancel();
-        let result = timeout(Duration::from_secs(3), job).await.unwrap().unwrap();
-        assert_eq!(result.err().unwrap().to_string(), "已取消授权");
-        assert!(std::net::TcpListener::bind(("127.0.0.1", 1455)).is_ok());
+        for denied in [false, true] {
+            // Do not start a login if another application's listener is active.
+            let check =
+                std::net::TcpListener::bind(("127.0.0.1", 1455)).expect("OAuth port is occupied");
+            drop(check);
+            let root = crate::tests::Sandbox::new();
+            let account = Account::new(Contact {
+                email: "test@example.org".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut login = auth::Login::new(&account, false);
+            let worker = login.take_worker();
+            let exe = cli().unwrap();
+            let path = root.0.clone();
+            let job =
+                tokio::spawn(async move { run(&exe, &path, account, &Job::Login, worker).await });
+            timeout(Duration::from_secs(25), async {
+                while !login.poll().unwrap() {
+                    assert!(!job.is_finished(), "CLI failed before generating the link");
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let expected = if denied {
+                login.simulate_denial();
+                "授权已取消或失败"
+            } else {
+                login.cancel();
+                "已取消授权"
+            };
+            let result = timeout(Duration::from_secs(5), job).await.unwrap().unwrap();
+            assert_eq!(result.err().unwrap().to_string(), expected);
+            assert!(std::net::TcpListener::bind(("127.0.0.1", 1455)).is_ok());
+        }
     }
     #[tokio::test]
     #[ignore = "requires installed Codex CLI"]

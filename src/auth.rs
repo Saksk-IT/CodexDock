@@ -42,6 +42,7 @@ pub struct Login {
     callback: async_channel::Sender<Callback>,
     cancel: Option<oneshot::Sender<()>>,
     private: Credentials,
+    private_error: bool,
     entry: Option<Entry>,
     deadline: Option<Instant>,
     submitting: bool,
@@ -70,6 +71,7 @@ impl Login {
             callback,
             cancel: Some(cancel),
             private: Credentials::default(),
+            private_error: false,
             entry: None,
             deadline: None,
             submitting: false,
@@ -80,7 +82,9 @@ impl Login {
     }
     pub fn show(&mut self, account: &Account) -> Result<()> {
         ensure!(self.id == account.id, "请先完成或取消当前账号的授权");
-        self.private = Credentials::load(account)?;
+        let fields = Credentials::load(account);
+        self.private_error = fields.is_err();
+        self.private = fields.unwrap_or_default();
         Ok(())
     }
     pub fn hide(&mut self) {
@@ -94,6 +98,20 @@ impl Login {
         if let Some(signal) = self.cancel.take() {
             let _ = signal.send(());
         }
+    }
+    #[cfg(test)]
+    pub fn simulate_denial(&self) {
+        let entry = self.entry.as_ref().unwrap();
+        let fields = form_urlencoded::parse(entry.url.split_once('?').unwrap().1.as_bytes())
+            .collect::<std::collections::HashMap<_, _>>();
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", &fields["state"])
+            .append_pair("error", "access_denied")
+            .finish();
+        let cb = entry
+            .callback(&format!("{}?{query}", fields["redirect_uri"]))
+            .unwrap();
+        assert!(self.callback.try_send(cb).is_ok());
     }
     pub fn failed(&mut self, message: String) {
         self.entry = None;
