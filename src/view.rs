@@ -494,7 +494,7 @@ fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: u
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
         let visible = self.visible_accounts();
-        let task_label = self.task_label();
+        let auth_visible = self.auth_visible();
         let c = &mut self.canvas;
         let m = &self.data;
         c.start();
@@ -547,12 +547,7 @@ impl App {
         crate::frame::title(c, self.page, unsafe {
             windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool()
         });
-        workspace::footer(
-            c,
-            m,
-            foot,
-            if self.busy.is_some() { &task_label } else { "" },
-        );
+        workspace::footer(c, m, foot, &self.tasks);
         if self.form.is_some() || self.popup.is_some() {
             c.hits.retain(|(_, action)| {
                 crate::frame::is_system(Some(*action)) || action.0 == "caption"
@@ -564,10 +559,78 @@ impl App {
             );
         }
         if let Some(f) = &self.form {
-            f.draw(c, &self.updater)
+            if let Some(login) = self.login.as_ref().filter(|_| auth_visible) {
+                login.draw(f, c)
+            } else {
+                f.draw(c, &self.updater)
+            }
         }
         if let Some(p) = self.popup {
             match p {
+                Popup::Tasks(kind) => {
+                    let (_, running, pending) = self
+                        .tasks
+                        .counts()
+                        .find(|(k, _, _)| *k == kind)
+                        .unwrap_or((kind, 0, 0));
+                    let n = running + pending;
+                    let (x, y) = box_head(
+                        c,
+                        536.,
+                        134. + 44. * n.clamp(1, 8) as f32,
+                        &format!("{}任务", kind.title()),
+                    );
+                    c.t(
+                        x + 25.,
+                        y + 76.,
+                        481.,
+                        &format!("进行中 {running}     等待中 {pending}"),
+                        13,
+                        SUB,
+                        false,
+                    );
+                    self.sheet_end = 44. * n.saturating_sub(8) as f32;
+                    self.sheet = self.sheet.min(self.sheet_end);
+                    if n == 0 {
+                        c.t(
+                            x + 25.,
+                            y + 119.,
+                            480.,
+                            "本组暂无进行中的任务",
+                            14,
+                            SUB,
+                            false,
+                        );
+                    }
+                    c.clip(Rect(x + 20., y + 110., 496., 352.));
+                    for (j, (id, active)) in self
+                        .tasks
+                        .list(kind)
+                        .enumerate()
+                        .skip((self.sheet / 44.) as usize)
+                        .take(9)
+                    {
+                        let top = y + 110. + j as f32 * 44. - self.sheet;
+                        let email = m
+                            .accounts
+                            .iter()
+                            .find(|a| a.id == id)
+                            .map(|a| a.contact.email.as_str())
+                            .unwrap_or("本机账号");
+                        c.fill(Rect(x + 24., top, 488., 39.), BG, 7.);
+                        c.t(x + 36., top + 6., 382., email, 14, INK, false);
+                        c.right(
+                            x + 426.,
+                            top + 6.,
+                            72.,
+                            if active { "进行中" } else { "等待中" },
+                            13,
+                            if active { BLUE } else { SUB },
+                            true,
+                        );
+                    }
+                    c.pop();
+                }
                 Popup::Options(i) => {
                     let u = &m.units[i];
                     let mut actions = vec![("编辑实例", "editUnit", 0), ("自动化设置", "rule", 0)];
@@ -745,7 +808,7 @@ impl App {
                 }
             }
         }
-        if !self.notice.is_empty() {
+        if !self.notice.is_empty() && !auth_visible {
             let r = Rect(238., foot - 64., 644., 46.);
             c.fill(r, INK, 12.);
             c.center(r, &self.notice, 14, PAPER, true);

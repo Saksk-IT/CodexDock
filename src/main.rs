@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod app;
+mod auth;
 mod codex;
 mod credits;
 mod forms;
@@ -10,6 +11,7 @@ mod paint;
 mod protected;
 mod store;
 mod taskbar;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod transfer;

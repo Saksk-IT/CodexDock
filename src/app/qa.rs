@@ -1,0 +1,248 @@
+//! Exercise the normal UI actions against independent offline child processes.
+use super::*;
+use std::{
+    fs,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    core::{w, HSTRING},
+    Win32::UI::WindowsAndMessaging::{FindWindowExW, SetWindowTextW},
+};
+
+fn wait(a: &mut App, done: impl Fn(&App) -> bool) {
+    let start = Instant::now();
+    loop {
+        a.tick();
+        if done(a) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "timed out with {:?}, notice={:?}",
+            a.tasks.counts().collect::<Vec<_>>(),
+            a.notice
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl App {
+    pub(crate) fn verify_parallel_tasks(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+        let exe = self.root.join("fixture.exe");
+        assert!(Command::new("rustc")
+            .args(["--edition=2021", "tests/fixtures/cli.rs", "-o"])
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success());
+        self.cli = Some(exe);
+        self.data = Model::fresh();
+        self.data.updates.automatic = false;
+        self.data.accounts = (0..3).map(crate::tests::account).collect();
+        self.data.accounts[1]
+            .quota
+            .as_mut()
+            .unwrap()
+            .hourly_reset_time = None;
+        self.act(("nav", 1));
+        self.act(("text", 0));
+        let fill = |hwnd, s: &str| unsafe {
+            let input = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, &HSTRING::from(s)).unwrap();
+        };
+        fill(
+            self.hwnd,
+            "demo@example.com----demo-pass----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        );
+        self.act(("submit", 0));
+        assert_eq!(self.data.accounts.len(), 4);
+        let homes: Vec<_> = self
+            .data
+            .accounts
+            .iter()
+            .map(|a| {
+                let home = a.home(&self.root);
+                fs::create_dir_all(&home).unwrap();
+                fs::write(home.join("mock-email"), &a.contact.email).unwrap();
+                home
+            })
+            .collect();
+        fs::write(homes[0].join("hold-read"), "").unwrap();
+        self.act(("refreshOne", 0));
+        self.act(("login", 3));
+        assert!(self.auth_visible());
+        wait(self, |_| homes[3].join("port").exists());
+        let ready = |a: &mut App| {
+            let t = Instant::now();
+            loop {
+                a.tick();
+                a.draw().unwrap();
+                if a.canvas.hits.iter().any(|(_, k)| k.0 == "copyUrl") {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(4), "missing login link");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        ready(self);
+        snapshot(self, "authorization");
+        // Capture the exact text sent by each button in the hidden EDIT control
+        // instead of replacing the user's interactive clipboard.
+        for key in ["copyEmail", "copyPassword", "copyCode", "copyUrl"] {
+            let f = self.form.as_mut().unwrap();
+            self.login
+                .as_mut()
+                .unwrap()
+                .handle(key, f, |s| {
+                    fill(self.hwnd, s);
+                    Ok(())
+                })
+                .unwrap();
+            let value = f.values().unwrap().remove(0);
+            match key {
+                "copyEmail" => assert_eq!(value, "demo@example.com"),
+                "copyPassword" => assert_eq!(value, "demo-pass"),
+                "copyCode" => {
+                    assert!(value.len() == 6 && value.bytes().all(|c| c.is_ascii_digit()))
+                }
+                _ => assert!(
+                    value.starts_with("https://auth.openai.com/")
+                        && value.ends_with("state=fixture")
+                ),
+            }
+            f.clear_input();
+        }
+        for key in [
+            "copyEmail",
+            "copyPassword",
+            "copyCode",
+            "copyUrl",
+            "openAuth",
+            "pasteCallback",
+            "submit",
+            "hideAuth",
+        ] {
+            assert!(self.canvas.hits.iter().any(|(_, k)| k.0 == key), "{key}");
+        }
+        assert_eq!(
+            self.canvas
+                .hits
+                .iter()
+                .filter(|(_, a)| a.0 == "back")
+                .count(),
+            2
+        );
+        self.act(("hideAuth", 0));
+        assert!(!self.auth_visible());
+        for (k, page) in [(1, 3), (2, 4)] {
+            fs::write(homes[k].join("hold"), "").unwrap();
+            self.act(("nav", page));
+            self.act(("select", k));
+            self.act(("send", 0));
+            assert_eq!(self.form.as_ref().unwrap().key.0, "send");
+            self.act(("submit", 0));
+            assert!(self.form.is_none());
+        }
+        wait(self, |_| {
+            homes[1].join("exec.pid").exists()
+                && homes[2].join("exec.pid").exists()
+                && homes[0].join("server.pid").exists()
+        });
+        let pid = |k: usize| {
+            fs::read_to_string(homes[k].join(if [1, 2].contains(&k) {
+                "exec.pid"
+            } else {
+                "server.pid"
+            }))
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+        };
+        let pids: HashSet<_> = (0..4).map(pid).collect();
+        assert_eq!(pids.len(), 4);
+        eprintln!(
+            "distinct mock child PIDs: refresh={}, login={}, wake={}, test={}",
+            pid(0),
+            pid(3),
+            pid(1),
+            pid(2)
+        );
+        self.act(("nav", 1));
+        snapshot(self, "parallel");
+        assert!(self.canvas.hits.iter().any(|(_, k)| k.0 == "showAuth"));
+        assert_eq!(
+            self.canvas
+                .hits
+                .iter()
+                .filter(|(_, k)| k.0 == "tasks")
+                .count(),
+            3
+        );
+        self.act(("tasks", Kind::Refresh as usize));
+        snapshot(self, "refresh-detail");
+        self.dismiss();
+        self.act(("showAuth", 0));
+        ready(self);
+        self.act(("back", 0));
+        assert!(!self.auth_visible() && self.login.is_none());
+        wait(self, |_| homes[3].join("cancelled").exists());
+        assert_eq!(
+            fs::read_to_string(homes[3].join("cancelled")).unwrap(),
+            pid(3).to_string()
+        );
+        assert_eq!(self.tasks.counts().count(), 3);
+        assert_eq!(self.data.accounts[3].access, Access::Pending);
+        assert!(self.data.accounts[3].issue.is_empty());
+        for k in [2, 1] {
+            fs::remove_file(homes[k].join("hold")).unwrap();
+            wait(self, |a| !a.tasks.busy(&a.data.accounts[k].id));
+            let (label, _, out) = self.db.last(&self.data.accounts[k].id).unwrap().unwrap();
+            assert_eq!(
+                label,
+                if k == 1 {
+                    "提前唤醒"
+                } else {
+                    "鹈鹕测试"
+                }
+            );
+            assert!(out.contains(&self.data.accounts[k].contact.email));
+        }
+        assert!(!self.idle());
+        fs::remove_file(homes[0].join("hold-read")).unwrap();
+        wait(self, |a| a.idle());
+        assert_eq!(self.data.accounts[0].limit(false).unwrap().0, 100);
+        fs::write(homes[3].join("deny"), "").unwrap();
+        self.act(("login", 3));
+        wait(self, |a| a.idle());
+        assert!(!self.login.as_ref().unwrap().failure.is_empty());
+        snapshot(self, "auth-failure");
+        fs::remove_file(homes[3].join("deny")).unwrap();
+        self.act(("retryAuth", 0));
+        ready(self);
+        let port = fs::read_to_string(homes[3].join("port")).unwrap();
+        let callback = format!("http://localhost:{port}/auth/callback?code=demo&state=fixture");
+        fill(self.hwnd, &callback.replace("fixture", "previous"));
+        self.act(("submit", 0));
+        assert!(self.form.as_ref().unwrap().error.contains("不属于本次"));
+        fill(self.hwnd, &callback);
+        let auth_pid = pid(3);
+        fs::write(homes[3].join("hold-quota"), "").unwrap();
+        self.act(("submit", 0));
+        wait(self, |_| homes[3].join("quota.pid").exists());
+        assert_ne!(auth_pid, pid(3));
+        assert!(self
+            .tasks
+            .contains(Kind::Refresh, &self.data.accounts[3].id));
+        assert!(self.data.accounts[3].active() && self.form.is_none() && self.login.is_none());
+        fs::remove_file(homes[3].join("hold-quota")).unwrap();
+        wait(self, |a| a.idle());
+        assert!(self.data.accounts[3].active() && self.form.is_none() && self.login.is_none());
+        assert_eq!(self.data.accounts[3].limit(true).unwrap().0, 91);
+        self.act(("login", 3));
+        self.dismiss(); // Cancel before the link is ready.
+        wait(self, |a| a.idle());
+        assert!(self.data.accounts[3].active());
+    }
+}

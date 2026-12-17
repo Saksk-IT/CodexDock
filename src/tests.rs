@@ -14,7 +14,7 @@ impl Drop for Sandbox {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn account(i: usize) -> Account {
+pub(crate) fn account(i: usize) -> Account {
     let mut a = Account::new(Contact {
         email: format!(
             "{}@example.com",
@@ -377,6 +377,7 @@ fn native_window_and_controls() {
         assert_eq!(a.form.as_ref().unwrap().key.0, "redeem");
         assert!(a.idle());
         a.dismiss();
+        a.verify_parallel_tasks(snapshot);
         a.act(("nav", 0));
         a.act(("editUnit", 0));
         a.act(("submit", 0));

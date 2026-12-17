@@ -231,6 +231,18 @@ impl Form {
                 field.rect = Rect(23., 195., 594., if key.0 == "mail" { 38. } else { 153. });
             }
         }
+        if key.0 == "authorize" {
+            f.rect = Rect(236., 0., 648., 534.);
+            f.fields[0].rect = Rect(24., 366., 512., 36.);
+            unsafe {
+                SendMessageW(
+                    f.fields[0].hwnd,
+                    windows::Win32::UI::Controls::EM_SETLIMITTEXT,
+                    WPARAM(16385),
+                    LPARAM(0),
+                );
+            }
+        }
         f.layout(canvas);
         if let Some(e) = f.fields.first() {
             unsafe {
@@ -254,6 +266,27 @@ impl Form {
                     ((r.3 - 8.) * s) as i32,
                     SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE,
                 );
+            }
+        }
+    }
+    pub fn paste(&self) {
+        if let Some(e) = self.fields.first() {
+            unsafe {
+                let _ = SetFocus(e.hwnd);
+                SendMessageW(
+                    e.hwnd,
+                    windows::Win32::UI::Controls::EM_SETSEL,
+                    WPARAM(0),
+                    LPARAM(-1),
+                );
+                SendMessageW(e.hwnd, WM_PASTE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    pub fn clear_input(&self) {
+        if let Some(e) = self.fields.first() {
+            unsafe {
+                let _ = SetWindowTextW(e.hwnd, w!(""));
             }
         }
     }
