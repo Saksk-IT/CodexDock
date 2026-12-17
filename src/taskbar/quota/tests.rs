@@ -1,0 +1,182 @@
+use super::*;
+use crate::{model::Access, tests::account};
+
+fn running() -> Model {
+    let mut m = Model::fresh();
+    m.accounts = (0..3).map(account).collect();
+    for i in 0..3 {
+        m.assign(i, Some(i)).unwrap();
+        m.units[i].profile.last_pid = Some(42);
+    }
+    m
+}
+
+#[test]
+fn shows_only_running_bound_units_and_effective_limits() {
+    let mut m = running();
+    m.accounts[1].quota.as_mut().unwrap().weekly_percentage = 0;
+    m.accounts[2].access = Access::Offline;
+    let rows = entries(&m);
+    assert_eq!(rows[0].remaining, [Some(76), Some(66)]);
+    assert_eq!(rows[1].remaining, [Some(0), Some(0)]);
+    assert_eq!(rows[2].remaining, [None, None]);
+    m.units[0].stopped();
+    m.units[1].profile.bind_account_id = None;
+    m.accounts[2].access = Access::Verified;
+    m.accounts[2].quota.as_mut().unwrap().hourly_window_present = Some(false);
+    assert_eq!(
+        entries(&m),
+        [Entry {
+            number: 3,
+            name: m.units[2].profile.name.clone(),
+            remaining: [None, Some(66)]
+        }]
+    );
+}
+
+#[test]
+fn fits_between_apps_and_tray_in_physical_pixels() {
+    let space = RECT {
+        left: 2144,
+        top: 2064,
+        right: 3326,
+        bottom: 2160,
+    };
+    let layout = Layout::fit(space, 192, 3).unwrap();
+    assert_eq!(
+        layout.rect,
+        RECT {
+            left: 2790,
+            top: 2072,
+            right: 3318,
+            bottom: 2152
+        }
+    );
+    assert_eq!(layout.count, 3);
+    assert_eq!(layout.hit(-1), None);
+    assert_eq!(layout.hit(175), Some(0));
+    assert_eq!(layout.hit(176), Some(1));
+    assert_eq!(layout.hit(528), None);
+    let narrow = RECT {
+        left: -305,
+        top: 0,
+        right: -60,
+        bottom: 60,
+    };
+    let layout = Layout::fit(narrow, 120, 8).unwrap();
+    assert_eq!(layout.count, 2);
+    assert!(layout.rect.left > narrow.left && layout.rect.right < narrow.right);
+    assert!(Layout::fit(narrow, 120, 0).is_none());
+    assert!(Layout::fit(
+        RECT {
+            left: -140,
+            ..narrow
+        },
+        120,
+        3
+    )
+    .is_none());
+    assert!(Layout::fit(
+        RECT {
+            bottom: 2,
+            ..narrow
+        },
+        120,
+        1
+    )
+    .is_none());
+}
+
+#[test]
+fn crowded_bar_rotates_and_keeps_the_hovered_target_stable() {
+    let now = Instant::now();
+    let mut bar = QuotaBar {
+        tips: None,
+        items: entries(&running()),
+        layout: Layout::fit(
+            RECT {
+                left: 20,
+                top: 0,
+                right: 220,
+                bottom: 48,
+            },
+            96,
+            3,
+        ),
+        ..Default::default()
+    };
+    bar.page(2, now);
+    assert_eq!(bar.number_at(CELL), Some(2));
+    bar.page(2, now + PAGE_TIME);
+    assert_eq!(bar.number_at(CELL), Some(3));
+    bar.hover = Some(1);
+    bar.page(2, now + PAGE_TIME * 2);
+    assert_eq!(bar.number_at(CELL), Some(3));
+    bar.hover = None;
+    bar.page(2, now + PAGE_TIME * 3);
+    assert_eq!(bar.number_at(CELL), Some(2));
+}
+
+#[test]
+fn native_strip_stays_after_hide_and_routes_instance_clicks() {
+    use crate::{app::App, paint::Canvas, tests::Sandbox, APP};
+    use windows::Win32::{System::Com::*, UI::HiDpi::*};
+
+    let sandbox = Sandbox::new();
+    unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let Some((_, layout)) = taskbar(3) else {
+            SetThreadDpiAwarenessContext(previous);
+            return; // No visible horizontal Explorer taskbar on a headless desktop.
+        };
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let mut a = App::open(
+            hwnd,
+            Canvas::create(hwnd, 1120, 768).unwrap(),
+            sandbox.0.clone(),
+        )
+        .unwrap();
+        a.data = running();
+        a.quotas.sync(&a.data);
+        let strip = a.quotas.hwnd;
+        assert_ne!(GetForegroundWindow(), strip);
+        assert!(a.quotas.tips.is_some());
+        assert!(IsWindowVisible(strip).as_bool());
+        assert_eq!(bounds(strip), Some(layout.rect));
+        let styles = GetWindowLongW(strip, GWL_EXSTYLE) as u32;
+        for flag in [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_LAYERED] {
+            assert_ne!(styles & flag.0, 0);
+        }
+        assert_eq!(styles & WS_EX_APPWINDOW.0, 0);
+        let created = a.tray.taskbar_created;
+        APP.with(|cell| *cell.borrow_mut() = Some(a));
+        SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        SendMessageW(hwnd, created, WPARAM(0), LPARAM(0));
+        assert!(!IsWindowVisible(hwnd).as_bool());
+        assert!(IsWindowVisible(strip).as_bool());
+        for button in [WM_LBUTTONUP, WM_RBUTTONUP] {
+            let x = layout.cell * layout.count as i32 - 8;
+            SendMessageW(strip, button, WPARAM(0), LPARAM(x as isize));
+            let mut msg = MSG::default();
+            assert!(PeekMessageW(&mut msg, hwnd, QUOTA_EVENT, QUOTA_EVENT, PM_REMOVE).as_bool());
+            assert_eq!(
+                (msg.wParam.0, msg.lParam.0),
+                (layout.count, button as isize)
+            );
+        }
+        let mut a = APP.with(|cell| cell.borrow_mut().take().unwrap());
+        a.quotas.sync(&Model::fresh());
+        assert!(!IsWindowVisible(strip).as_bool());
+        a.quotas.sync(&a.data);
+        assert!(IsWindowVisible(strip).as_bool());
+        a.data.accounts[0].quota.as_mut().unwrap().weekly_percentage = 0;
+        a.quotas.sync(&a.data);
+        assert_eq!(a.quotas.items[0].remaining, [Some(0), Some(0)]);
+        drop(a);
+        assert!(!IsWindow(strip).as_bool());
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+        SetThreadDpiAwarenessContext(previous);
+    }
+}

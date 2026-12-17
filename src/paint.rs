@@ -43,7 +43,7 @@ impl Rect {
         }
     }
 }
-fn color(v: u32, alpha: f32) -> D2D1_COLOR_F {
+pub(crate) fn color(v: u32, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((v >> 16) & 255) as f32 / 255.,
         g: ((v >> 8) & 255) as f32 / 255.,

@@ -1,4 +1,7 @@
 //! Keep the manager separate even when launched from a packaged Codex session.
+mod quota;
+pub use quota::{QuotaBar, QUOTA_EVENT};
+
 use windows::{
     core::{HSTRING, PROPVARIANT},
     Win32::{

@@ -84,6 +84,7 @@ pub struct App {
     last_sync: i64,
     pub scope: Option<usize>,
     pub tray: crate::tray::Tray,
+    pub quotas: crate::taskbar::QuotaBar,
     pub updater: crate::update::Updater,
 }
 impl App {
@@ -135,10 +136,11 @@ impl App {
             last_sync: now(),
             scope: None,
             tray: crate::tray::Tray::new(hwnd),
+            quotas: crate::taskbar::QuotaBar::default(),
             updater: crate::update::Updater::default(),
         };
         a.check_processes();
-        a.tray.sync(&a.data);
+        a.quotas.sync(&a.data);
         Ok(a)
     }
     pub fn toast(&mut self, s: impl ToString) {
@@ -161,7 +163,7 @@ impl App {
             self.data = self.db.read()?;
             return Err(err);
         }
-        self.tray.sync(&self.data);
+        self.quotas.sync(&self.data);
         Ok(())
     }
     fn check_processes(&mut self) {
@@ -592,7 +594,7 @@ impl App {
                 let cli = self.cli.clone().context("未找到 Codex")?;
                 self.data.units[i].stopped();
                 self.db.bind(&self.root, &mut self.data, i, Some(k), run)?;
-                self.tray.sync(&self.data);
+                self.quotas.sync(&self.data);
                 if run {
                     let unit = self.data.units[i].clone();
                     let account = self.data.accounts[k].clone();
@@ -632,7 +634,7 @@ impl App {
                         self.db
                             .bind(&self.root, &mut self.data, i, previous, false)
                             .with_context(|| format!("{err} 无法安全还原，已保留新绑定"))?;
-                        self.tray.sync(&self.data);
+                        self.quotas.sync(&self.data);
                         bail!("{err} 已恢复原绑定。")
                     }
                     bail!("{err} 已保留账号和实例数据。")
@@ -1520,7 +1522,7 @@ impl App {
                 if let Some(id) = self.data.units[k].bound() {
                     ensure!(!self.tasks.busy(id), "请等待该账号的后台任务结束");
                     self.db.bind(&self.root, &mut self.data, k, None, false)?;
-                    self.tray.sync(&self.data);
+                    self.quotas.sync(&self.data);
                 }
                 if key == "release" {
                     return Ok(());
