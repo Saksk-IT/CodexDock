@@ -149,6 +149,17 @@ impl App {
         }
         Ok(())
     }
+    fn toggle_low_quality(&mut self, k: usize) -> Result<bool> {
+        let a = &mut self.data.accounts[k];
+        let marked = !a.low_quality();
+        if marked {
+            a.contact.tags.push("降智".into());
+        } else {
+            a.contact.tags.retain(|s| s != "降智");
+        }
+        self.commit()?;
+        Ok(marked)
+    }
     fn commit(&mut self) -> Result<()> {
         if let Err(err) = self.db.save(&self.data) {
             self.data = self.db.read()?;
@@ -1209,13 +1220,7 @@ impl App {
                 )?
             }
             "flag" => {
-                let a = &mut self.data.accounts[k];
-                if a.low_quality() {
-                    a.contact.tags.retain(|s| s != "降智")
-                } else {
-                    a.contact.tags.push("降智".into())
-                }
-                self.commit()?;
+                self.toggle_low_quality(k)?;
             }
             "remove" | "removeOne" => {
                 if key == "removeOne" {

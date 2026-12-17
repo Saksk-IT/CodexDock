@@ -600,13 +600,25 @@ impl App {
             if let Some(login) = self.login.as_ref().filter(|_| auth_visible) {
                 login.draw(f, c)
             } else {
-                f.draw(c, &self.updater)
+                f.draw(c, &self.updater);
+                if let (Some(Popup::TestResults(i)), ("view", k)) = (self.popup, f.key) {
+                    let Rect(x, y, _, h) = f.rect;
+                    activity::result_flag(
+                        c,
+                        m,
+                        &self.test_batches[i],
+                        k,
+                        Rect(x + 26., y + h - 56., 112., 36.),
+                        f.rect,
+                    );
+                }
             }
         } else if let Some(p) = self.popup {
             match p {
                 Popup::TestResults(i) => {
                     self.sheet_end = activity::test_results(
                         c,
+                        m,
                         &self.test_batches[i],
                         &mut self.sheet,
                         &self.notice,

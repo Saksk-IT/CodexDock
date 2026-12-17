@@ -10,8 +10,17 @@ pub struct TestBatch {
 
 pub struct TestRow {
     ticket: u64,
+    account_id: String,
     pub account: String,
     pub outcome: Option<Result<String, String>>,
+}
+
+impl TestBatch {
+    // Action 0 belongs to the prompt. Account positions can change while testing.
+    pub fn account_index(&self, model: &Model, action: usize) -> Option<usize> {
+        let row = self.rows.get(action.checked_sub(1)?)?;
+        model.accounts.iter().position(|a| a.id == row.account_id)
+    }
 }
 
 impl TestRow {
@@ -43,6 +52,7 @@ impl App {
                 if !wake {
                     rows.push(TestRow {
                         ticket,
+                        account_id: self.data.accounts[k].id.clone(),
                         account: self.data.account_label(k),
                         outcome: None,
                     });
@@ -94,6 +104,18 @@ impl App {
 
     pub(super) fn result_action(&mut self, i: usize, key: &str, k: usize) -> Result<()> {
         let batch = &self.test_batches[i];
+        if key == "flagResult" {
+            let index = batch
+                .account_index(&self.data, k)
+                .context("找不到对应的测试账号")?;
+            let marked = self.toggle_low_quality(index)?;
+            self.toast(if marked {
+                "已标记降智，已从自动候选中排除"
+            } else {
+                "已取消降智标记"
+            });
+            return Ok(());
+        }
         let (title, detail, text) = if k == 0 {
             ("测试提示词", batch.label, batch.prompt.as_str())
         } else {

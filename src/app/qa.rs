@@ -356,6 +356,20 @@ impl App {
     }
 
     fn verify_test_results(&mut self, homes: &[PathBuf], snapshot: impl Fn(&mut Self, &str)) {
+        let click_flag = |app: &mut App, row| {
+            let action = ("flagResult", row);
+            let (r, _) = app
+                .canvas
+                .hits
+                .iter()
+                .find(|(_, key)| *key == action)
+                .unwrap();
+            assert_eq!(
+                app.canvas.which(r.0 + r.2 / 2., r.1 + r.3 / 2.),
+                Some(action)
+            );
+            app.act(action);
+        };
         let long = "Ciallo～很高兴见到你！\n\n想学几句不同语言的问候语吗？\n英语里可以说 Hello，意大利语里可以说 Ciao。\n".to_owned()
             + &"这段文字用于检查长回复是否完整。\n".repeat(200) + "最后一行";
         fs::write(homes[0].join("hold"), "").unwrap();
@@ -404,6 +418,13 @@ impl App {
             edited
         );
         snapshot(self, "test-single");
+        // The first row of this batch belongs to the third account.
+        assert!(self.data.available(0).contains(&2));
+        click_flag(self, 1);
+        assert!(matches!(self.popup, Some(Popup::TestResults(1))));
+        assert!(self.data.accounts[2].low_quality() && !self.data.accounts[0].low_quality());
+        assert!(!self.data.available(0).contains(&2));
+        assert!(self.db.read().unwrap().accounts[2].low_quality());
         fs::remove_file(homes[0].join("hold")).unwrap();
         wait(self, |a| a.idle());
         assert!(matches!(self.popup, Some(Popup::TestResults(1))));
@@ -419,6 +440,14 @@ impl App {
             assert_eq!(row.account, self.data.account_label(k));
         }
         snapshot(self, "test-results");
+        assert_eq!(
+            self.canvas
+                .hits
+                .iter()
+                .filter(|(_, key)| key.0 == "flagResult")
+                .count(),
+            4
+        );
         assert!(!self
             .canvas
             .hits
@@ -430,10 +459,25 @@ impl App {
         self.scroll_by(1000.);
         snapshot(self, "test-scrolled");
         let pos = self.sheet;
+        assert!(!self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("flagResult", 1)));
+        click_flag(self, 4);
+        assert!(self.data.accounts[3].low_quality());
+        assert_eq!(self.sheet, pos);
+        self.draw().unwrap();
+        click_flag(self, 4);
+        assert!(!self.data.accounts[3].low_quality());
         for action in [("copyResult", 0), ("readResult", 3), ("copyResult", 4)] {
             assert!(self.canvas.hits.iter().any(|(_, key)| *key == action));
         }
         self.act(("readResult", 3));
+        snapshot(self, "test-full-reply");
+        click_flag(self, 3);
+        assert!(!self.db.read().unwrap().accounts[2].low_quality());
+        assert!(self.data.available(0).contains(&2));
         let text = self.form.as_ref().unwrap().values().unwrap().remove(0);
         assert_eq!(text.replace("\r\n", "\n"), long);
         self.act(("submit", 0));
@@ -463,7 +507,23 @@ impl App {
             .any(|(_, key)| *key == ("readResult", 0)));
         self.act(("readResult", 0));
         assert_eq!(self.form.as_ref().unwrap().values().unwrap(), [prompt]);
+        self.draw().unwrap();
+        assert!(!self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| key.0 == "flagResult"));
         self.dismiss();
+        // A removed account must never redirect a stale click to another row.
+        let removed = self.data.accounts.remove(1);
+        self.draw().unwrap();
+        assert!(!self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| key.0 == "flagResult"));
+        assert!(self.handle(("flagResult", 1)).is_err());
+        self.data.accounts.insert(1, removed);
         self.dismiss();
     }
 }

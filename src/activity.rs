@@ -241,8 +241,44 @@ fn result_actions(c: &mut Canvas, x: f32, y: f32, k: usize, clip: Rect, truncate
     c.t(copy.0 + 25., y + 1., 31., "复制", 12, BLUE, false);
 }
 
+pub(super) fn result_flag(
+    c: &mut Canvas,
+    m: &Model,
+    batch: &crate::app::TestBatch,
+    k: usize,
+    r: Rect,
+    clip: Rect,
+) {
+    let top = r.1.max(clip.1);
+    let bottom = (r.1 + r.3).min(clip.1 + clip.3);
+    if bottom <= top {
+        return;
+    }
+    let Some(index) = batch.account_index(m, k) else {
+        return;
+    };
+    let hit = Rect(r.0, top, r.2, bottom - top);
+    c.hit(hit, ("flagResult", k));
+    let hover = c.over(hit);
+    if m.accounts[index].low_quality() {
+        c.badge(
+            r,
+            "取消降智标记",
+            RED,
+            if hover { 0xffdedf } else { 0xffeeee },
+        );
+    } else {
+        let ink = if hover { RED } else { SUB };
+        c.fill(r, if hover { 0xffeeee } else { BG }, 6.);
+        let x = r.0 + (r.2 - 68.) * 0.5;
+        c.glyph("tag", x, r.1 + r.3 * 0.5 - 7., 14., ink);
+        c.center(Rect(x + 18., r.1, 50., r.3), "标记降智", 12, ink, false);
+    }
+}
+
 pub(super) fn test_results(
     c: &mut Canvas,
+    m: &Model,
     batch: &crate::app::TestBatch,
     offset: &mut f32,
     notice: &str,
@@ -317,13 +353,21 @@ pub(super) fn test_results(
             c.t(
                 left + 82.,
                 top + 9.,
-                BLOCK_WIDTH - 236.,
+                BLOCK_WIDTH - 338.,
                 &row.account,
                 14,
                 INK,
                 true,
             );
-            result_actions(c, right - 140., top + 8., i + 1, body, preview.truncated);
+            result_actions(c, right - 242., top + 8., i + 1, body, preview.truncated);
+            result_flag(
+                c,
+                m,
+                batch,
+                i + 1,
+                Rect(right - 104., top + 8., 92., 28.),
+                body,
+            );
             c.wrap(
                 Rect(left + 16., top + 44., BLOCK_WIDTH - 32., height - 60.),
                 preview.text,
