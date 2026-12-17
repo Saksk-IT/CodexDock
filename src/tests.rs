@@ -63,10 +63,17 @@ fn wake_requires_full_quota_and_no_future_reset() {
         a.wake_blocker(),
         Some(("周额度已用完", a.limit(true).unwrap().1))
     );
+    // With the weekly window exhausted the 5-hour window is unusable too and
+    // only comes back with the weekly reset.
+    assert_eq!(a.limit(false), Some((0, a.limit(true).unwrap().1)));
+    assert_eq!(crate::view::fit(&a, false), crate::view::Fit::Spent);
     a.contact.tags.push("降智".into());
     assert_eq!(a.wake_blocker(), Some(("已标记降智", None)));
     a.contact.tags.clear();
     a.quota.as_mut().unwrap().weekly_percentage = 37;
+    assert_eq!(a.limit(false), Some((100, Some(future))));
+    assert_eq!(crate::view::fit(&a, true), crate::view::Fit::Ready);
+    assert_eq!(crate::view::fit(&a, false), crate::view::Fit::Manual);
     a.quota.as_mut().unwrap().hourly_reset_time = Some(now() - 1);
     assert!(a.can_wake());
     a.quota.as_mut().unwrap().hourly_reset_time = None;
@@ -379,9 +386,20 @@ fn native_window_and_controls() {
         }
         a.data.units[0].stopped();
         a.data.units[1].stopped();
+        let accounts = a.data.accounts.clone();
+        a.data.accounts[6].quota.as_mut().unwrap().weekly_percentage = 0;
+        a.data.accounts[8].quota.as_mut().unwrap().hourly_percentage = 30;
         a.act(("pick", 1));
         snapshot(&mut a, "switch");
+        // The best account under the rule is preselected, so a single click
+        // confirms it; the exhausted account is listed but never recommended.
+        assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("choose", 100007)));
+        assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("candidate", 6)));
+        a.act(("candidate", 8));
+        a.draw().unwrap();
+        assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("choose", 100008)));
         a.dismiss();
+        a.data.accounts = accounts;
         for i in 1..6 {
             a.act(("nav", i));
             snapshot(&mut a, &format!("page{i}"));

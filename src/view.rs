@@ -41,6 +41,70 @@ fn quota(a: Option<&Account>, w: bool) -> (String, Option<i64>, Option<i32>) {
         ("—".to_string(), None, None)
     }
 }
+const AMBER: u32 = 0xa65312;
+/// Text and bar colors for a remaining percentage.
+fn level(v: Option<i32>) -> (u32, u32) {
+    match v {
+        None => (SUB, LINE),
+        Some(..=19) => (RED, RED),
+        Some(20..=49) => (AMBER, 0xe0913a),
+        Some(_) => (GREEN, 0x22a37f),
+    }
+}
+/// How a free account fits the switcher, most usable first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Fit {
+    /// Meets the instance's rule; the first one is recommended.
+    Ready,
+    /// Login needs to be checked again while switching.
+    Verify,
+    /// Usable, but outside the rule (stale data, below threshold, …).
+    Manual,
+    LowQuality,
+    /// A quota window is exhausted.
+    Spent,
+}
+pub(crate) fn fit(a: &Account, ready: bool) -> Fit {
+    if a.access.retryable() {
+        Fit::Verify
+    } else if [false, true]
+        .into_iter()
+        .any(|w| a.limit(w).is_some_and(|v| v.0 <= 0))
+    {
+        Fit::Spent
+    } else if a.low_quality() {
+        Fit::LowQuality
+    } else if ready {
+        Fit::Ready
+    } else {
+        Fit::Manual
+    }
+}
+/// Why a usable account is not offered by the rule.
+fn manual_reason(a: &Account, rule: &Rule) -> (&'static str, u32, u32) {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let limits = [false, true].map(|w| a.limit(w));
+    if a.allowed == Some(false) {
+        ("请求受限", RED, 0xffeeee)
+    } else if !a.contact.until.is_empty() && a.contact.until < today {
+        ("已过期", RED, 0xffeeee)
+    } else if limits.iter().any(Option::is_none) {
+        ("额度未知", SUB, BG)
+    } else if !(0..=600).contains(&(now() - a.updated))
+        || limits
+            .iter()
+            .flatten()
+            .any(|(_, t)| t.is_some_and(|t| t <= now()))
+    {
+        ("需要刷新", AMBER, 0xfff3e6)
+    } else if limits[0].is_some_and(|v| v.0 <= rule.hourly)
+        || limits[1].is_some_and(|v| v.0 <= rule.weekly)
+    {
+        ("低于阈值", AMBER, 0xfff3e6)
+    } else {
+        ("手动选择", SUB, BG)
+    }
+}
 fn mark(c: &Canvas, x: f32, y: f32, n: i32, sz: f32) {
     c.fill(Rect(x, y, sz, sz), TONES[tone(n)], sz * 0.27);
     c.center(
@@ -111,17 +175,46 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
         }
     }
     let ready: std::collections::HashSet<_> = m.available(i).into_iter().collect();
+    let rule = m.rule(i);
     available.sort_by_key(|&k| {
         let a = &m.accounts[k];
-        let remaining = |w| a.limit(w).map(|v| v.0).unwrap_or(0);
+        let remaining = |w| a.limit(w).map(|v| v.0).unwrap_or(-1);
         (
-            a.low_quality(),
-            !ready.contains(&k),
+            fit(a, ready.contains(&k)),
+            -remaining(false).min(remaining(true)),
             -remaining(false),
             -remaining(true),
         )
     });
-    let content = available.len().max(1) as f32 * 71. + unavailable.len().div_ceil(3) as f32 * 36.;
+    let fits: Vec<_> = available
+        .iter()
+        .map(|&k| fit(&m.accounts[k], ready.contains(&k)))
+        .collect();
+    let recommended = fits
+        .first()
+        .filter(|&&f| f == Fit::Ready)
+        .map(|_| available[0]);
+    // Until the user clicks a row, the recommended account is preselected.
+    let selected = selected.or(recommended);
+    let spent = fits.iter().filter(|&&f| f == Fit::Spent).count();
+    let usable = fits.iter().filter(|&&f| f == Fit::Ready).count();
+    // Exhausted accounts sit under their own heading at the end of the list.
+    let divider = if spent > 0 && spent < available.len() {
+        30.
+    } else {
+        0.
+    };
+    let row_y = |index: usize| {
+        index as f32 * 71.
+            + if fits[index] == Fit::Spent {
+                divider
+            } else {
+                0.
+            }
+    };
+    let content = available.len().max(1) as f32 * 71.
+        + divider
+        + unavailable.len().div_ceil(3) as f32 * 36.;
     let h = (content + 292.).max(385.).min(c.height - 44.);
     let x = (WIDTH - 640.) / 2.;
     let y = (c.height - h) * 0.5;
@@ -202,14 +295,33 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
     c.t(
         l,
         y + 184.,
-        300.,
+        130.,
         &format!("空闲账号（{}）", available.len()),
         14,
         INK,
         true,
     );
+    if !available.is_empty() {
+        let mut summary = vec![if usable > 0 {
+            format!("{usable} 个符合规则")
+        } else {
+            "暂无符合规则的账号".into()
+        }];
+        if spent > 0 {
+            summary.push(format!("{spent} 个额度已用完"));
+        }
+        c.t(
+            l + 128.,
+            y + 185.,
+            330.,
+            &summary.join(" · "),
+            12,
+            if usable > 0 { GREEN } else { SUB },
+            false,
+        );
+    }
     c.glyph("sort", l + 481., y + 190., 15., SUB);
-    c.t(l + 504., y + 184., 64., "剩余额度", 12, SUB, false);
+    c.t(l + 504., y + 184., 64., "可用额度", 12, SUB, false);
     c.tile(
         Rect(l + 565., y + 181., 30., 32.),
         "refresh",
@@ -230,89 +342,111 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
             false,
         )
     }
+    if divider > 0. {
+        let yy = top + row_y(available.len() - spent) - divider - offset;
+        if yy + 24. >= top && yy < bottom {
+            c.line(l, yy + 15., l + 596., yy + 15., LINE, 1.);
+            let label = format!("额度已用完（{spent}）· 恢复前无法使用");
+            c.fill(Rect(l + 12., yy + 3., 232., 24.), PAPER, 0.);
+            c.t(l + 18., yy + 2., 226., &label, 12, SUB, true);
+        }
+    }
     for (index, &k) in available.iter().enumerate() {
-        let yy = top + index as f32 * 71. - offset;
+        let yy = top + row_y(index) - offset;
         if yy + 64. < top || yy >= bottom {
             continue;
         }
+        let a = &m.accounts[k];
+        let f = fits[index];
+        let dim = f == Fit::Spent;
         let r = Rect(l, yy, 596., 64.);
         let picked = selected == Some(k);
-        c.fill(r, if picked { LIGHT } else { PAPER }, 10.);
-        c.outline(r, if picked || c.over(r) { BLUE } else { LINE }, 10.);
+        let best = recommended == Some(k);
+        c.fill(
+            r,
+            if picked {
+                LIGHT
+            } else if dim {
+                0xfafbfc
+            } else {
+                PAPER
+            },
+            10.,
+        );
+        c.outline(
+            r,
+            if picked || c.over(r) {
+                BLUE
+            } else if best {
+                0x8fd0b8
+            } else {
+                LINE
+            },
+            10.,
+        );
         c.dot(l + 20., yy + 32., 8., if picked { BLUE } else { 0xd9dfe9 });
         c.dot(l + 20., yy + 32., if picked { 3. } else { 7. }, PAPER);
-        let a = &m.accounts[k];
-        c.t(l + 37., yy + 9., 170., &m.account_label(k), 13, INK, true);
         c.t(
             l + 37.,
-            yy + 30.,
-            170.,
-            &if a.low_quality() {
-                "降智 · 仅手动".into()
-            } else {
-                plan(a)
-            },
-            11,
-            if a.low_quality() { RED } else { SUB },
-            false,
+            yy + 9.,
+            198.,
+            &m.account_label(k),
+            13,
+            if dim { SUB } else { INK },
+            true,
         );
+        c.t(l + 37., yy + 30., 198., &plan(a), 11, SUB, false);
         for n in 0..2 {
-            let xx = l + 211. + n as f32 * 136.;
+            let xx = l + 248. + n as f32 * 128.;
             let (s, t, v) = quota(Some(a), n == 1);
+            let (ink, bar) = level(v);
             c.t(
                 xx,
-                yy + 9.,
-                116.,
-                &format!("{}  {s}", if n == 0 { "5 小时" } else { "周" }),
-                13,
-                INK,
-                true,
-            );
-            c.t(
-                xx,
-                yy + 30.,
-                131.,
-                &if t.is_some() {
-                    format!("{} 重置", date(t))
-                } else if v.is_some() {
-                    "尚未起算".into()
-                } else {
-                    "暂无数据".into()
-                },
+                yy + 5.,
+                60.,
+                if n == 0 { "5 小时" } else { "周额度" },
                 11,
                 SUB,
                 false,
             );
+            c.right(xx + 52., yy + 4., 60., &s, 13, ink, true);
+            c.fill(Rect(xx, yy + 31., 112., 5.), LINE, 2.5);
+            if let Some(v) = v.filter(|&v| v > 0) {
+                c.fill(Rect(xx, yy + 31., 1.12 * v.min(100) as f32, 5.), bar, 2.5);
+            }
+            let when = if t.is_some() {
+                format!("{} {}", date(t), if v == Some(0) { "恢复" } else { "重置" })
+            } else if v.is_some() {
+                "尚未起算".into()
+            } else {
+                "暂无数据".into()
+            };
+            c.t(xx, yy + 36., 120., &when, 11, SUB, false);
         }
+        let (text, fg, bg) = match f {
+            Fit::Ready if best => ("推荐", PAPER, GREEN),
+            Fit::Ready => ("符合规则", GREEN, 0xe5f6ef),
+            Fit::Verify => ("切换时验证", AMBER, 0xfff3e6),
+            Fit::Manual => manual_reason(a, rule),
+            Fit::LowQuality => ("已标记降智", RED, 0xffeeee),
+            Fit::Spent => ("额度已用完", RED, 0xffeeee),
+        };
+        let w = 22. + 12. * text.chars().count() as f32;
+        c.badge(Rect(l + 584. - w, yy + 10., w, 22.), text, fg, bg);
         let stamp = Local
             .timestamp_opt(a.updated, 0)
             .single()
             .filter(|_| a.updated > 0)
-            .map(|d| d.format("%H:%M:%S").to_string())
+            .map(|d| d.format("刷新于 %H:%M").to_string())
             .unwrap_or("未刷新".into());
-        c.t(l + 482., yy + 9., 104., &stamp, 12, INK, false);
-        c.t(
-            l + 482.,
-            yy + 30.,
-            108.,
-            if a.access.retryable() {
-                "切换时验证"
-            } else if ready.contains(&k) {
-                "符合规则"
-            } else {
-                "手动选择"
-            },
-            11,
-            SUB,
-            false,
-        );
+        c.right(l + 480., yy + 34., 104., &stamp, 11, SUB, false);
         let vis = yy.max(top);
         c.hit(
             Rect(l, vis, 596., (yy + 64.).min(bottom) - vis),
             ("candidate", k),
         )
     }
-    let base = top + available.len().max(1) as f32 * 71. - offset;
+    let base = top + available.len().max(1) as f32 * 71. + divider - offset;
     for (n, &k) in unavailable.iter().enumerate() {
         let yy = base + (n / 3) as f32 * 36.;
         if yy < top - 30. || yy > bottom {
