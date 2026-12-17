@@ -1,7 +1,7 @@
 use crate::model::*;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 mod binding;
 pub struct Store(Connection);
@@ -143,12 +143,19 @@ impl Store {
         }
         Ok(text)
     }
-    pub fn last(&self, id: &str) -> Result<Option<(String, i64, String)>> {
+    pub fn tested_accounts(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.0.prepare(
+            "SELECT DISTINCT account_id FROM runs WHERE label <> '提前唤醒' AND account_id IS NOT NULL",
+        )?;
+        let ids = stmt.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn last(&self, id: &str, wake: bool) -> Result<Option<(String, i64, String)>> {
         Ok(self
             .0
             .query_row(
-                "SELECT label,at,result FROM runs WHERE account_id=? ORDER BY id DESC LIMIT 1",
-                [id],
+                "SELECT label,at,result FROM runs WHERE account_id=? AND (label='提前唤醒')=? ORDER BY id DESC LIMIT 1",
+                params![id, wake],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)

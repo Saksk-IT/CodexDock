@@ -152,10 +152,14 @@ fn store_history_and_deletion() {
     db.record(&id, "测试", "内容").unwrap();
     m.units.clear();
     db.save(&m).unwrap();
-    assert_eq!(db.last(&id).unwrap().unwrap().2, "内容");
+    db.record(&id, "提前唤醒", "唤醒回复").unwrap();
+    assert_eq!(db.last(&id, false).unwrap().unwrap().2, "内容");
+    assert_eq!(db.last(&id, true).unwrap().unwrap().2, "唤醒回复");
+    assert!(db.tested_accounts().unwrap().contains(&id));
     m.accounts.clear();
     db.save(&m).unwrap();
-    assert!(db.last(&id).unwrap().is_none());
+    assert!(db.last(&id, false).unwrap().is_none());
+    assert!(db.tested_accounts().unwrap().is_empty());
     assert!(db.read().unwrap().units.is_empty());
 }
 #[test]
@@ -590,9 +594,9 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     db.save(&m).unwrap();
     drop(db);
     let mut db = Store::open(&t.0).unwrap();
-    assert_eq!(db.last(&a.id).unwrap().unwrap().2, "ok");
+    assert_eq!(db.last(&a.id, false).unwrap().unwrap().2, "ok");
     m.assign(0, None).unwrap();
     m.accounts.clear();
     db.save(&m).unwrap();
-    assert!(db.last(&a.id).unwrap().is_none());
+    assert!(db.last(&a.id, false).unwrap().is_none());
 }

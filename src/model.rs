@@ -9,6 +9,7 @@ use std::{
 use uuid::Uuid;
 
 pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
+pub const DEFAULT_TEST_PROMPT: &str = "ciallo";
 
 pub fn now() -> i64 {
     Local::now().timestamp()

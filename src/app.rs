@@ -19,6 +19,8 @@ use std::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 #[cfg(test)]
 mod qa;
+mod results;
+pub use results::TestBatch;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
@@ -28,6 +30,7 @@ pub enum Popup {
     More(usize),
     Progress,
     Tasks(Kind),
+    TestResults(usize),
     Stopping(usize),
 }
 pub struct Operation {
@@ -63,10 +66,11 @@ pub struct App {
     pub tag_filter: String,
     pub week: bool,
     pub tests: bool,
+    pub test_batches: Vec<TestBatch>,
     pub op: Option<Operation>,
     startup: Option<Receiver<Result<launch::Started>>>,
     closing: Option<(usize, Receiver<Result<()>>)>,
-    pub last: Vec<String>,
+    pub tested: HashSet<String>,
     pub cards_view: bool,
     pub tasks: Tasks,
     pub login: Option<Login>,
@@ -93,6 +97,7 @@ impl App {
         let mut a = Self {
             hwnd,
             root,
+            tested: db.tested_accounts()?,
             db,
             data,
             canvas,
@@ -112,10 +117,10 @@ impl App {
             tag_filter: String::new(),
             week: false,
             tests: false,
+            test_batches: Vec::new(),
             op: None,
             startup: None,
             closing: None,
-            last: vec![],
             cards_view: true,
             tasks: Tasks::default(),
             login: None,
@@ -129,7 +134,6 @@ impl App {
             tray: crate::tray::Tray::new(hwnd),
             updater: crate::update::Updater::default(),
         };
-        a.reload_history();
         a.check_processes();
         a.tray.sync(&a.data);
         Ok(a)
@@ -138,20 +142,12 @@ impl App {
         self.notice = s.to_string();
         self.notice_end = now() + 5
     }
-    fn reload_history(&mut self) {
-        self.last = self
-            .data
-            .accounts
-            .iter()
-            .map(|a| {
-                self.db
-                    .last(&a.id)
-                    .ok()
-                    .flatten()
-                    .map(|r| format!("{}  ·  {}", r.0, crate::view::date(Some(r.1))))
-                    .unwrap_or_default()
-            })
-            .collect();
+    fn record_reply(&mut self, id: &str, label: &str, text: &str, kind: Kind) -> Result<()> {
+        self.db.record(id, label, text)?;
+        if kind == Kind::Test {
+            self.tested.insert(id.to_owned());
+        }
+        Ok(())
     }
     fn commit(&mut self) -> Result<()> {
         if let Err(err) = self.db.save(&self.data) {
@@ -211,13 +207,13 @@ impl App {
                     .and_then(|changed| if changed { self.commit() } else { Ok(()) });
                 if let Err(e) = prepared {
                     self.tasks.finish(ticket);
-                    self.job_error(job.kind(), e.to_string());
+                    self.job_error(ticket, job.kind(), e.to_string());
                     continue;
                 }
                 self.data.accounts[k].clone()
             } else {
                 self.tasks.finish(ticket);
-                self.job_error(job.kind(), "找不到任务对应的账号".into());
+                self.job_error(ticket, job.kind(), "找不到任务对应的账号".into());
                 continue;
             };
             let login = if matches!(job, Job::Login) {
@@ -261,7 +257,7 @@ impl App {
         }
         let kind = task.job.kind();
         if let Err(e) = self.apply_result(task, reply) {
-            self.job_error(kind, e.to_string());
+            self.job_error(ticket, kind, e.to_string());
         } else if kind == Kind::Login {
             self.login = None;
             if self.auth_visible() {
@@ -273,12 +269,13 @@ impl App {
         }
     }
     fn apply_result(&mut self, task: Task, reply: Result<Update>) -> Result<()> {
-        let Task { id, job, .. } = task;
+        let Task {
+            id, job, ticket, ..
+        } = task;
         if matches!(job, Job::Local) {
             let u = reply?;
             let n = self.data.import(vec![u.account.contact])?.len();
             self.commit()?;
-            self.reload_history();
             self.toast(if n == 0 {
                 "本机账号已在账号库中"
             } else {
@@ -287,6 +284,7 @@ impl App {
             return Ok(());
         }
         let Some(k) = self.data.accounts.iter().position(|a| a.id == id) else {
+            ensure!(job.kind() != Kind::Test, "找不到测试账号");
             return Ok(());
         };
         // A file may have arrived while a previous refresh was in flight.
@@ -316,15 +314,17 @@ impl App {
                 update.account.contact = a.contact.clone();
                 update.account.contact.plan = plan;
                 *a = update.account;
-                if let Some((label, out)) = update.reply {
-                    self.db.record(&id, &label, &out)?;
-                    self.reload_history();
+                if let Some((label, out)) = &update.reply {
+                    self.record_reply(&id, label, out, job.kind())?;
                 }
                 self.commit()?;
                 if matches!(job, Job::Login) {
                     self.tasks.push(id, Job::Refresh);
                 }
-                if matches!(job, Job::Verify) {
+                if job.kind() == Kind::Test {
+                    let (_, out) = update.reply.context("没有收到回复")?;
+                    self.finish_test(ticket, Ok(out));
+                } else if matches!(job, Job::Verify) {
                     self.verified()?
                 } else if self.tasks.list(job.kind()).next().is_none() {
                     self.toast(update.note)
@@ -348,9 +348,8 @@ impl App {
                     a.cards = None;
                     a.card_until = None;
                 }
-                if let Job::Message { label, .. } = job {
-                    self.db.record(&id, &label, &format!("未完成 · {msg}"))?;
-                    self.reload_history()
+                if let Job::Message { label, .. } = &job {
+                    self.record_reply(&id, label, &format!("未完成 · {msg}"), job.kind())?;
                 }
                 self.commit()?;
                 bail!("{msg}")
@@ -361,8 +360,9 @@ impl App {
     pub fn idle(&self) -> bool {
         self.tasks.idle()
     }
-    fn job_error(&mut self, kind: Kind, message: String) {
+    fn job_error(&mut self, ticket: u64, kind: Kind, message: String) {
         match kind {
+            Kind::Test => self.finish_test(ticket, Err(message)),
             Kind::Verify => self.fail(message),
             Kind::Login if self.auth_visible() => {
                 if let Some(login) = self.login.as_mut() {
@@ -447,7 +447,7 @@ impl App {
                 changed = true
             }
         }
-        changed
+        self.show_test_results() || changed
     }
     fn begin(&mut self, i: usize, k: usize, run: bool) -> Result<()> {
         let a = &self.data.accounts[k];
@@ -768,10 +768,14 @@ impl App {
                 self.toast("已取消授权");
             }
         }
-        self.op = None;
-        self.form = None;
-        self.popup = None;
-        self.sheet = 0.;
+        // A full-text viewer returns to the same result and scroll position.
+        if self.form.take().is_none() || !matches!(self.popup, Some(Popup::TestResults(_))) {
+            if let Some(Popup::TestResults(i)) = self.popup.take() {
+                self.test_batches.remove(i);
+            }
+            self.op = None;
+            self.sheet = 0.;
+        }
         unsafe {
             let _ = SetFocus(self.hwnd);
         }
@@ -810,7 +814,6 @@ impl App {
             self.commit()?;
             self.dismiss();
             self.go(1);
-            self.reload_history();
             summary = format!(
                 "新增 {added} 个，更新 {updated} 个，重复 {} 条",
                 total - added - updated
@@ -917,6 +920,10 @@ impl App {
         }
         if key == "submit" {
             if let Some(f) = &self.form {
+                if f.key.0 == "view" {
+                    self.dismiss();
+                    return Ok(());
+                }
                 let vals = f.values()?;
                 let a = f.key;
                 if a.0 == "credit" {
@@ -942,6 +949,9 @@ impl App {
         }
         if self.op.is_some() {
             return Ok(());
+        }
+        if let Some(Popup::TestResults(i)) = self.popup {
+            return self.result_action(i, key, k);
         }
         if key == "candidate" {
             self.picked = Some(k);
@@ -1356,7 +1366,11 @@ impl App {
                 self.form(
                     ("view", 0),
                     if wake { "唤醒记录" } else { "测试记录" },
-                    "按时间倒序显示最近 50 条结果摘要。可在对应账号中查看最近的完整回复。",
+                    if wake {
+                        "按时间倒序显示最近 50 条唤醒记录。"
+                    } else {
+                        "按时间倒序显示最近 50 条结果摘要。可在对应账号中查看最近的完整测试回复。"
+                    },
                     "关闭",
                     &[("*本机任务记录", history)],
                 )?;
@@ -1393,7 +1407,7 @@ impl App {
                 let prompt = if wake {
                     DEFAULT_WAKE_PROMPT
                 } else if self.tests {
-                    ""
+                    DEFAULT_TEST_PROMPT
                 } else {
                     PELICAN
                 };
@@ -1418,7 +1432,7 @@ impl App {
             }
             "reply" => {
                 let a = &self.data.accounts[k];
-                let (label, _, reply) = self.db.last(&a.id)?.context("该账号暂无任务结果")?;
+                let (label, _, reply) = self.db.last(&a.id, false)?.context("该账号暂无测试结果")?;
                 self.form(
                     ("view", k),
                     &label,
@@ -1508,7 +1522,6 @@ impl App {
                 let (added, updated) = transfer::import(&mut self.data, rows, &self.root)?;
                 self.commit()?;
                 self.go(1);
-                self.reload_history();
                 self.toast(format!(
                     "新增 {added} 个，更新 {updated} 个，重复 {} 条",
                     total - added - updated
@@ -1527,7 +1540,6 @@ impl App {
                 ensure!(n == 1, "此邮箱已存在，请在账号库重新授权");
                 self.commit()?;
                 self.go(1);
-                self.reload_history();
                 self.start_login(self.data.accounts.len() - 1, true)?;
                 return Ok(());
             }
@@ -1575,7 +1587,7 @@ impl App {
                 }
                 self.selected.clear();
                 self.commit()?;
-                self.reload_history();
+                self.tested = self.db.tested_accounts()?;
             }
             "redeem" => {
                 let id = &self.data.accounts[k].id;
@@ -1652,16 +1664,7 @@ impl App {
                     }),
                     "所选账号中有正在授权或执行同类任务的账号，请核对后再发送"
                 );
-                for id in targets {
-                    self.enqueue(
-                        id,
-                        Job::Message {
-                            wake,
-                            label: label.into(),
-                            prompt: v[0].clone(),
-                        },
-                    )
-                }
+                self.send_messages(targets, wake, label, v[0].clone());
             }
             "tags" => {
                 ensure!(
@@ -1676,7 +1679,6 @@ impl App {
                 self.go(1);
                 self.tag_filter = v[0].clone();
             }
-            "view" => return Ok(()),
             _ => {}
         }
         self.commit()

@@ -97,21 +97,23 @@ impl Tasks {
                 .chain(lane.pending.iter().map(|t| (t.id.as_str(), false)))
         })
     }
-    pub fn push(&mut self, id: String, job: Job) {
+    pub fn push(&mut self, id: String, job: Job) -> Option<u64> {
         let kind = job.kind();
         if kind == Kind::Refresh && self.busy(&id) {
-            return;
+            return None;
         }
         let lane = self.lanes.entry(kind).or_default();
-        if lane.ids.insert(id.clone()) {
-            self.next += 1;
-            lane.pending.push_back(Task {
-                ticket: self.next,
-                id,
-                job,
-                cancelled: false,
-            });
+        if !lane.ids.insert(id.clone()) {
+            return None;
         }
+        self.next += 1;
+        lane.pending.push_back(Task {
+            ticket: self.next,
+            id,
+            job,
+            cancelled: false,
+        });
+        Some(self.next)
     }
     pub fn start(&mut self) -> Option<Task> {
         let (kind, pos) = self.lanes.iter().find_map(|(&kind, lane)| {

@@ -31,7 +31,9 @@ fn main() {
             fs::write(home.join("exec.prompt"), prompt).unwrap();
             fs::write(home.join("exec.pid"), &pid).unwrap();
             hold(&home.join("hold"));
-            println!("offline reply for {email}");
+            let reply = fs::read_to_string(home.join("exec.reply"))
+                .unwrap_or_else(|_| format!("offline reply for {email}"));
+            println!("{reply}");
             return;
         }
         Some("app-server") => {}
@@ -94,7 +96,9 @@ fn main() {
         } else if line.contains("\"account/rateLimits/read\"") {
             fs::write(home.join("quota.pid"), &pid).unwrap();
             hold(&home.join("hold-quota"));
-            if home.join("future-reset").exists() {
+            if home.join("no-quota").exists() {
+                r#"{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300}},"ordinaryUsageAllowed":false}"#.into()
+            } else if home.join("future-reset").exists() {
                 r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":4102444800}},"ordinaryUsageAllowed":true}"#.into()
             } else {
                 r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300},"secondary":{"usedPercent":9,"windowDurationMins":10080}},"ordinaryUsageAllowed":true}"#.into()

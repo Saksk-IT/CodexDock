@@ -260,10 +260,15 @@ impl App {
         assert_eq!(self.tasks.counts().count(), 3);
         assert_eq!(self.data.accounts[3].access, Access::Pending);
         assert!(self.data.accounts[3].issue.is_empty());
+        self.act(("interval", 0));
         for k in [2, 1] {
             fs::remove_file(homes[k].join("hold")).unwrap();
             wait(self, |a| !a.tasks.busy(&a.data.accounts[k].id));
-            let (label, _, out) = self.db.last(&self.data.accounts[k].id).unwrap().unwrap();
+            let (label, _, out) = self
+                .db
+                .last(&self.data.accounts[k].id, k == 1)
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 label,
                 if k == 1 {
@@ -273,6 +278,19 @@ impl App {
                 }
             );
             assert!(out.contains(&self.data.accounts[k].contact.email));
+            if k == 2 {
+                // Finishing in the background must not displace an open form.
+                assert_eq!(self.form.as_ref().unwrap().key.0, "interval");
+                assert!(self.popup.is_none());
+                self.dismiss();
+                self.tick();
+                assert!(matches!(self.popup, Some(Popup::TestResults(0))));
+                assert_eq!(self.test_batches[0].prompt, PELICAN);
+                assert_eq!(self.test_batches[0].rows[0].text(), out);
+                snapshot(self, "pelican-result");
+                self.act(("back", 0));
+            }
+            assert!(self.test_batches.is_empty() && self.popup.is_none());
         }
         assert!(!self.idle());
         fs::remove_file(homes[0].join("hold-read")).unwrap();
@@ -289,7 +307,7 @@ impl App {
         assert!(!homes[0].join("exec.pid").exists());
         let a = &self.data.accounts[0];
         assert!(!a.can_wake());
-        let (label, _, out) = self.db.last(&a.id).unwrap().unwrap();
+        let (label, _, out) = self.db.last(&a.id, true).unwrap().unwrap();
         assert_eq!(label, "提前唤醒");
         assert!(out.contains("重置时间未到") && out.contains("未发送消息"));
         fs::remove_file(homes[0].join("future-reset")).unwrap();
@@ -334,6 +352,119 @@ impl App {
         self.dismiss(); // Cancel before the link is ready.
         wait(self, |a| a.idle());
         assert!(self.data.accounts[3].active());
+        self.verify_test_results(&homes, snapshot);
+    }
+
+    fn verify_test_results(&mut self, homes: &[PathBuf], snapshot: impl Fn(&mut Self, &str)) {
+        let long = "Ciallo～很高兴见到你！\n\n想学几句不同语言的问候语吗？\n英语里可以说 Hello，意大利语里可以说 Ciao。\n".to_owned()
+            + &"这段文字用于检查长回复是否完整。\n".repeat(200) + "最后一行";
+        fs::write(homes[0].join("hold"), "").unwrap();
+        fs::write(
+            homes[0].join("exec.reply"),
+            "Ciallo～你好，有什么可以帮你的吗？",
+        )
+        .unwrap();
+        fs::write(homes[1].join("no-quota"), "").unwrap();
+        fs::write(homes[2].join("exec.reply"), &long).unwrap();
+        fs::write(homes[3].join("exec.reply"), "你好！今天想聊点什么？").unwrap();
+        self.act(("nav", 4));
+        self.act(("mode", 1));
+        self.act(("all", 0));
+        self.act(("send", 0));
+        assert_eq!(self.form.as_ref().unwrap().values().unwrap(), ["ciallo"]);
+        self.act(("submit", 0));
+        wait(self, |a| {
+            a.tasks.list(Kind::Test).count() == 1 && a.tasks.busy(&a.data.accounts[0].id)
+        });
+        assert!(self.popup.is_none());
+        assert_eq!(
+            fs::read_to_string(homes[2].join("exec.prompt")).unwrap(),
+            "ciallo"
+        );
+
+        // Run a second test on the same account while the first batch is waiting.
+        let edited = "请用一句话介绍自己。";
+        let reply = "你好，我是可以帮你阅读和编写代码的助手。";
+        fs::write(homes[2].join("exec.reply"), reply).unwrap();
+        self.act(("nav", 4));
+        self.act(("select", 2));
+        self.act(("send", 0));
+        unsafe {
+            let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, &HSTRING::from(edited)).unwrap();
+        }
+        self.act(("submit", 0));
+        self.act(("tasks", Kind::Test as usize));
+        wait(self, |a| !a.tasks.busy(&a.data.accounts[2].id));
+        assert!(matches!(self.popup, Some(Popup::TestResults(1))));
+        assert_eq!(self.test_batches[1].prompt, edited);
+        assert_eq!(self.test_batches[1].rows[0].text(), reply);
+        assert_eq!(
+            fs::read_to_string(homes[2].join("exec.prompt")).unwrap(),
+            edited
+        );
+        snapshot(self, "test-single");
+        fs::remove_file(homes[0].join("hold")).unwrap();
+        wait(self, |a| a.idle());
+        assert!(matches!(self.popup, Some(Popup::TestResults(1))));
+        self.dismiss();
+        self.tick();
+        assert!(matches!(self.popup, Some(Popup::TestResults(0))));
+        let batch = &self.test_batches[0];
+        assert_eq!(batch.prompt, "ciallo");
+        assert_eq!(batch.rows.len(), 4);
+        assert!(matches!(&batch.rows[1].outcome, Some(Err(e)) if e.contains("额度")));
+        assert_eq!(batch.rows[2].text(), long);
+        for (k, row) in batch.rows.iter().enumerate() {
+            assert_eq!(row.account, self.data.account_label(k));
+        }
+        snapshot(self, "test-results");
+        assert!(!self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("readResult", 1)));
+        self.canvas.height = 620.;
+        self.draw().unwrap();
+        assert!(self.sheet_end > 0.);
+        self.scroll_by(1000.);
+        snapshot(self, "test-scrolled");
+        let pos = self.sheet;
+        for action in [("copyResult", 0), ("readResult", 3), ("copyResult", 4)] {
+            assert!(self.canvas.hits.iter().any(|(_, key)| *key == action));
+        }
+        self.act(("readResult", 3));
+        let text = self.form.as_ref().unwrap().values().unwrap().remove(0);
+        assert_eq!(text.replace("\r\n", "\n"), long);
+        self.act(("submit", 0));
+        assert!(self.form.is_none() && matches!(self.popup, Some(Popup::TestResults(0))));
+        assert_eq!(self.sheet, pos);
+        self.act(("readResult", 3));
+        self.dismiss();
+        assert!(matches!(self.popup, Some(Popup::TestResults(0))));
+        self.act(("back", 0));
+        self.tick();
+        assert!(self.popup.is_none() && self.test_batches.is_empty());
+        self.canvas.height = 768.;
+
+        // Even a batch without a single successful reply should show the cause.
+        let prompt = "第一行\r\n第二行\r\n第三行";
+        self.act(("nav", 4));
+        self.act(("select", 1));
+        self.submit(("send", 0), vec![prompt.into()]).unwrap();
+        wait(self, |a| a.idle());
+        assert!(matches!(self.popup, Some(Popup::TestResults(0))));
+        assert!(matches!(self.test_batches[0].rows[0].outcome, Some(Err(_))));
+        snapshot(self, "test-failed");
+        assert!(self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("readResult", 0)));
+        self.act(("readResult", 0));
+        assert_eq!(self.form.as_ref().unwrap().values().unwrap(), [prompt]);
+        self.dismiss();
+        self.dismiss();
     }
 }
 

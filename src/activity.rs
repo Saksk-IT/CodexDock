@@ -43,7 +43,7 @@ pub(super) fn tests(
     ids: &[usize],
     sel: &HashSet<usize>,
     custom: bool,
-    last: &[String],
+    tested: &HashSet<String>,
 ) -> f32 {
     heading(c, top, "账号测智", "测试记录");
     let y = top + 74.;
@@ -72,12 +72,15 @@ pub(super) fn tests(
         c.t(tx, y + 85., 320., description, 12, SUB, false);
     }
     c.fill(Rect(48., y + 133., 1024., 38.), BG, 8.);
+    let hint = format!(
+        "默认提示词为“{DEFAULT_TEST_PROMPT}”。点击“开始测试”可修改，确认后发送给所有选中账号。"
+    );
     c.t(
         59.,
         y + 139.,
         995.,
         if custom {
-            "点击“开始测试”填写提示词，确认后发送给所有选中账号。"
+            &hint
         } else {
             crate::upstream::PELICAN
         },
@@ -140,7 +143,7 @@ pub(super) fn tests(
             SUB,
             false,
         );
-        if last.get(k).is_some_and(|v| !v.is_empty()) {
+        if tested.contains(&a.id) {
             c.tile(
                 Rect(x + 241., yy + 14., 32., 32.),
                 "reply",
@@ -186,6 +189,190 @@ pub(super) fn tests(
         true,
     );
     bottom + 18.
+}
+
+const RESULT_WIDTH: f32 = 776.;
+const BLOCK_WIDTH: f32 = RESULT_WIDTH - 48.;
+
+struct Preview<'a> {
+    text: &'a str,
+    height: f32,
+    truncated: bool,
+}
+
+// Bound the layout work for long HTML replies. Full text and copy always use
+// the original output, independently of how many lines fit in the card.
+fn preview<'a>(c: &Canvas, text: &'a str, lines: u32) -> Preview<'a> {
+    let s = text
+        .char_indices()
+        .nth(1024)
+        .map_or(text, |(end, _)| &text[..end]);
+    let (h, clipped) = c
+        .wrapped_height(s, BLOCK_WIDTH - 32., 15, lines)
+        .unwrap_or((22. * lines as f32, true));
+    Preview {
+        text: s,
+        height: 60. + h.max(21.),
+        truncated: clipped || s.len() < text.len(),
+    }
+}
+
+fn result_actions(c: &mut Canvas, x: f32, y: f32, k: usize, clip: Rect, truncated: bool) {
+    let top = y.max(clip.1);
+    let bottom = (y + 28.).min(clip.1 + clip.3);
+    if bottom <= top {
+        return;
+    }
+    let mut button = |left, width, key| {
+        let hit = Rect(left, top, width, bottom - top);
+        c.hit(hit, (key, k));
+        let r = Rect(left, y, width, 28.);
+        if c.over(hit) {
+            c.fill(r, 0xdfeaff, 6.);
+        }
+        r
+    };
+    let copy = button(x + 72., 58., "copyResult");
+    if truncated {
+        let read = button(x, 68., "readResult");
+        c.center(read, "查看全文", 12, BLUE, true);
+    }
+    c.glyph("copy", copy.0 + 6., y + 7., 14., BLUE);
+    c.t(copy.0 + 25., y + 1., 31., "复制", 12, BLUE, false);
+}
+
+pub(super) fn test_results(
+    c: &mut Canvas,
+    batch: &crate::app::TestBatch,
+    offset: &mut f32,
+    notice: &str,
+) -> f32 {
+    let n = batch.rows.len();
+    let prompt = preview(c, &batch.prompt, 2);
+    let ph = prompt.height;
+    let replies: Vec<_> = batch
+        .rows
+        .iter()
+        .map(|row| preview(c, row.text(), if n == 1 { 10 } else { 4 }))
+        .collect();
+    let total = replies.iter().map(|p| p.height + 10.).sum::<f32>() - 10.;
+    let fixed = 76. + ph + 14. + 74.;
+    let h = (fixed + total).min(c.height - 52.);
+    let x = (WIDTH - RESULT_WIDTH) * 0.5;
+    let y = (c.height - h) * 0.5;
+    let left = x + 24.;
+    let right = left + BLOCK_WIDTH;
+    c.panel(Rect(x, y, RESULT_WIDTH, h));
+    c.fill(Rect(left, y + 19., 38., 38.), LIGHT, 11.);
+    c.glyph("lab", left + 8., y + 27., 22., BLUE);
+    c.t(left + 51., y + 24., 94., "测试结果", 20, INK, true);
+    c.t(
+        left + 151.,
+        y + 26.,
+        400.,
+        &format!("{}  ·  {n} 个账号", batch.label),
+        13,
+        SUB,
+        false,
+    );
+    c.tile(
+        Rect(right - 28., y + 22., 32., 32.),
+        "close",
+        ("back", 0),
+        false,
+    );
+
+    let py = y + 76.;
+    let prompt_box = Rect(left, py, BLOCK_WIDTH, ph);
+    c.fill(prompt_box, LIGHT, 10.);
+    c.glyph("pen", left + 16., py + 15., 15., BLUE);
+    c.t(left + 38., py + 9., 190., "测试提示词", 13, BLUE, true);
+    c.wrap(
+        Rect(left + 16., py + 44., BLOCK_WIDTH - 32., ph - 60.),
+        prompt.text,
+        15,
+        INK,
+    );
+    result_actions(c, right - 140., py + 8., 0, prompt_box, prompt.truncated);
+
+    let body = Rect(left - 1., py + ph + 13., BLOCK_WIDTH + 2., h - fixed + 2.);
+    let end = (fixed + total - h).max(0.);
+    *offset = offset.min(end);
+    c.clip(body);
+    let mut top = body.1 + 1. - *offset;
+    let mut succeeded = 0;
+    for (i, (row, preview)) in batch.rows.iter().zip(replies).enumerate() {
+        let height = preview.height;
+        let ok = matches!(row.outcome, Some(Ok(_)));
+        succeeded += usize::from(ok);
+        if top + height >= body.1 && top < body.1 + body.3 {
+            let r = Rect(left, top, BLOCK_WIDTH, height);
+            c.outline(r, LINE, 10.);
+            let (label, ink, fill) = if ok {
+                ("已回复", GREEN, 0xe5f6ef)
+            } else {
+                ("未完成", RED, 0xffeeee)
+            };
+            c.badge(Rect(left + 16., top + 11., 55., 23.), label, ink, fill);
+            c.t(
+                left + 82.,
+                top + 9.,
+                BLOCK_WIDTH - 236.,
+                &row.account,
+                14,
+                INK,
+                true,
+            );
+            result_actions(c, right - 140., top + 8., i + 1, body, preview.truncated);
+            c.wrap(
+                Rect(left + 16., top + 44., BLOCK_WIDTH - 32., height - 60.),
+                preview.text,
+                15,
+                if ok { INK } else { RED },
+            );
+        }
+        top += height + 10.;
+    }
+    c.pop();
+    if end > 0. {
+        let thumb = (body.3 * body.3 / (body.3 + end)).max(25.);
+        let pos = body.1 + *offset / end * (body.3 - thumb);
+        c.fill(Rect(right + 9., pos, 5., thumb), 0xb7c5d8, 3.);
+    }
+    let foot = y + h - 55.;
+    c.dot(left + 5., foot + 18., 4., GREEN);
+    c.t(
+        left + 16.,
+        foot + 5.,
+        106.,
+        &format!("已回复 {succeeded}"),
+        13,
+        INK,
+        true,
+    );
+    if succeeded < n {
+        c.dot(left + 119., foot + 18., 4., RED);
+        c.t(
+            left + 130.,
+            foot + 5.,
+            112.,
+            &format!("未完成 {}", n - succeeded),
+            13,
+            INK,
+            true,
+        );
+    }
+    c.right(
+        left + 238.,
+        foot + 5.,
+        BLOCK_WIDTH - 354.,
+        notice,
+        12,
+        SUB,
+        false,
+    );
+    c.button(Rect(right - 96., foot, 96., 36.), "完成", ("back", 0), 1);
+    end
 }
 
 pub(super) fn wake(

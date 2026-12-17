@@ -556,7 +556,7 @@ impl App {
             ),
             2 => automation::draw(c, m, top, self.scope),
             3 => activity::wake(c, m, top, &visible, &self.selected),
-            4 => activity::tests(c, m, top, &visible, &self.selected, self.tests, &self.last),
+            4 => activity::tests(c, m, top, &visible, &self.selected, self.tests, &self.tested),
             _ => activity::usage(c, m, top, self.week),
         };
         c.pop();
@@ -602,9 +602,16 @@ impl App {
             } else {
                 f.draw(c, &self.updater)
             }
-        }
-        if let Some(p) = self.popup {
+        } else if let Some(p) = self.popup {
             match p {
+                Popup::TestResults(i) => {
+                    self.sheet_end = activity::test_results(
+                        c,
+                        &self.test_batches[i],
+                        &mut self.sheet,
+                        &self.notice,
+                    );
+                }
                 Popup::Tasks(kind) => {
                     let (_, running, pending) = self
                         .tasks
@@ -879,7 +886,10 @@ impl App {
                 }
             }
         }
-        if !self.notice.is_empty() && !auth_visible {
+        if !self.notice.is_empty()
+            && !auth_visible
+            && !matches!(self.popup, Some(Popup::TestResults(_)))
+        {
             let r = Rect(238., foot - 64., 644., 46.);
             c.fill(r, INK, 12.);
             c.center(r, &self.notice, 14, PAPER, true);

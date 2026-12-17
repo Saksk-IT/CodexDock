@@ -247,7 +247,7 @@ impl Canvas {
             }
         }
     }
-    fn text(&self, r: Rect, s: &str, size: u32, c: u32, bold: bool, align: i32) {
+    fn text_format(&self, size: u32, bold: bool, align: i32) -> IDWriteTextFormat {
         let key = (size, bold);
         let mut fonts = self.fonts.borrow_mut();
         unsafe {
@@ -287,10 +287,44 @@ impl Canvas {
             } else {
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER
             });
+            format.clone()
+        }
+    }
+    /// Height through the last complete preview line and whether more text follows.
+    pub fn wrapped_height(
+        &self,
+        s: &str,
+        width: f32,
+        size: u32,
+        lines: u32,
+    ) -> Result<(f32, bool)> {
+        let format = self.text_format(size, false, 4);
+        let text: Vec<_> = s.encode_utf16().collect();
+        unsafe {
+            let layout = self.write.CreateTextLayout(&text, &format, width, 4096.)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            if metrics.lineCount <= lines {
+                return Ok((metrics.height.ceil(), false));
+            }
+            let mut heights = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+            layout.GetLineMetrics(Some(&mut heights), &mut metrics.lineCount)?;
+            let height = heights
+                .iter()
+                .take(lines as usize)
+                .map(|line| line.height)
+                .sum::<f32>()
+                .ceil();
+            Ok((height, true))
+        }
+    }
+    fn text(&self, r: Rect, s: &str, size: u32, c: u32, bold: bool, align: i32) {
+        let format = self.text_format(size, bold, align);
+        unsafe {
             let s: Vec<_> = s.encode_utf16().collect();
             self.render.DrawText(
                 &s,
-                &*format,
+                &format,
                 &r.d(),
                 self.pen(c, 1.),
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
