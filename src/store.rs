@@ -4,6 +4,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::{collections::HashSet, path::Path};
 
 mod binding;
+mod history;
+pub use history::TestSummary;
 pub struct Store(Connection);
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
@@ -40,6 +42,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS units (id TEXT PRIMARY KEY, num INTEGER UNIQUE NOT NULL, account_id TEXT UNIQUE REFERENCES accounts(id) ON DELETE RESTRICT, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, account_id TEXT, label TEXT NOT NULL, at INTEGER, result TEXT NOT NULL, FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE);")?;
+        history::init(&db)?;
         let mut store = Self(db);
         if !store.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE name='prefs')",
@@ -123,9 +126,9 @@ impl Store {
         )?;
         Ok(())
     }
-    pub fn history(&self, wake: bool) -> Result<String> {
-        let mut stmt=self.0.prepare("SELECT a.email, r.label, r.at, r.result FROM runs r JOIN accounts a ON r.account_id=a.id WHERE (r.label='提前唤醒')=? ORDER BY r.id DESC LIMIT 50")?;
-        let mut rows = stmt.query([wake])?;
+    pub fn wake_history(&self) -> Result<String> {
+        let mut stmt=self.0.prepare("SELECT a.email, r.label, r.at, r.result FROM runs r JOIN accounts a ON r.account_id=a.id WHERE r.label='提前唤醒' ORDER BY r.id DESC LIMIT 50")?;
+        let mut rows = stmt.query([])?;
         let mut text = String::new();
         while let Some(row) = rows.next()? {
             let stamp = crate::view::date(Some(row.get::<_, i64>(2)?));

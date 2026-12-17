@@ -194,6 +194,187 @@ pub(super) fn tests(
 const RESULT_WIDTH: f32 = 776.;
 const BLOCK_WIDTH: f32 = RESULT_WIDTH - 48.;
 
+fn test_time(at: i64) -> String {
+    Local
+        .timestamp_opt(at, 0)
+        .single()
+        .map(|time| time.format("%Y/%m/%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+fn history_line(text: &str) -> String {
+    let mut line = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        width += if ch.is_ascii() { 1 } else { 2 };
+        if width > 82 {
+            line.push('…');
+            break;
+        }
+        line.push(if ch.is_whitespace() { ' ' } else { ch });
+    }
+    line
+}
+
+pub(super) fn test_history(
+    c: &mut Canvas,
+    items: &[crate::store::TestSummary],
+    offset: &mut f32,
+) -> f32 {
+    const PITCH: f32 = 101.;
+    let total = PITCH * items.len() as f32;
+    let h = (total + 136.).max(282.).min(c.height - 52.);
+    let x = (WIDTH - RESULT_WIDTH) * 0.5;
+    let y = (c.height - h) * 0.5;
+    let left = x + 24.;
+    let right = left + BLOCK_WIDTH;
+    c.panel(Rect(x, y, RESULT_WIDTH, h));
+    c.fill(Rect(left, y + 19., 38., 38.), LIGHT, 11.);
+    c.glyph("history", left + 8., y + 27., 22., BLUE);
+    c.t(left + 51., y + 24., 94., "测试记录", 20, INK, true);
+    c.t(
+        left + 150.,
+        y + 26.,
+        320.,
+        &format!("共 {} 条", items.len()),
+        13,
+        SUB,
+        false,
+    );
+    c.tile(
+        Rect(right - 28., y + 22., 32., 32.),
+        "close",
+        ("back", 0),
+        false,
+    );
+    let body = Rect(left - 1., y + 74., BLOCK_WIDTH + 2., h - 136.);
+    let end = (total - body.3).max(0.);
+    *offset = offset.min(end);
+    if items.is_empty() {
+        c.center(
+            body,
+            "暂无测试记录，完成测智后可在这里回看回复。",
+            14,
+            SUB,
+            false,
+        );
+    }
+    c.clip(body);
+    for (i, item) in items.iter().enumerate().skip((*offset / PITCH) as usize) {
+        let top = body.1 + i as f32 * PITCH - *offset + 1.;
+        let bottom = (top + 90.).min(body.1 + body.3);
+        if top >= bottom {
+            break;
+        }
+        let hit = Rect(left, top.max(body.1), BLOCK_WIDTH, bottom - top.max(body.1));
+        if hit.3 <= 0. {
+            continue;
+        }
+        let r = Rect(left, top, BLOCK_WIDTH, 90.);
+        c.hit(hit, ("reopenTest", i));
+        if c.over(hit) {
+            c.fill(r, 0xf6f9ff, 10.);
+        }
+        c.outline(r, if c.over(hit) { 0xb4c7fc } else { LINE }, 10.);
+        let (icon, ink, bg) = if item.prompt.is_none() {
+            ("history", SUB, BG)
+        } else if item.label == "鹈鹕测试" {
+            ("lab", TONES[1], PALES[1])
+        } else {
+            ("pen", BLUE, LIGHT)
+        };
+        c.fill(Rect(left + 14., top + 15., 34., 34.), bg, 9.);
+        c.glyph(icon, left + 22., top + 23., 18., ink);
+        let tx = left + 62.;
+        c.t(tx, top + 8., 96., &item.label, 14, INK, true);
+        c.t(
+            tx + 97.,
+            top + 8.,
+            162.,
+            &test_time(item.started),
+            12,
+            SUB,
+            false,
+        );
+        c.t(
+            tx + 259.,
+            top + 8.,
+            100.,
+            &format!("{} 个账号", item.total),
+            12,
+            SUB,
+            false,
+        );
+        let failed = item.total - item.replied;
+        if item.replied > 0 {
+            let dx = if failed == 0 { 134. } else { 232. };
+            c.badge(
+                Rect(right - dx, top + 11., 88., 23.),
+                &format!("已回复 {}", item.replied),
+                GREEN,
+                0xe5f6ef,
+            );
+        }
+        if failed > 0 {
+            c.badge(
+                Rect(right - 134., top + 11., 88., 23.),
+                &format!("未完成 {failed}"),
+                RED,
+                0xffeeee,
+            );
+        }
+        let prompt = item
+            .prompt
+            .as_deref()
+            .unwrap_or("旧版单条记录 · 未保存提示词");
+        c.t(tx, top + 34., 612., &history_line(prompt), 14, INK, false);
+        c.t(
+            tx,
+            top + 56.,
+            612.,
+            &history_line(&item.accounts),
+            12,
+            SUB,
+            false,
+        );
+        c.glyph(
+            "right",
+            right - 32.,
+            top + 36.,
+            18.,
+            if c.over(hit) { BLUE } else { SUB },
+        );
+    }
+    c.pop();
+    scrollbar(c, body, *offset, end);
+    if !items.is_empty() {
+        c.t(
+            left,
+            y + h - 46.,
+            510.,
+            "点击记录查看当时的回复，可直接标记降智。",
+            12,
+            SUB,
+            false,
+        );
+    }
+    c.button(
+        Rect(right - 96., y + h - 52., 96., 36.),
+        "关闭",
+        ("back", 0),
+        0,
+    );
+    end
+}
+
+fn scrollbar(c: &Canvas, body: Rect, offset: f32, end: f32) {
+    if end > 0. {
+        let thumb = (body.3 * body.3 / (body.3 + end)).max(25.);
+        let pos = body.1 + offset / end * (body.3 - thumb);
+        c.fill(Rect(body.0 + body.2 + 8., pos, 5., thumb), 0xb7c5d8, 3.);
+    }
+}
+
 struct Preview<'a> {
     text: &'a str,
     height: f32,
@@ -244,7 +425,7 @@ fn result_actions(c: &mut Canvas, x: f32, y: f32, k: usize, clip: Rect, truncate
 pub(super) fn result_flag(
     c: &mut Canvas,
     m: &Model,
-    batch: &crate::app::TestBatch,
+    batch: &TestBatch,
     k: usize,
     r: Rect,
     clip: Rect,
@@ -279,9 +460,10 @@ pub(super) fn result_flag(
 pub(super) fn test_results(
     c: &mut Canvas,
     m: &Model,
-    batch: &crate::app::TestBatch,
+    batch: &TestBatch,
     offset: &mut f32,
     notice: &str,
+    from_history: bool,
 ) -> f32 {
     let n = batch.rows.len();
     let prompt = preview(c, &batch.prompt, 2);
@@ -306,7 +488,11 @@ pub(super) fn test_results(
         left + 151.,
         y + 26.,
         400.,
-        &format!("{}  ·  {n} 个账号", batch.label),
+        &format!(
+            "{}  ·  {n} 个账号  ·  {}",
+            batch.label,
+            test_time(batch.started)
+        ),
         13,
         SUB,
         false,
@@ -325,11 +511,17 @@ pub(super) fn test_results(
     c.t(left + 38., py + 9., 190., "测试提示词", 13, BLUE, true);
     c.wrap(
         Rect(left + 16., py + 44., BLOCK_WIDTH - 32., ph - 60.),
-        prompt.text,
+        if batch.prompt.is_empty() {
+            "旧版记录未保存提示词"
+        } else {
+            prompt.text
+        },
         15,
         INK,
     );
-    result_actions(c, right - 140., py + 8., 0, prompt_box, prompt.truncated);
+    if !batch.prompt.is_empty() {
+        result_actions(c, right - 140., py + 8., 0, prompt_box, prompt.truncated);
+    }
 
     let body = Rect(left - 1., py + ph + 13., BLOCK_WIDTH + 2., h - fixed + 2.);
     let end = (fixed + total - h).max(0.);
@@ -378,11 +570,7 @@ pub(super) fn test_results(
         top += height + 10.;
     }
     c.pop();
-    if end > 0. {
-        let thumb = (body.3 * body.3 / (body.3 + end)).max(25.);
-        let pos = body.1 + *offset / end * (body.3 - thumb);
-        c.fill(Rect(right + 9., pos, 5., thumb), 0xb7c5d8, 3.);
-    }
+    scrollbar(c, body, *offset, end);
     let foot = y + h - 55.;
     c.dot(left + 5., foot + 18., 4., GREEN);
     c.t(
@@ -415,7 +603,16 @@ pub(super) fn test_results(
         SUB,
         false,
     );
-    c.button(Rect(right - 96., foot, 96., 36.), "完成", ("back", 0), 1);
+    c.button(
+        Rect(right - 96., foot, 96., 36.),
+        if from_history {
+            "返回记录"
+        } else {
+            "完成"
+        },
+        ("back", 0),
+        1,
+    );
     end
 }
 

@@ -20,7 +20,7 @@ use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 #[cfg(test)]
 mod qa;
 mod results;
-pub use results::TestBatch;
+pub use results::TestHistory;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
@@ -30,6 +30,7 @@ pub enum Popup {
     More(usize),
     Progress,
     Tasks(Kind),
+    TestHistory,
     TestResults(usize),
     Stopping(usize),
 }
@@ -67,6 +68,7 @@ pub struct App {
     pub week: bool,
     pub tests: bool,
     pub test_batches: Vec<TestBatch>,
+    pub test_history: Option<TestHistory>,
     pub op: Option<Operation>,
     startup: Option<Receiver<Result<launch::Started>>>,
     closing: Option<(usize, Receiver<Result<()>>)>,
@@ -118,6 +120,7 @@ impl App {
             week: false,
             tests: false,
             test_batches: Vec::new(),
+            test_history: None,
             op: None,
             startup: None,
             closing: None,
@@ -141,13 +144,6 @@ impl App {
     pub fn toast(&mut self, s: impl ToString) {
         self.notice = s.to_string();
         self.notice_end = now() + 5
-    }
-    fn record_reply(&mut self, id: &str, label: &str, text: &str, kind: Kind) -> Result<()> {
-        self.db.record(id, label, text)?;
-        if kind == Kind::Test {
-            self.tested.insert(id.to_owned());
-        }
-        Ok(())
     }
     fn toggle_low_quality(&mut self, k: usize) -> Result<bool> {
         let a = &mut self.data.accounts[k];
@@ -325,8 +321,8 @@ impl App {
                 update.account.contact = a.contact.clone();
                 update.account.contact.plan = plan;
                 *a = update.account;
-                if let Some((label, out)) = &update.reply {
-                    self.record_reply(&id, label, out, job.kind())?;
+                if let (Kind::Wake, Some((label, out))) = (job.kind(), &update.reply) {
+                    self.db.record(&id, label, out)?;
                 }
                 self.commit()?;
                 if matches!(job, Job::Login) {
@@ -359,8 +355,11 @@ impl App {
                     a.cards = None;
                     a.card_until = None;
                 }
-                if let Job::Message { label, .. } = &job {
-                    self.record_reply(&id, label, &format!("未完成 · {msg}"), job.kind())?;
+                if let Job::Message {
+                    label, wake: true, ..
+                } = &job
+                {
+                    self.db.record(&id, label, &format!("未完成 · {msg}"))?;
                 }
                 self.commit()?;
                 bail!("{msg}")
@@ -781,11 +780,20 @@ impl App {
         }
         // A full-text viewer returns to the same result and scroll position.
         if self.form.take().is_none() || !matches!(self.popup, Some(Popup::TestResults(_))) {
-            if let Some(Popup::TestResults(i)) = self.popup.take() {
-                self.test_batches.remove(i);
-            }
             self.op = None;
             self.sheet = 0.;
+            match self.popup.take() {
+                Some(Popup::TestResults(i)) => {
+                    self.test_batches.remove(i);
+                    if let Some(history) = &self.test_history {
+                        self.popup = Some(Popup::TestHistory);
+                        self.sheet = history.offset;
+                        self.notice.clear();
+                    }
+                }
+                Some(Popup::TestHistory) => self.test_history = None,
+                _ => {}
+            }
         }
         unsafe {
             let _ = SetFocus(self.hwnd);
@@ -882,6 +890,12 @@ impl App {
             }
             return Ok(());
         }
+        if key == "testMode" {
+            if let Some(f) = &mut self.form {
+                f.switch_test_prompt(k)?;
+            }
+            return Ok(());
+        }
         if key == "autoUpdate" {
             if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
                 f.key.1 ^= 1;
@@ -963,6 +977,13 @@ impl App {
         }
         if let Some(Popup::TestResults(i)) = self.popup {
             return self.result_action(i, key, k);
+        }
+        if self.popup == Some(Popup::TestHistory) {
+            return if key == "reopenTest" {
+                self.reopen_test(k)
+            } else {
+                Ok(())
+            };
         }
         if key == "candidate" {
             self.picked = Some(k);
@@ -1365,21 +1386,17 @@ impl App {
                     .filter(|k| owner(*k).is_none())
                     .collect()
             }
-            "history" => {
-                let wake = self.page == 3;
-                let history = self.db.history(wake)?;
+            "history" if self.page == 3 => {
+                let history = self.db.wake_history()?;
                 self.form(
                     ("view", 0),
-                    if wake { "唤醒记录" } else { "测试记录" },
-                    if wake {
-                        "按时间倒序显示最近 50 条唤醒记录。"
-                    } else {
-                        "按时间倒序显示最近 50 条结果摘要。可在对应账号中查看最近的完整测试回复。"
-                    },
+                    "唤醒记录",
+                    "按时间倒序显示最近 50 条唤醒记录。",
                     "关闭",
                     &[("*本机任务记录", history)],
                 )?;
             }
+            "history" => self.open_test_history()?,
             "usageDetail" => {
                 let a = &self.data.accounts[k];
                 let mut days = a
@@ -1402,6 +1419,7 @@ impl App {
             }
             "mode" => self.tests = k == 1,
             "week" => self.week = k == 1,
+            "libraryTest" => self.open_library_test()?,
             "send" => {
                 let targets = self.batch();
                 ensure!(
@@ -1644,23 +1662,40 @@ impl App {
                 }
                 return Ok(());
             }
-            "send" => {
+            "send" | "libraryTest" => {
                 ensure!(!v[0].is_empty(), "请输入提示词");
-                let label = if self.page == 3 {
-                    "提前唤醒"
-                } else if self.tests {
-                    "自定义测试"
-                } else {
-                    "鹈鹕测试"
-                };
-                let targets = self.batch();
+                let wake = self.page == 3;
+                let mut targets = self.batch();
                 ensure!(
                     !targets.is_empty()
                         && !self.selected.is_empty()
                         && targets.len() == self.selected.len(),
                     "请核对所选账号"
                 );
-                let wake = self.page == 3;
+                let custom = if key == "libraryTest" {
+                    let form = self.form.as_ref().context("请重新选择测试账号")?;
+                    targets.retain(|&i| self.data.accounts[i].active());
+                    ensure!(
+                        self.page == 1
+                            && !targets.is_empty()
+                            && targets
+                                .iter()
+                                .map(|&i| &self.data.accounts[i].id)
+                                .eq(&form.test_accounts),
+                        "可测试账号已变化，请关闭窗口重新核对"
+                    );
+                    k == 1
+                } else {
+                    ensure!(wake || self.page == 4, "请从测智或唤醒页面发起");
+                    self.tests
+                };
+                let label = if wake {
+                    "提前唤醒"
+                } else if custom {
+                    "自定义测试"
+                } else {
+                    "鹈鹕测试"
+                };
                 let kind = if wake { Kind::Wake } else { Kind::Test };
                 ensure!(
                     !targets.iter().any(|&k| {
@@ -1669,7 +1704,7 @@ impl App {
                     }),
                     "所选账号中有正在授权或执行同类任务的账号，请核对后再发送"
                 );
-                self.send_messages(targets, wake, label, v[0].clone());
+                return self.send_messages(targets, wake, label, v[0].clone());
             }
             "tags" => {
                 ensure!(

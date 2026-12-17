@@ -111,6 +111,8 @@ pub struct Form {
     font: HFONT,
     pub rect: Rect,
     pub error: String,
+    pub test_accounts: Vec<String>,
+    other_prompt: String,
 }
 impl Drop for Form {
     fn drop(&mut self) {
@@ -159,8 +161,14 @@ impl Form {
             font,
             rect: Rect(268., 0., 584., 0.),
             error: String::new(),
+            test_accounts: Vec::new(),
+            other_prompt: String::new(),
         };
         let mut y = if help.is_empty() { 56. } else { 111. };
+        if key.0 == "libraryTest" {
+            f.other_prompt = crate::upstream::PELICAN.into();
+            y += 46.;
+        }
         for (label, value) in items {
             let multi = label.starts_with('*');
             let read = key.0 == "view";
@@ -268,6 +276,20 @@ impl Form {
                 );
             }
         }
+    }
+    pub fn switch_test_prompt(&mut self, mode: usize) -> Result<()> {
+        if self.key.0 == "libraryTest" && self.key.1 != mode {
+            let current = self.values()?.remove(0);
+            let input = self.fields[0].hwnd;
+            unsafe {
+                SetWindowTextW(input, &HSTRING::from(&self.other_prompt))?;
+                let _ = SetFocus(input);
+            }
+            self.other_prompt = current;
+            self.key.1 = mode;
+            self.error.clear();
+        }
+        Ok(())
     }
     pub fn paste(&self) {
         if let Some(e) = self.fields.first() {
@@ -449,6 +471,23 @@ impl Form {
             false,
         );
         c.wrap(Rect(x + 26., y + 57., w - 52., 51.), &self.help, 14, SUB);
+        if self.key.0 == "libraryTest" {
+            for (mode, dx, icon, label) in
+                [(1, 0., "pen", "自定义提示词"), (0, 270., "lab", "鹈鹕测试")]
+            {
+                let r = Rect(x + 26. + dx, y + 106., 262., 36.);
+                let selected = self.key.1 == mode;
+                let ink = if selected { BLUE } else { INK };
+                c.hit(r, ("testMode", mode));
+                c.fill(r, if selected { LIGHT } else { PAPER }, 8.);
+                c.outline(r, if selected || c.over(r) { BLUE } else { LINE }, 8.);
+                c.glyph(icon, r.0 + 14., r.1 + 10., 16., ink);
+                c.t(r.0 + 39., r.1 + 5., 180., label, 13, ink, selected);
+                if selected {
+                    c.glyph("check", r.0 + r.2 - 30., r.1 + 10., 16., BLUE);
+                }
+            }
+        }
         if self.key.0 == "backup" {
             let action = ("includePrivate", 0);
             crate::view::check(c, x + 27., y + 117., self.key.1 != 0, action);

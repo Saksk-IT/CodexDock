@@ -18,6 +18,40 @@ pub fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// The account names and their order are captured when the send is confirmed.
+/// Only the quality flag is looked up in the current account library.
+pub struct TestBatch {
+    pub id: i64,
+    pub started: i64,
+    pub label: String,
+    pub prompt: String,
+    pub rows: Vec<TestRow>,
+}
+
+pub struct TestRow {
+    pub ticket: Option<u64>,
+    pub account_id: String,
+    pub account: String,
+    pub outcome: Option<Result<String, String>>,
+}
+
+impl TestBatch {
+    // Action 0 belongs to the prompt. Account positions can change while testing.
+    pub fn account_index(&self, model: &Model, action: usize) -> Option<usize> {
+        let row = self.rows.get(action.checked_sub(1)?)?;
+        model.accounts.iter().position(|a| a.id == row.account_id)
+    }
+}
+
+impl TestRow {
+    pub fn text(&self) -> &str {
+        match &self.outcome {
+            Some(Ok(text) | Err(text)) => text,
+            None => "",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Access {
     #[default]

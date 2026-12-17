@@ -1,83 +1,129 @@
 use super::*;
 
-/// One confirmed test. Tickets keep replies paired with the original selection
-/// even when another batch finishes first or the page changes.
-pub struct TestBatch {
-    pub label: &'static str,
-    pub prompt: String,
-    pub rows: Vec<TestRow>,
-}
-
-pub struct TestRow {
-    ticket: u64,
-    account_id: String,
-    pub account: String,
-    pub outcome: Option<Result<String, String>>,
-}
-
-impl TestBatch {
-    // Action 0 belongs to the prompt. Account positions can change while testing.
-    pub fn account_index(&self, model: &Model, action: usize) -> Option<usize> {
-        let row = self.rows.get(action.checked_sub(1)?)?;
-        model.accounts.iter().position(|a| a.id == row.account_id)
-    }
-}
-
-impl TestRow {
-    pub fn text(&self) -> &str {
-        match &self.outcome {
-            Some(Ok(text) | Err(text)) => text,
-            None => "",
-        }
-    }
+pub struct TestHistory {
+    pub items: Vec<crate::store::TestSummary>,
+    pub offset: f32,
 }
 
 impl App {
+    pub(super) fn open_library_test(&mut self) -> Result<()> {
+        ensure!(!self.selected.is_empty(), "请先勾选要测智的账号");
+        let targets = self.batch();
+        ensure!(
+            targets.len() == self.selected.len(),
+            "可见账号已变化，请核对所选账号"
+        );
+        let ids: Vec<_> = targets
+            .into_iter()
+            .map(|i| &self.data.accounts[i])
+            .filter(|a| a.active())
+            .map(|a| a.id.clone())
+            .collect();
+        ensure!(!ids.is_empty(), "所选账号均未通过验证，请先授权或刷新验证");
+        let skipped = self.selected.len() - ids.len();
+        let mut detail = format!(
+            "将向 {} 个已验证账号各发送一次请求，会消耗额度。",
+            ids.len()
+        );
+        if skipped > 0 {
+            detail.push_str(&format!("跳过 {skipped} 个未验证账号。"));
+        }
+        let mut form = Form::new(
+            self.hwnd,
+            &self.canvas,
+            ("libraryTest", 1),
+            "账号测智",
+            &detail,
+            "确认发送",
+            &[("*提示词", DEFAULT_TEST_PROMPT.into())],
+        )?;
+        form.test_accounts = ids;
+        self.form = Some(form);
+        Ok(())
+    }
+
+    pub(super) fn open_test_history(&mut self) -> Result<()> {
+        let mut items = self.db.test_history()?;
+        // Unfinished tests in this session will still open their live popup.
+        items.retain(|item| {
+            item.prompt.is_none()
+                || !self
+                    .test_batches
+                    .iter()
+                    .any(|b| b.id == item.id && b.rows.iter().any(|r| r.outcome.is_none()))
+        });
+        self.test_history = Some(TestHistory { items, offset: 0. });
+        self.popup = Some(Popup::TestHistory);
+        Ok(())
+    }
+
+    pub(super) fn reopen_test(&mut self, k: usize) -> Result<()> {
+        let history = self.test_history.as_mut().context("请先打开测试记录")?;
+        let item = history.items.get(k).context("找不到测试记录")?;
+        let batch = self.db.load_test(item)?;
+        history.offset = self.sheet;
+        self.sheet = 0.;
+        self.popup = Some(Popup::TestResults(self.test_batches.len()));
+        self.test_batches.push(batch);
+        Ok(())
+    }
+
     pub(super) fn send_messages(
         &mut self,
         targets: Vec<usize>,
         wake: bool,
         label: &'static str,
         prompt: String,
-    ) {
-        let mut rows = Vec::new();
-        for k in targets {
-            let job = Job::Message {
-                wake,
-                label: label.into(),
-                prompt: prompt.clone(),
-            };
-            let id = self.data.accounts[k].id.clone();
-            if let Some(ticket) = self.tasks.push(id, job) {
-                if !wake {
-                    rows.push(TestRow {
-                        ticket,
-                        account_id: self.data.accounts[k].id.clone(),
-                        account: self.data.account_label(k),
-                        outcome: None,
-                    });
+    ) -> Result<()> {
+        let message = |text: &str| Job::Message {
+            wake,
+            label: label.into(),
+            prompt: text.into(),
+        };
+        if wake {
+            for k in targets {
+                self.tasks
+                    .push(self.data.accounts[k].id.clone(), message(&prompt));
+            }
+        } else {
+            let batch = self.db.start_test(&self.data, &targets, label, prompt)?;
+            let i = self.test_batches.len();
+            // Preparing a profile can fail synchronously in pump().
+            self.test_batches.push(batch);
+            for k in 0..targets.len() {
+                let batch = &mut self.test_batches[i];
+                let row = &mut batch.rows[k];
+                row.ticket = self
+                    .tasks
+                    .push(row.account_id.clone(), message(&batch.prompt));
+                if row.ticket.is_none() {
+                    // Never wait for a reply from a job rejected by the queue.
+                    self.complete_row(i, k, Err("账号已有测试任务，未重复发送".into()));
                 }
             }
         }
-        // Preparing a profile can fail synchronously in pump().
-        if !rows.is_empty() {
-            self.test_batches.push(TestBatch {
-                label,
-                prompt,
-                rows,
-            });
-        }
         self.pump();
+        Ok(())
     }
 
     pub(super) fn finish_test(&mut self, ticket: u64, outcome: Result<String, String>) {
-        if let Some(row) = self
-            .test_batches
-            .iter_mut()
-            .flat_map(|batch| &mut batch.rows)
-            .find(|row| row.ticket == ticket)
-        {
-            row.outcome = Some(outcome);
+        for (i, batch) in self.test_batches.iter().enumerate() {
+            if let Some(k) = batch.rows.iter().position(|row| row.ticket == Some(ticket)) {
+                self.complete_row(i, k, outcome);
+                break;
+            }
+        }
+    }
+
+    fn complete_row(&mut self, i: usize, k: usize, outcome: Result<String, String>) {
+        let batch = &mut self.test_batches[i];
+        let row = &mut batch.rows[k];
+        row.outcome = Some(outcome);
+        match self.db.record_test(batch.id, row) {
+            Ok(()) => {
+                self.tested.insert(row.account_id.clone());
+            }
+            Err(err) => self.toast(format!("测试记录保存失败 · {err}")),
         }
     }
 
@@ -117,7 +163,7 @@ impl App {
             return Ok(());
         }
         let (title, detail, text) = if k == 0 {
-            ("测试提示词", batch.label, batch.prompt.as_str())
+            ("测试提示词", batch.label.as_str(), batch.prompt.as_str())
         } else {
             let row = batch.rows.get(k - 1).context("找不到测试结果")?;
             let title = if matches!(row.outcome, Some(Err(_))) {

@@ -522,11 +522,13 @@ fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: u
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
         let visible = self.visible_accounts();
-        // A quota refresh can invalidate a selection. While confirming, preserve
+        // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
-        if self.page == 3 && self.form.is_none() && !self.selected.is_empty() {
-            self.selected
-                .retain(|k| visible.binary_search(k).is_ok() && self.data.accounts[*k].can_wake());
+        if matches!(self.page, 1 | 3) && self.form.is_none() && !self.selected.is_empty() {
+            self.selected.retain(|k| {
+                visible.binary_search(k).is_ok()
+                    && (self.page != 3 || self.data.accounts[*k].can_wake())
+            });
         }
         let auth_visible = self.auth_visible();
         let c = &mut self.canvas;
@@ -615,6 +617,11 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::TestHistory => {
+                    if let Some(history) = &self.test_history {
+                        self.sheet_end = activity::test_history(c, &history.items, &mut self.sheet);
+                    }
+                }
                 Popup::TestResults(i) => {
                     self.sheet_end = activity::test_results(
                         c,
@@ -622,6 +629,7 @@ impl App {
                         &self.test_batches[i],
                         &mut self.sheet,
                         &self.notice,
+                        self.test_history.is_some(),
                     );
                 }
                 Popup::Tasks(kind) => {

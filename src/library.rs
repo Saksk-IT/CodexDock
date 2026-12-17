@@ -328,16 +328,19 @@ pub struct Library<'a> {
     pub tag: &'a str,
 }
 pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
-    let Library {
-        ids,
-        selected: sel,
-        filter,
-        cards,
-        tag,
-    } = state;
+    let sel = state.selected;
+    let bottom = accounts(c, m, top, state);
+    // Keep batch actions reachable after selecting the last row of a long list.
+    let scrolled = top < crate::frame::HEIGHT;
+    let top = crate::frame::HEIGHT;
+    let bar = Rect(-c.left, top, WIDTH + 2. * c.left, 73.);
+    c.fill(bar, BG, 0.);
+    if scrolled {
+        c.fill(Rect(bar.0, top + bar.3 - 1., bar.2, 1.), LINE, 0.);
+    }
+    c.hit(bar, ("none", 0));
     let l = 28. - c.left;
     let end = WIDTH - l;
-    let width = end - l;
     c.t(l, top + 24., 78., "账号库", 22, INK, true);
     let updated = m
         .accounts
@@ -354,6 +357,21 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
             .unwrap_or_else(|| format!("共 {} 个", m.accounts.len()))
     };
     c.t(l + 79., top + 24., 240., &subtitle, 12, SUB, false);
+    let actions = end - if sel.is_empty() { 335. } else { 445. };
+    c.action(
+        Rect(actions - 222., top + 20., 103., 35.),
+        "history",
+        "测试记录",
+        ("history", 0),
+        false,
+    );
+    c.action(
+        Rect(actions - 111., top + 20., 103., 35.),
+        "lab",
+        "批量测智",
+        ("libraryTest", 0),
+        !sel.is_empty(),
+    );
     if !sel.is_empty() {
         c.action(
             Rect(end - 445., top + 20., 103., 35.),
@@ -386,8 +404,22 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         "plus",
         "添加账号",
         ("add", 0),
-        true,
+        sel.is_empty(),
     );
+    bottom
+}
+
+fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
+    let Library {
+        ids,
+        selected: sel,
+        filter,
+        cards,
+        tag,
+    } = state;
+    let l = 28. - c.left;
+    let end = WIDTH - l;
+    let width = end - l;
     let count = m.accounts.len();
     let ok = m.accounts.iter().filter(|a| a.active()).count();
     let waiting = m

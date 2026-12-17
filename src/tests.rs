@@ -416,7 +416,12 @@ fn native_window_and_controls() {
                     .iter()
                     .any(|(_, action)| action.0 == "history"));
                 a.act(("history", 0));
-                assert_eq!(a.form.as_ref().unwrap().key.0, "view");
+                if i == 3 {
+                    assert_eq!(a.form.as_ref().unwrap().key.0, "view");
+                } else {
+                    assert!(matches!(a.popup, Some(app::Popup::TestHistory)));
+                    snapshot(&mut a, "history-empty");
+                }
                 a.dismiss();
                 a.act((if i == 3 { "all" } else { "reserve" }, 0));
                 if i == 3 {
@@ -465,6 +470,13 @@ fn native_window_and_controls() {
         a.act(("layout", 0));
         a.act(("all", 0));
         assert_eq!(a.selected.len(), 9);
+        a.draw().unwrap();
+        a.scroll_by(10000.);
+        assert!(a.scroll > 0.);
+        snapshot(&mut a, "library-scrolled");
+        assert_eq!(a.canvas.which(585., 95.), Some(("libraryTest", 0)));
+        assert_eq!(a.canvas.which(300., 95.), Some(("none", 0)));
+        a.scroll_by(-10000.);
         a.act(("remove", 0));
         a.act(("submit", 0));
         assert_eq!(a.data.accounts.len(), 3);
@@ -595,6 +607,12 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     drop(db);
     let mut db = Store::open(&t.0).unwrap();
     assert_eq!(db.last(&a.id, false).unwrap().unwrap().2, "ok");
+    let history = db.test_history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].prompt.is_none());
+    let archived = db.load_test(&history[0]).unwrap();
+    assert_eq!(archived.rows[0].text(), "ok");
+    assert_eq!(archived.account_index(&m, 1), Some(0));
     m.assign(0, None).unwrap();
     m.accounts.clear();
     db.save(&m).unwrap();

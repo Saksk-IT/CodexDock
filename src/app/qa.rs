@@ -29,6 +29,20 @@ fn wait(a: &mut App, done: impl Fn(&App) -> bool) {
 }
 
 impl App {
+    fn click_visible(&mut self, action: Action) {
+        let (r, _) = self
+            .canvas
+            .hits
+            .iter()
+            .find(|(_, key)| *key == action)
+            .unwrap_or_else(|| panic!("missing button {action:?}"));
+        assert_eq!(
+            self.canvas.which(r.0 + r.2 / 2., r.1 + r.3 / 2.),
+            Some(action)
+        );
+        self.act(action);
+    }
+
     pub(crate) fn verify_rules(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let has = |a: &App, action: Action| a.canvas.hits.iter().any(|(_, k)| *k == action);
         for key in [
@@ -356,20 +370,6 @@ impl App {
     }
 
     fn verify_test_results(&mut self, homes: &[PathBuf], snapshot: impl Fn(&mut Self, &str)) {
-        let click_flag = |app: &mut App, row| {
-            let action = ("flagResult", row);
-            let (r, _) = app
-                .canvas
-                .hits
-                .iter()
-                .find(|(_, key)| *key == action)
-                .unwrap();
-            assert_eq!(
-                app.canvas.which(r.0 + r.2 / 2., r.1 + r.3 / 2.),
-                Some(action)
-            );
-            app.act(action);
-        };
         let long = "Ciallo～很高兴见到你！\n\n想学几句不同语言的问候语吗？\n英语里可以说 Hello，意大利语里可以说 Ciao。\n".to_owned()
             + &"这段文字用于检查长回复是否完整。\n".repeat(200) + "最后一行";
         fs::write(homes[0].join("hold"), "").unwrap();
@@ -391,6 +391,9 @@ impl App {
             a.tasks.list(Kind::Test).count() == 1 && a.tasks.busy(&a.data.accounts[0].id)
         });
         assert!(self.popup.is_none());
+        self.act(("history", 0));
+        assert_eq!(self.test_history.as_ref().unwrap().items.len(), 1);
+        self.dismiss();
         assert_eq!(
             fs::read_to_string(homes[2].join("exec.prompt")).unwrap(),
             "ciallo"
@@ -420,7 +423,7 @@ impl App {
         snapshot(self, "test-single");
         // The first row of this batch belongs to the third account.
         assert!(self.data.available(0).contains(&2));
-        click_flag(self, 1);
+        self.click_visible(("flagResult", 1));
         assert!(matches!(self.popup, Some(Popup::TestResults(1))));
         assert!(self.data.accounts[2].low_quality() && !self.data.accounts[0].low_quality());
         assert!(!self.data.available(0).contains(&2));
@@ -464,18 +467,18 @@ impl App {
             .hits
             .iter()
             .any(|(_, key)| *key == ("flagResult", 1)));
-        click_flag(self, 4);
+        self.click_visible(("flagResult", 4));
         assert!(self.data.accounts[3].low_quality());
         assert_eq!(self.sheet, pos);
         self.draw().unwrap();
-        click_flag(self, 4);
+        self.click_visible(("flagResult", 4));
         assert!(!self.data.accounts[3].low_quality());
         for action in [("copyResult", 0), ("readResult", 3), ("copyResult", 4)] {
             assert!(self.canvas.hits.iter().any(|(_, key)| *key == action));
         }
         self.act(("readResult", 3));
         snapshot(self, "test-full-reply");
-        click_flag(self, 3);
+        self.click_visible(("flagResult", 3));
         assert!(!self.db.read().unwrap().accounts[2].low_quality());
         assert!(self.data.available(0).contains(&2));
         let text = self.form.as_ref().unwrap().values().unwrap().remove(0);
@@ -524,6 +527,139 @@ impl App {
             .any(|(_, key)| key.0 == "flagResult"));
         assert!(self.handle(("flagResult", 1)).is_err());
         self.data.accounts.insert(1, removed);
+        self.dismiss();
+        self.verify_library_tests(homes, &long, snapshot);
+    }
+
+    fn verify_library_tests(
+        &mut self,
+        homes: &[PathBuf],
+        original: &str,
+        snapshot: impl Fn(&mut Self, &str),
+    ) {
+        self.act(("nav", 1));
+        self.act(("libraryTest", 0));
+        assert!(self.form.is_none() && self.idle() && self.notice.contains("勾选"));
+        self.data.accounts[1].access = Access::Pending;
+        self.act(("select", 1));
+        self.act(("libraryTest", 0));
+        assert!(self.form.is_none() && self.idle() && self.notice.contains("验证"));
+        self.act(("select", 0));
+        self.act(("select", 2));
+        self.act(("layout", 1));
+        snapshot(self, "library-list-selection");
+        self.click_visible(("libraryTest", 0));
+        let form = self.form.as_ref().unwrap();
+        assert_eq!(form.values().unwrap(), ["ciallo"]);
+        assert_eq!(form.test_accounts.len(), 2);
+        snapshot(self, "library-prompt");
+        unsafe {
+            let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, w!("我的提示词")).unwrap();
+        }
+        self.click_visible(("testMode", 0));
+        assert_eq!(self.form.as_ref().unwrap().values().unwrap(), [PELICAN]);
+        self.draw().unwrap();
+        self.click_visible(("testMode", 1));
+        assert_eq!(
+            self.form.as_ref().unwrap().values().unwrap(),
+            ["我的提示词"]
+        );
+
+        // A background refresh changed who would receive the prompt.
+        self.data.accounts[1].access = Access::Verified;
+        self.act(("submit", 0));
+        assert!(self.form.as_ref().unwrap().error.contains("已变化") && self.idle());
+        self.dismiss();
+        self.data.accounts[1].access = Access::Pending;
+        self.act(("layout", 0));
+        snapshot(self, "library-selection");
+        self.click_visible(("libraryTest", 0));
+        self.draw().unwrap();
+        self.click_visible(("submit", 0));
+        wait(self, |a| a.idle());
+        assert!(matches!(self.popup, Some(Popup::TestResults(0))));
+        assert_eq!(self.page, 1);
+        assert_eq!(self.selected, HashSet::from([0, 1, 2]));
+        let batch = &self.test_batches[0];
+        assert_eq!(batch.rows.len(), 2);
+        assert_eq!(batch.label, "自定义测试");
+        for (i, k) in [0, 2].into_iter().enumerate() {
+            assert_eq!(batch.account_index(&self.data, i + 1), Some(k));
+            assert_eq!(
+                fs::read_to_string(homes[k].join("exec.prompt")).unwrap(),
+                "ciallo"
+            );
+        }
+        self.dismiss();
+        self.data.accounts[1].access = Access::Verified;
+        self.act(("filter", 2));
+        self.act(("select", 0));
+        self.act(("select", 2));
+        snapshot(self, "library-verified");
+        self.click_visible(("history", 0));
+        snapshot(self, "test-history");
+        let items = &self.test_history.as_ref().unwrap().items;
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[0].total, 2);
+        let index = items.iter().position(|r| r.total == 4).unwrap();
+        assert_eq!(items[index].replied, 3);
+        assert_eq!(items[index].prompt.as_deref(), Some("ciallo"));
+        self.canvas.height = 620.;
+        self.draw().unwrap();
+        self.scroll_by(1000.);
+        let pos = self.sheet;
+        assert!(pos > 0.);
+        self.draw().unwrap();
+        self.click_visible(("reopenTest", index));
+        assert!(matches!(self.popup, Some(Popup::TestResults(0))));
+        let replay = &self.test_batches[0];
+        assert_eq!(replay.prompt, "ciallo");
+        assert_eq!(replay.rows[2].text(), original);
+        assert!(matches!(replay.rows[1].outcome, Some(Err(_))));
+        self.draw().unwrap();
+        self.click_visible(("flagResult", 3));
+        assert!(self.db.read().unwrap().accounts[2].low_quality());
+        self.click_visible(("readResult", 3));
+        let text = self.form.as_ref().unwrap().values().unwrap().remove(0);
+        assert_eq!(text.replace("\r\n", "\n"), original);
+        self.dismiss();
+        self.dismiss();
+        assert_eq!(self.sheet, pos);
+        assert!(matches!(self.popup, Some(Popup::TestHistory)));
+        self.canvas.height = 768.;
+        self.draw().unwrap();
+        self.click_visible(("reopenTest", index));
+        snapshot(self, "history-result");
+        self.click_visible(("flagResult", 3));
+        assert!(!self.db.read().unwrap().accounts[2].low_quality());
+        self.dismiss();
+        self.dismiss();
+        self.tick();
+        assert!(self.idle() && self.popup.is_none() && self.test_batches.is_empty());
+        assert!(self.test_history.is_none());
+        assert_eq!((self.page, self.filter), (1, 2));
+        assert_eq!(self.selected, HashSet::from([0, 2]));
+
+        // Old single-account records cannot be grouped or given a guessed prompt.
+        self.db
+            .record(&self.data.accounts[0].id, "自定义测试", "旧回复")
+            .unwrap();
+        self.act(("nav", 4));
+        self.draw().unwrap();
+        self.click_visible(("history", 0));
+        let items = &self.test_history.as_ref().unwrap().items;
+        assert_eq!(items.len(), 6);
+        let old = items.iter().position(|r| r.prompt.is_none()).unwrap();
+        self.act(("reopenTest", old));
+        assert_eq!(self.test_batches[0].rows[0].text(), "旧回复");
+        self.draw().unwrap();
+        assert!(!self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("copyResult", 0)));
+        self.dismiss();
         self.dismiss();
     }
 }
