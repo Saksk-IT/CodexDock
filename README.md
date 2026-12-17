@@ -1,6 +1,25 @@
-# CodexDock 0.3.13
+# CodexDock 0.4.0
 
 Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理账号资料和导入、导出 JSON 可离线完成。验证登录、查询额度、唤醒和测试需要本机 Codex 客户端以及可用的网络。桌面模式还需要安装 Codex 桌面版。
+
+## 代理管理
+
+1. 打开 **代理管理**，点击 **下载并安装**，或用 **本地 ZIP 安装** 选择 [Mihomo 1.19.33 官方 Windows x64 v1 压缩包](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-amd64-v1-v1.19.33.zip)。程序校验 ZIP 和内核的 SHA-256 后写入 `%LOCALAPPDATA%\CodexDock\proxy-engine\mihomo.exe`，启动时再次校验。也可以用 `CODEXDOCK_MIHOMO` 指定同一版本、同一构建的 EXE 绝对路径。没有分配代理时无需安装。
+2. 点击 **导入 YAML**，选择包含 `proxies` 的 Mihomo / Clash 文件。节点库按名称展示。导入时跳过库内已有名称，保留原有绑定。单个文件中出现重名会提示修改。**检测出口** 会通过该节点访问 `https://api.ipify.org`，显示出口 IP 和请求耗时，不传递账号资料。
+3. 在 **实例代理** 里找到已停止的实例，点击 **设置代理**，按名称搜索或从列表选中节点并保存。下次启动该实例时生效，换号后实例仍使用这个节点。工作台的实例菜单也能进入设置。
+4. 在 **账号代理** 中可查看每个账号当前生效的节点及来源，或给账号单独指定节点。账号卡片上的地球图标也能打开设置。新建账号时可先选节点再打开内置浏览器。删除节点前需解除全部分配。
+
+| 操作 | 如何选择节点 |
+| --- | --- |
+| CodexDock 内置 OAuth 登录、令牌刷新、手动与自动查额度、使用重置卡、唤醒、测智和账号验证 | 先用账号专用节点。未设置时跟随绑定实例，切号前验证使用即将绑定的目标实例。两处都未设置才用默认网络。 |
+| 运行中的 Codex 桌面版和交互式 CLI | 只看实例的设置。实例未设置时用默认网络。 |
+| 在外部浏览器打开复制的授权链接 | 使用该浏览器自身的网络设置。OAuth 回调经本机回环地址处理。 |
+
+例如实例 01 用东京，账号 A 单独用新加坡。CodexDock 给 A 查额度走新加坡，在实例 01 内发送消息走东京。取消 A 的专用代理后，A 查额度也走东京。已分配节点丢失、内核校验失败或连接异常时，受代理控制的请求会失败，不会自动换节点或退回默认网络。
+
+**覆盖范围**　每个活动实例或账号任务按需启动独立的 Mihomo，监听本机回环端口。程序给对应的子进程传入代理环境变量，给桌面版和内置浏览器传入代理参数。实例退出后回收其内核。系统代理、路由、TUN 和防火墙保持原样。忽略代理的程序、独立启动的进程、UDP 和 DNS 没有强制隔离保证。本机其他程序也可能连接这些回环端口。
+
+**配置和隐私**　仅提取独立节点，忽略文件中的分流、订阅、控制端口和系统设置。单文件最多 8 MB，节点库最多 5,000 个节点。依赖其他代理、本地证书或禁用证书校验的节点会跳过。请使用可信来源的配置。节点参数由当前 Windows 用户的 DPAPI 加密，节点名、协议和分配关系在本机数据库中可见。账号 JSON 导出不包含本机节点或代理分配。原始 YAML 仍需自行妥善保存。
 
 ## 任务栏额度
 
@@ -47,7 +66,7 @@ another@example.com----示例密码----示例2FA密钥
 3. **收起** 会保留授权和浏览器，可从底栏 **返回授权窗口**。单独关闭浏览器会结束该窗口的会话，授权仍可继续。关闭授权弹窗、在弹窗中按 Esc 或点 **取消授权** 会结束等待并关闭内置浏览器。收到有效回调、超时或失败时也会关闭内置浏览器。
 4. **外部浏览器**　可随时点 **复制授权链接**，在自己的浏览器中打开。部分登录服务会拒绝内嵌网页，原生应用的 [OAuth 安全规范](https://www.rfc-editor.org/rfc/rfc8252.html#section-8.12) 要求使用外部浏览器。如果外部浏览器无法连接本机，请将地址栏中含 `code` 和 `state` 的完整回调链接粘贴到弹窗并点击 **提交回调**。授权链接、回调链接和登录资料请勿分享。
 
-**内置浏览器的隐私范围**　需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。每次打开新窗口都使用单独的临时数据目录和 InPrivate 模式，开启严格跟踪防护，关闭密码保存和表单自动填充。不会沿用系统浏览器或上一个窗口的 Cookie、缓存和网站本地存储。浏览器版本、时区、字体和屏幕等[指纹特征](https://developer.mozilla.org/zh-CN/docs/Glossary/Fingerprinting)仍可能相同，网络出口 IP 也不会改变。清理浏览器会话不会删除已授权的 Codex 登录。
+**内置浏览器的隐私范围**　需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。每次打开新窗口都使用单独的临时数据目录和 InPrivate 模式，开启严格跟踪防护，关闭密码保存和表单自动填充。不会沿用系统浏览器或上一个窗口的 Cookie、缓存和网站本地存储。浏览器版本、时区、字体和屏幕等[指纹特征](https://developer.mozilla.org/zh-CN/docs/Glossary/Fingerprinting)仍可能相同。网络出口按上面的账号代理规则选择。清理浏览器会话不会删除已授权的 Codex 登录。
 
 额度刷新、授权、提前唤醒和账号测试分别启动独立的 Codex 子进程。底栏按任务类型显示状态，点击刷新、唤醒或测试可查看对应账号。刷新最多同时处理 4 个账号，唤醒和测试各 2 个。为避免改写同一份登录文件，同一个账号目录一次只执行一个任务。本机同时保留一个浏览器授权流程。
 
@@ -116,6 +135,10 @@ another@example.com----示例密码----示例2FA密钥
 
 在本机发布后，可将 `CODEXDOCK_TEST_FROM_VERSION` 设为本机发布目录里已有的旧版号，运行 `.\dev.ps1 test --locked local_release_upgrades '--' --ignored`。测试会用临时副本验证默认更新源、签名、安装和备份，保留正在使用的程序。
 
-如需运行完整兼容性测试，请准备本机 Codex CLI、空闲的本机 OAuth 回调端口、可直接导入 TypeScript 的 Node.js 和 [NOTICE.md](NOTICE.md) 所列版本的源码目录 `.reference\cockpit-tools`，再运行 `.\dev.ps1 test --locked '--' --include-ignored`。测试使用临时账号目录和虚构数据。授权实测仅生成链接并取消，不登录账号。商店窗口实测需要额外将 `CODEXDOCK_TEST_HELPER` 设置为已构建的 CodexDock EXE 的绝对路径。该测试会打开并清理一个空白临时实例。
+代理集成测试需先运行 `.\dev.ps1 build --locked`，将 `CODEXDOCK_TEST_HELPER` 指向构建的 CodexDock EXE，`CODEXDOCK_TEST_ZIP` 和 `CODEXDOCK_MIHOMO` 分别指向上述官方 ZIP 和解压出的 EXE。三个路径均使用绝对路径。运行 `.\dev.ps1 test --locked proxy:: '--' --include-ignored --test-threads=1`，使用本机模拟节点核对分流、故障处理、账号任务和进程回收。
+
+在已安装商店版 Codex 的电脑上，可用同样的测试环境运行 `.\dev.ps1 test --locked isolated_store_with_proxy '--' --ignored`。测试会打开临时空白实例，检查本机模拟节点收到的 HTTPS 隧道请求，随后关闭该实例。
+
+如需运行完整兼容性测试，除代理测试所需文件外，还需准备本机 Codex CLI、空闲的本机 OAuth 回调端口、可直接导入 TypeScript 的 Node.js 和 [NOTICE.md](NOTICE.md) 所列版本的源码目录 `.reference\cockpit-tools`，再运行 `.\dev.ps1 test --locked '--' --include-ignored --test-threads=1`。测试使用临时账号目录和虚构数据。授权实测仅生成链接并取消，不登录账号。
 
 上游项目、移植范围和许可证见 [NOTICE.md](NOTICE.md)。

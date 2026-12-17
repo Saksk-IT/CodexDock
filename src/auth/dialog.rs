@@ -123,7 +123,9 @@ impl Login {
             x + 24.,
             y + 277.,
             304.,
-            if self.browser.is_some() {
+            if self.proxy.is_some() {
+                "内置登录已使用代理，外部浏览器需单独设置。"
+            } else if self.browser.is_some() {
                 "重开会话将关闭当前窗口，清除登录进度。"
             } else {
                 "每次打开使用独立会话，登录后自动回调。"

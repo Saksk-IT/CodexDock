@@ -208,8 +208,22 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
     } else {
         [0x345b59, 0x595477, 0x75533d][j]
     };
-    c.glyph("folder", l + 50., y + 46., 13., tint);
-    c.t(l + 68., y + 40., inner - 68., folder, 12, tint, false);
+    if let Some(binding) = u.proxy.as_ref().filter(|_| u.restore_from.is_none()) {
+        c.glyph("globe", l + 50., y + 46., 13., tint);
+        c.t(
+            l + 68.,
+            y + 40.,
+            inner - 68.,
+            &format!("{folder}  ·  {}", m.proxy_name(*binding)),
+            12,
+            tint,
+            true,
+        );
+        c.hit(Rect(l + 47., y + 39., inner - 47., 29.), ("proxy", i));
+    } else {
+        c.glyph("folder", l + 50., y + 46., 13., tint);
+        c.t(l + 68., y + 40., inner - 68., folder, 12, tint, false);
+    }
     c.glyph("user", l, y + 93., 17., 0x69758a);
     let (label, warn) = tier(a);
     let bw = (label

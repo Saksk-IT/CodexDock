@@ -5,6 +5,7 @@ use crate::{
     launch,
     model::*,
     paint::*,
+    proxy::{Route, Target},
     store::Store,
     tasks::{Kind, Task, Tasks},
     transfer,
@@ -17,14 +18,17 @@ use std::{
     sync::mpsc::{channel, Receiver, Sender},
 };
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
+mod proxies;
 #[cfg(test)]
 mod qa;
 mod results;
+pub use proxies::ProxyPanel;
 pub use results::TestHistory;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
     Options(usize),
+    Proxy(Target),
     Recover(usize),
     Pick(usize),
     More(usize),
@@ -57,6 +61,7 @@ pub struct App {
     pub popup: Option<Popup>,
     pub picked: Option<usize>,
     pub old_profiles: Vec<(uuid::Uuid, String)>,
+    pub proxy_ui: ProxyPanel,
     pub sheet: f32,
     pub sheet_end: f32,
     pub form: Option<Form>,
@@ -109,6 +114,7 @@ impl App {
             end: 0.,
             picked: None,
             old_profiles: Vec::new(),
+            proxy_ui: ProxyPanel::default(),
             sheet: 0.,
             sheet_end: 0.,
             popup: None,
@@ -236,6 +242,14 @@ impl App {
                 self.job_error(ticket, job.kind(), "找不到任务对应的账号".into());
                 continue;
             };
+            let route = match self.task_route(&a, &job) {
+                Ok(route) => route,
+                Err(e) => {
+                    self.tasks.finish(ticket);
+                    self.job_error(ticket, job.kind(), e.to_string());
+                    continue;
+                }
+            };
             let login = if matches!(job, Job::Login) {
                 self.login
                     .as_mut()
@@ -254,7 +268,7 @@ impl App {
                     .unwrap_or_else(codex::cli);
                 match exe {
                     Ok(exe) => {
-                        let r = codex::run(&exe, &root, a, &job, login).await;
+                        let r = codex::run(&exe, &root, a, &job, login, route).await;
                         (ticket, Some(exe), r)
                     }
                     Err(e) => (ticket, None, Err(e)),
@@ -267,6 +281,33 @@ impl App {
                 let _ = tx.send(response);
             });
         }
+    }
+    fn task_route(&self, a: &Account, job: &Job) -> Result<Option<Route>> {
+        if matches!(job, Job::Local) {
+            return Ok(None);
+        }
+        // On a switch the destination is known before the binding transaction.
+        let unit = if matches!(job, Job::Verify) {
+            let op = self
+                .op
+                .as_ref()
+                .filter(|p| {
+                    p.step == 2
+                        && self
+                            .data
+                            .accounts
+                            .get(p.k)
+                            .is_some_and(|candidate| candidate.id == a.id)
+                })
+                .context("未找到验证任务的目标实例")?;
+            Some(self.data.units.get(op.i).context("目标实例已移除")?)
+        } else {
+            self.data
+                .units
+                .iter()
+                .find(|unit| unit.bound() == Some(&a.id))
+        };
+        self.data.route(a.effective_proxy(unit))
     }
     fn response(&mut self, (ticket, exe, reply): Response) {
         let Some(task) = self.tasks.finish(ticket) else {
@@ -331,6 +372,7 @@ impl App {
                 let a = &mut self.data.accounts[k];
                 let plan = update.account.contact.plan;
                 update.account.portable = a.portable.clone();
+                update.account.proxy = a.proxy;
                 update.account.contact = a.contact.clone();
                 update.account.contact.plan = plan;
                 *a = update.account;
@@ -381,7 +423,7 @@ impl App {
         Ok(())
     }
     pub fn idle(&self) -> bool {
-        self.tasks.idle()
+        self.tasks.idle() && !self.proxy_ui.busy()
     }
     fn job_error(&mut self, ticket: u64, kind: Kind, message: String) {
         match kind {
@@ -409,7 +451,7 @@ impl App {
     }
     pub fn tick(&mut self) -> bool {
         let t = now();
-        let mut changed = false;
+        let mut changed = self.poll_proxy();
         if let Some(notify) = self.updater.tick(&self.root, &self.data.updates) {
             if notify && self.form.is_none() && self.popup.is_none() {
                 self.toast(self.updater.status.clone());
@@ -603,6 +645,11 @@ impl App {
                     return Ok(());
                 }
                 let cli = self.cli.clone().context("未找到 Codex")?;
+                let route = if run {
+                    self.data.route(self.data.units[i].proxy)?
+                } else {
+                    None
+                };
                 self.data.units[i].stopped();
                 self.db.bind(&self.root, &mut self.data, i, Some(k), run)?;
                 self.sync_quotas();
@@ -613,7 +660,7 @@ impl App {
                     let (tx, rx) = channel();
                     self.startup = Some(rx);
                     self.runtime.spawn(async move {
-                        let _ = tx.send(launch::start(&unit, &account, &root, &cli).await);
+                        let _ = tx.send(launch::start(&unit, &account, &root, &cli, route).await);
                     });
                     self.op.as_mut().unwrap().step = 5
                 } else {
@@ -788,11 +835,19 @@ impl App {
                 self.toast("已取消授权");
             }
         }
-        // A full-text viewer returns to the same result and scroll position.
-        if self.form.take().is_none() || !matches!(self.popup, Some(Popup::TestResults(_))) {
+        // A nested details or search form returns to the underlying popup.
+        if self.form.take().is_none()
+            || !matches!(self.popup, Some(Popup::TestResults(_) | Popup::Proxy(_)))
+        {
             self.op = None;
             self.sheet = 0.;
             match self.popup.take() {
+                Some(Popup::Proxy(Target::NewAccount)) => {
+                    self.form = self.proxy_ui.mail.take();
+                    if let Some(f) = &mut self.form {
+                        f.layout(&self.canvas);
+                    }
+                }
                 Some(Popup::TestResults(i)) => {
                     self.test_batches.remove(i);
                     if let Some(history) = &self.test_history {
@@ -952,7 +1007,7 @@ impl App {
         if key == "pending" {
             if let Some(f) = &self.form {
                 let values = f.values()?;
-                self.submit(("text", 0), values)?;
+                self.submit(("savePending", 0), values)?;
                 self.dismiss();
             }
             return Ok(());
@@ -988,6 +1043,9 @@ impl App {
         }
         if self.op.is_some() {
             return Ok(());
+        }
+        if let Some(Popup::Proxy(i)) = self.popup {
+            return self.proxy_action(i, key, k);
         }
         if let Some(Popup::TestResults(i)) = self.popup {
             return self.result_action(i, key, k);
@@ -1042,6 +1100,15 @@ impl App {
                 self.filter = 4;
             }
             "options" => self.popup = Some(Popup::Options(k)),
+            "proxy" => self.open_proxy(Target::Unit(k)),
+            "accountProxy" => self.open_proxy(Target::Account(k)),
+            "mailProxy" => {
+                let form = self.form.take().context("请先填写邮箱")?;
+                form.hide_inputs();
+                self.proxy_ui.mail = Some(form);
+                self.open_proxy(Target::NewAccount);
+            }
+            "proxyFile" | "proxyTab" | "proxyDelete" | "proxyTest" | "proxyDownload" | "proxyInstall" | "proxySearch" | "proxyResetSearch" => return self.proxy_manager(key, k),
             "recover" => {
                 self.old_profiles = launch::old_profiles(&self.root, &self.data)?;
                 ensure!(!self.old_profiles.is_empty(), "未找到尚未使用的旧实例数据");
@@ -1484,6 +1551,18 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "proxyDelete" => return self.delete_proxy(k),
+            "proxyFind" => {
+                self.proxy_ui.node_filter = v[0].trim().to_lowercase();
+                self.sheet = 0.;
+                self.picked = None;
+                return Ok(());
+            }
+            "proxySearch" => {
+                self.proxy_ui.filter = v[0].to_lowercase();
+                self.scroll = 0.;
+                return Ok(());
+            }
             "queueRestore" => {
                 let (id, _) = self
                     .picked
@@ -1565,8 +1644,16 @@ impl App {
                 ));
                 return Ok(());
             }
-            "mail" => {
-                ensure!(self.login.is_none(), "请先从底栏完成或取消当前授权");
+            "mail" | "savePending" => {
+                ensure!(
+                    key == "savePending" || self.login.is_none(),
+                    "请先从底栏完成或取消当前授权"
+                );
+                let proxy = self
+                    .form
+                    .as_ref()
+                    .and_then(|form| form.mail_proxy.as_ref().map(|(id, _)| *id));
+                self.data.route(proxy)?;
                 let n = self
                     .data
                     .import(vec![Contact {
@@ -1575,9 +1662,14 @@ impl App {
                     }])?
                     .len();
                 ensure!(n == 1, "此邮箱已存在，请在账号库重新授权");
+                self.data.accounts.last_mut().unwrap().proxy = proxy;
                 self.commit()?;
                 self.go(1);
-                self.start_login(self.data.accounts.len() - 1, true)?;
+                if key == "mail" {
+                    self.start_login(self.data.accounts.len() - 1, true)?;
+                } else {
+                    self.toast("已保存待授权账号");
+                }
                 return Ok(());
             }
             "edit" => {

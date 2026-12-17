@@ -29,6 +29,23 @@ fn selection(buffer: &[u16]) -> Vec<PathBuf> {
 }
 
 pub fn file_dialog(owner: HWND, save: bool) -> Result<Vec<PathBuf>> {
+    files(owner, save, None)
+}
+
+pub fn proxy_file(owner: HWND, core: bool) -> Result<Option<PathBuf>> {
+    let filter = if core {
+        (w!("Mihomo 官方压缩包\0*.zip\0\0"), w!("zip"))
+    } else {
+        (w!("Mihomo / Clash 配置\0*.yaml;*.yml\0\0"), w!("yaml"))
+    };
+    Ok(files(owner, false, Some(filter))?.pop())
+}
+
+fn files(
+    owner: HWND,
+    save: bool,
+    filter: Option<(windows::core::PCWSTR, windows::core::PCWSTR)>,
+) -> Result<Vec<PathBuf>> {
     let mut name = vec![0u16; 65536];
     if save {
         for (a, b) in name
@@ -41,16 +58,18 @@ pub fn file_dialog(owner: HWND, save: bool) -> Result<Vec<PathBuf>> {
     let mut opts = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
-        lpstrFilter: w!("JSON 文件\0*.json\0\0"),
+        lpstrFilter: filter.map_or(w!("JSON 文件\0*.json\0\0"), |f| f.0),
         lpstrFile: PWSTR(name.as_mut_ptr()),
         nMaxFile: name.len() as u32,
-        lpstrDefExt: w!("json"),
+        lpstrDefExt: filter.map_or(w!("json"), |f| f.1),
         Flags: OFN_EXPLORER
             | OFN_NOCHANGEDIR
             | OFN_DONTADDTORECENT
             | OFN_PATHMUSTEXIST
             | if save {
                 OFN_OVERWRITEPROMPT
+            } else if filter.is_some() {
+                OFN_FILEMUSTEXIST
             } else {
                 OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT
             },
@@ -104,6 +123,7 @@ pub struct Entry {
 }
 const QUOTA_ROW_HEIGHT: f32 = 42.;
 pub struct Form {
+    pub mail_proxy: Option<(uuid::Uuid, String)>,
     pub title: String,
     pub key: Action,
     pub submit: String,
@@ -156,6 +176,7 @@ impl Form {
             )
         };
         let mut f = Self {
+            mail_proxy: None,
             title: title.to_string(),
             key,
             submit: submit.into(),
@@ -266,6 +287,13 @@ impl Form {
             }
         }
         Ok(f)
+    }
+    pub fn hide_inputs(&self) {
+        for field in &self.fields {
+            unsafe {
+                let _ = ShowWindow(field.hwnd, SW_HIDE);
+            }
+        }
     }
     pub fn layout(&mut self, c: &Canvas) {
         self.rect.1 = (c.height - self.rect.3) * 0.5;
@@ -414,15 +442,33 @@ impl Form {
                 if key == "mail" {
                     c.fill(Rect(x + 22., y + 248., 596., 66.), BG, 10.);
                     c.glyph("globe", x + 36., y + 272., 17., BLUE);
-                    c.t(x + 66., y + 257., 500., "OAuth 授权", 13, INK, true);
+                    let network = self
+                        .mail_proxy
+                        .as_ref()
+                        .map_or("默认网络", |(_, name)| name.as_str());
+                    c.t(
+                        x + 66.,
+                        y + 257.,
+                        351.,
+                        &format!("账号代理 · {network}"),
+                        13,
+                        INK,
+                        true,
+                    );
                     c.t(
                         x + 66.,
                         y + 280.,
-                        512.,
-                        "登录后自动核对账号和额度。独立会话仍可能具有相同的设备指纹。",
+                        351.,
+                        "登录、核对身份和首次刷新都使用此设置。",
                         12,
                         SUB,
                         false,
+                    );
+                    c.button(
+                        Rect(x + 475., y + 264., 124., 34.),
+                        "选择代理",
+                        ("mailProxy", 0),
+                        0,
                     );
                 }
                 let bottom = y + h - 56.;

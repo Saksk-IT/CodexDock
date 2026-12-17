@@ -144,6 +144,7 @@ pub(super) fn registered(root: &Path) -> Result<Entry> {
 #[derive(Serialize, Deserialize)]
 struct Request {
     entry: Entry,
+    proxy: Option<Endpoint>,
     home: PathBuf,
     dir: PathBuf,
     nonce: uuid::Uuid,
@@ -169,12 +170,12 @@ fn spawn(req: &Request) -> Result<Reply> {
     if req.entry != actual {
         return Ok(Reply::Stale);
     }
-    let child = desktop_command(&actual.exe, &req.home, &req.dir).spawn()?;
+    let child = desktop_command(&actual.exe, &req.home, &req.dir, req.proxy).spawn()?;
     Ok(Reply::Started(child.id()))
 }
 
-// Activation rebuilds the environment. Only pass paths and a random receipt
-// identifier, and validate the package before opening a client or writing status.
+// Activation rebuilds the environment. Pass the loopback port, never a node
+// secret, and recreate the child environment inside the package.
 pub fn run_helper(payload: &str) -> Result<()> {
     let family = package_string(|n, p| unsafe { GetCurrentPackageFamilyName(n, p) })?;
     ensure!(family.eq_ignore_ascii_case(FAMILY), "商店包身份不匹配");
@@ -190,9 +191,15 @@ pub fn run_helper(payload: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn activate(gui: Entry, home: &Path, dir: &Path) -> Result<Option<Reply>> {
+pub(super) async fn activate(
+    gui: Entry,
+    home: &Path,
+    dir: &Path,
+    proxy: Option<Endpoint>,
+) -> Result<Option<Reply>> {
     let req = Request {
         entry: gui,
+        proxy,
         home: home.into(),
         dir: dir.into(),
         nonce: uuid::Uuid::new_v4(),

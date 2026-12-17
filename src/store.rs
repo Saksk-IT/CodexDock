@@ -67,6 +67,17 @@ impl Store {
             [],
             |r| r.get::<_, String>(0),
         )?)?;
+        if let Some(raw) = self
+            .0
+            .query_row(
+                "SELECT data FROM settings WHERE name='proxy-nodes'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            m.proxies = serde_json::from_str(&raw)?;
+        }
         let mut a = self.0.prepare("SELECT data FROM accounts ORDER BY rowid")?;
         for s in a.query_map([], |r| r.get::<_, String>(0))? {
             m.accounts.push(serde_json::from_str(&s?)?)
@@ -82,6 +93,13 @@ impl Store {
     }
     pub fn save(&mut self, m: &Model) -> Result<()> {
         self.persist(m, false)
+    }
+    pub fn save_proxies(&self, nodes: &[crate::proxy::Route]) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO settings VALUES('proxy-nodes',?)",
+            [serde_json::to_string(nodes)?],
+        )?;
+        Ok(())
     }
     fn persist(&mut self, m: &Model, finish_binding: bool) -> Result<()> {
         m.validate()?;

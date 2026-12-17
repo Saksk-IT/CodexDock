@@ -1,4 +1,4 @@
-//! Account-local DPAPI storage for the portable fields that aren't display data.
+//! DPAPI storage scoped to the owning account or instance.
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};

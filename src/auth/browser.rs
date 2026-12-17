@@ -48,7 +48,11 @@ struct Window {
 pub(super) struct Browser(Rc<Window>);
 
 impl Browser {
-    pub fn open(root: &Path, entry: Rc<Entry>) -> Result<Self> {
+    pub fn open(
+        root: &Path,
+        entry: Rc<Entry>,
+        proxy: Option<crate::proxy::Endpoint>,
+    ) -> Result<Self> {
         let profile =
             Profile::new(root).context("无法创建临时浏览器目录，请复制授权链接到外部浏览器。")?;
         let browser = Self(Window::create(profile).context(UNAVAILABLE)?);
@@ -67,7 +71,12 @@ impl Browser {
                 Ok(())
             },
         ));
-        loader::start(&browser.0.profile.path, &handler).context(UNAVAILABLE)?;
+        let options = proxy.map(|endpoint| {
+            let options = webview2_com::CoreWebView2EnvironmentOptions::default();
+            unsafe { options.set_additional_browser_arguments(endpoint.browser_args().join(" ")) };
+            ICoreWebView2EnvironmentOptions::from(options)
+        });
+        loader::start(&browser.0.profile.path, &handler, options.as_ref()).context(UNAVAILABLE)?;
         Ok(browser)
     }
 

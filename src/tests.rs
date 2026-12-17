@@ -14,6 +14,16 @@ impl Drop for Sandbox {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+pub(crate) fn fixture_cli(root: &std::path::Path) -> PathBuf {
+    let exe = root.join("fixture.exe");
+    assert!(std::process::Command::new("rustc")
+        .args(["--edition=2021", "tests/fixtures/cli.rs", "-o"])
+        .arg(&exe)
+        .status()
+        .unwrap()
+        .success());
+    exe
+}
 pub(crate) fn account(i: usize) -> Account {
     let mut a = Account::new(Contact {
         email: format!(
@@ -398,6 +408,7 @@ fn native_window_and_controls() {
                 );
             }
         }
+        a.verify_proxies(snapshot);
         snapshot(&mut a, "work");
         a.data.units[0].profile.last_pid = Some(12345);
         a.data.units[1].profile.last_pid = Some(12346);
@@ -422,11 +433,23 @@ fn native_window_and_controls() {
         snapshot(&mut a, "switch");
         // The best account under the rule is preselected, so a single click
         // confirms it; the exhausted account is listed but never recommended.
-        assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("choose", 100007)));
-        assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("candidate", 6)));
+        assert!(a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("choose", 100007)));
+        assert!(a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("candidate", 6)));
         a.act(("candidate", 8));
         a.draw().unwrap();
-        assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("choose", 100008)));
+        assert!(a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("choose", 100008)));
         a.dismiss();
         a.data.accounts = accounts;
         for i in 1..6 {

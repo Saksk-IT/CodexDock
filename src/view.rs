@@ -212,9 +212,8 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
                 0.
             }
     };
-    let content = available.len().max(1) as f32 * 71.
-        + divider
-        + unavailable.len().div_ceil(3) as f32 * 36.;
+    let content =
+        available.len().max(1) as f32 * 71. + divider + unavailable.len().div_ceil(3) as f32 * 36.;
     let h = (content + 292.).max(385.).min(c.height - 44.);
     let x = (WIDTH - 640.) / 2.;
     let y = (c.height - h) * 0.5;
@@ -508,6 +507,9 @@ fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<u
     }
     max
 }
+#[path = "proxy_view.rs"]
+mod proxy_view;
+
 fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: usize) {
     let (x, y) = box_head(c, 454., 91. + items.len() as f32 * 49., title);
     for (j, (label, key, style)) in items.into_iter().enumerate() {
@@ -558,7 +560,16 @@ impl App {
             ),
             2 => automation::draw(c, m, top, self.scope),
             3 => activity::wake(c, m, top, &visible, &self.selected),
-            4 => activity::tests(c, m, top, &visible, &self.selected, self.tests, &self.tested),
+            4 => activity::tests(
+                c,
+                m,
+                top,
+                &visible,
+                &self.selected,
+                self.tests,
+                &self.tested,
+            ),
+            6 => proxy_view::draw(c, m, top, &self.proxy_ui),
             _ => activity::usage(c, m, top, self.week),
         };
         c.pop();
@@ -617,6 +628,16 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::Proxy(target) => {
+                    self.sheet_end = proxy_view::picker(
+                        c,
+                        m,
+                        target,
+                        &self.proxy_ui,
+                        self.picked,
+                        &mut self.sheet,
+                    );
+                }
                 Popup::TestHistory => {
                     if let Some(history) = &self.test_history {
                         self.sheet_end = activity::test_history(c, &history.items, &mut self.sheet);
@@ -698,7 +719,11 @@ impl App {
                 }
                 Popup::Options(i) => {
                     let u = &m.units[i];
-                    let mut actions = vec![("编辑实例", "editUnit", 0), ("自动化设置", "rule", 0)];
+                    let mut actions = vec![
+                        ("编辑实例", "editUnit", 0),
+                        ("实例代理", "proxy", 0),
+                        ("自动化设置", "rule", 0),
+                    ];
                     if u.profile.last_pid.is_some() {
                         actions.push(("重启实例", "restart", 0));
                         actions.push(("停止实例", "stop", 0))
@@ -771,6 +796,7 @@ impl App {
                                 1,
                             ),
                             ("刷新验证", "refreshOne", 0),
+                            ("账号代理", "accountProxy", 0),
                             ("编辑账号与标签", "edit", 0),
                             (
                                 if a.low_quality() {

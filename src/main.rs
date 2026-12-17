@@ -9,6 +9,7 @@ mod launch;
 mod model;
 mod paint;
 mod protected;
+mod proxy;
 mod store;
 mod taskbar;
 mod tasks;
@@ -418,7 +419,12 @@ unsafe fn run() -> anyhow::Result<()> {
 }
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(launch::package::HELPER.as_ref()) {
+    let action = args.next();
+    if action.as_deref() == Some(proxy::HELPER.as_ref()) {
+        let ok = args.next().is_none() && proxy::helper().is_ok();
+        std::process::exit(if ok { 0 } else { 2 });
+    }
+    if action.as_deref() == Some(launch::package::HELPER.as_ref()) {
         let success = args.next().is_some_and(|s| {
             args.next().is_none()
                 && s.to_str()

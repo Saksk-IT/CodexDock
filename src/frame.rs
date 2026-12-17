@@ -34,6 +34,7 @@ pub fn title(c: &mut Canvas, page: usize, zoomed: bool, update_ready: bool) {
         ("alarm", "唤醒任务"),
         ("lab", "账号测智"),
         ("chart", "用量统计"),
+        ("globe", "代理管理"),
     ]
     .iter()
     .enumerate()
@@ -48,7 +49,7 @@ pub fn title(c: &mut Canvas, page: usize, zoomed: bool, update_ready: bool) {
             c.fill(Rect(x + 1., 54., w - 2., 3.), BLUE, 1.5);
             c.fill(Rect(x + 1., 56., w - 2., 1.), BLUE, 0.);
         }
-        x += w + (width * 0.02).clamp(12., 26.);
+        x += w + (width * 0.016).clamp(12., 26.);
     }
     if update_ready {
         c.action(

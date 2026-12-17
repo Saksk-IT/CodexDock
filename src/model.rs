@@ -135,6 +135,8 @@ pub struct Workspace {
 #[serde(default)]
 pub struct Account {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Uuid>,
     /// Relative to the application root. A bound account always uses the
     /// instance's live login, including rotations made by Desktop itself.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -298,6 +300,9 @@ pub struct Unit {
     pub birth: u64,
     #[serde(skip)]
     pub background: bool,
+    /// Kept on the instance across account switches and directory restores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Uuid>,
     /// Explicitly selected old profile, applied only at the next launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<Uuid>,
@@ -310,6 +315,7 @@ impl Unit {
             custom: None,
             birth: 0,
             background: false,
+            proxy: None,
             restore_from: None,
             profile: InstanceProfile {
                 user_data_dir: format!("instances/{id}"),
@@ -358,6 +364,9 @@ pub struct QuotaEntry {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Model {
+    /// Persisted independently of routine quota updates.
+    #[serde(skip)]
+    pub proxies: Vec<crate::proxy::Route>,
     pub units: Vec<Unit>,
     pub accounts: Vec<Account>,
     pub global: Rule,

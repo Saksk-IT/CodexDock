@@ -8,12 +8,13 @@ use windows::core::{HSTRING, PCWSTR};
 pub(super) fn start(
     folder: &Path,
     handler: &ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
+    options: Option<&ICoreWebView2EnvironmentOptions>,
 ) -> Result<()> {
     unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
             &HSTRING::from(folder),
-            None,
+            options,
             handler,
         )?;
     }
@@ -24,6 +25,7 @@ pub(super) fn start(
 pub(super) fn start(
     folder: &Path,
     handler: &ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
+    options: Option<&ICoreWebView2EnvironmentOptions>,
 ) -> Result<()> {
     use anyhow::{ensure, Context};
     use sha2::{Digest, Sha256};
@@ -87,7 +89,7 @@ pub(super) fn start(
         create(
             PCWSTR::null(),
             PCWSTR(HSTRING::from(folder).as_ptr()),
-            std::ptr::null_mut(),
+            options.map_or(std::ptr::null_mut(), Interface::as_raw),
             handler.as_raw(),
         )
         .ok()?;

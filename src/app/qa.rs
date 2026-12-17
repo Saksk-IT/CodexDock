@@ -1,9 +1,7 @@
 //! Exercise the normal UI actions against independent offline child processes.
 use super::*;
 use std::{
-    fs,
-    process::Command,
-    thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 use windows::{
@@ -29,6 +27,140 @@ fn wait(a: &mut App, done: impl Fn(&App) -> bool) {
 }
 
 impl App {
+    pub(crate) fn verify_proxies(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+        use crate::proxy::Catalog;
+        let yaml = "proxies:\n  - {name: 日本东京 01, type: http, server: 127.0.0.1, port: 9001}\n  - {name: 新加坡 02, type: socks5, server: 127.0.0.1, port: 9002}\n  - {name: 美国西部 03, type: vmess, server: proxy.invalid, port: 9003}";
+        let saved = self.data.clone();
+        self.draw().unwrap();
+        self.click_visible(("nav", 6));
+        snapshot(self, "proxy-empty");
+        self.import_proxies(Catalog::parse(yaml.as_bytes()).unwrap())
+            .unwrap();
+        let shared = self.data.proxies[0].id;
+        let dedicated = self.data.proxies[1].id;
+        self.import_proxies(Catalog::parse(yaml.as_bytes()).unwrap())
+            .unwrap();
+        assert_eq!(self.data.proxies.len(), 3);
+        assert_eq!(self.data.proxies[0].id, shared);
+        self.draw().unwrap();
+        self.click_visible(("proxyTab", 2));
+        self.draw().unwrap();
+        self.click_visible(("proxy", 0));
+        self.draw().unwrap();
+        self.click_visible(("proxyPick", 0));
+        snapshot(self, "proxy-instance");
+        self.click_visible(("proxySave", 0));
+        assert_eq!(self.data.units[0].proxy, Some(shared));
+        assert_eq!(self.data.account_proxy(0), Some(shared));
+        self.draw().unwrap();
+        self.click_visible(("proxyTab", 1));
+        snapshot(self, "proxy-account-list");
+        self.click_visible(("accountProxy", 0));
+        self.draw().unwrap();
+        self.click_visible(("proxyFind", 0));
+        unsafe {
+            let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, w!("新加坡")).unwrap();
+        }
+        self.act(("submit", 0));
+        assert_eq!(self.proxy_ui.node_filter, "新加坡");
+        assert!(matches!(self.popup, Some(Popup::Proxy(Target::Account(0)))));
+        self.draw().unwrap();
+        self.click_visible(("proxyPick", 1));
+        snapshot(self, "proxy-account");
+        self.click_visible(("proxySave", 0));
+        let lookup = |app: &App, k: usize, job: Job| {
+            app.task_route(&app.data.accounts[k], &job)
+                .unwrap()
+                .map(|r| r.id)
+        };
+        for job in [
+            Job::Login,
+            Job::Refresh,
+            Job::Redeem("demo".into()),
+            message(false),
+            message(true),
+        ] {
+            assert_eq!(lookup(self, 0, job.clone()), Some(dedicated));
+            assert_eq!(lookup(self, 1, job), None);
+        }
+        assert_eq!(lookup(self, 0, Job::Local), None);
+        assert_eq!(self.data.units[0].proxy, Some(shared));
+        let previous = self.data.units[0].profile.bind_account_id.clone();
+        self.op = Some(Operation {
+            i: 0,
+            k: 3,
+            title: String::new(),
+            step: 2,
+            failure: String::new(),
+            was: previous,
+            requested_close: false,
+            run: true,
+        });
+        assert_eq!(lookup(self, 3, Job::Verify), Some(shared));
+        self.data.accounts[3].proxy = Some(dedicated);
+        assert_eq!(lookup(self, 3, Job::Verify), Some(dedicated));
+        self.data.accounts[3].proxy = Some(uuid::Uuid::new_v4());
+        assert!(self
+            .task_route(&self.data.accounts[3], &Job::Verify)
+            .is_err());
+        self.data.accounts[3].proxy = None;
+        self.op = None;
+        self.act(("proxyTab", 0));
+        snapshot(self, "proxy-library");
+        self.click_visible(("proxyDelete", 0));
+        assert!(self.form.is_none() && self.notice.contains("已分配"));
+        self.act(("proxyDelete", 2));
+        self.act(("submit", 0));
+        assert_eq!(self.data.proxies.len(), 2);
+        let db = self.db.read().unwrap();
+        assert_eq!(db.units[0].proxy, Some(shared));
+        assert_eq!(db.accounts[0].proxy, Some(dedicated));
+        self.act(("nav", 1));
+        snapshot(self, "proxy-cards");
+        self.click_visible(("accountProxy", 0));
+        self.draw().unwrap();
+        let ticket = self
+            .tasks
+            .push(self.data.accounts[0].id.clone(), Job::Refresh)
+            .unwrap();
+        self.click_visible(("proxyClear", 0));
+        assert_eq!(self.data.accounts[0].proxy, Some(dedicated));
+        assert_eq!(self.tasks.start().unwrap().ticket, ticket);
+        self.tasks.finish(ticket);
+        self.act(("proxyClear", 0));
+        assert_eq!(lookup(self, 0, Job::Refresh), Some(shared));
+        self.act(("add", 0));
+        unsafe {
+            let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, w!("proxy-new@example.com")).unwrap();
+        }
+        self.draw().unwrap();
+        self.click_visible(("mailProxy", 0));
+        self.draw().unwrap();
+        self.click_visible(("proxyPick", 1));
+        self.draw().unwrap();
+        self.click_visible(("proxySave", 0));
+        snapshot(self, "proxy-add");
+        let f = self.form.as_ref().unwrap();
+        assert_eq!(f.values().unwrap()[0], "proxy-new@example.com");
+        assert_eq!(f.mail_proxy.as_ref().unwrap().0, dedicated);
+        self.act(("pending", 0));
+        assert_eq!(self.data.accounts.last().unwrap().proxy, Some(dedicated));
+        self.data = saved;
+        self.db.save_proxies(&[]).unwrap();
+        self.commit().unwrap();
+        self.go(0);
+        self.notice.clear();
+        fn message(wake: bool) -> Job {
+            Job::Message {
+                label: String::new(),
+                prompt: String::new(),
+                wake,
+            }
+        }
+    }
+
     fn click_visible(&mut self, action: Action) {
         let (r, _) = self
             .canvas
@@ -98,14 +230,7 @@ impl App {
     }
 
     fn use_fixture_cli(&mut self) {
-        let exe = self.root.join("fixture.exe");
-        assert!(Command::new("rustc")
-            .args(["--edition=2021", "tests/fixtures/cli.rs", "-o"])
-            .arg(&exe)
-            .status()
-            .unwrap()
-            .success());
-        self.cli = Some(exe);
+        self.cli = Some(crate::tests::fixture_cli(&self.root));
     }
     pub(crate) fn verify_parallel_tasks(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         self.use_fixture_cli();

@@ -42,7 +42,11 @@ fn unavailable_browser_leaves_authorization_open_for_manual_callback() {
     let mut login = Login::new(&account(0), true, &root.0);
     let mut worker = login.take_worker().unwrap();
     let entry = Entry::parse("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture").unwrap();
-    worker.dialog.progress.send(Progress::Ready(entry)).unwrap();
+    worker
+        .dialog
+        .progress
+        .send(Progress::Ready(entry, None))
+        .unwrap();
     let error = login.poll().unwrap_err().to_string();
     assert!(error.contains("复制授权链接") && !error.contains("fixture"));
     assert!(login.browser.is_none());
@@ -69,6 +73,47 @@ fn cleanup_only_touches_previous_browser_sessions() {
     let active = Profile::new(&sandbox.0).unwrap();
     wait_for(|| !stale.exists());
     assert!(other.exists() && active.path.exists());
+}
+
+#[test]
+#[ignore = "opens a temporary WebView2 with a loopback test proxy"]
+fn webview_sends_https_to_login_proxy() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+    let sandbox = Sandbox::new();
+    let proxy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let endpoint = crate::proxy::Endpoint::new(proxy.local_addr().unwrap().port()).unwrap();
+    let mut login = Login::new(&account(0), true, &sandbox.0);
+    let mut worker = login.take_worker().unwrap();
+    let mut entry = Entry::parse("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture").unwrap();
+    *entry.url = "https://redirect.test/fixture".into();
+    worker
+        .dialog
+        .progress
+        .send(Progress::Ready(entry, Some(endpoint)))
+        .unwrap();
+    login.poll().unwrap();
+    let profile = login.browser.as_ref().unwrap().0.profile.path.clone();
+    wait_for(|| {
+        while let Ok((mut stream, _)) = proxy.accept() {
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut bytes = [0; 2048];
+            if stream
+                .read(&mut bytes)
+                .is_ok_and(|n| bytes[..n].starts_with(b"CONNECT redirect.test:443 "))
+            {
+                return true;
+            }
+        }
+        false
+    });
+    assert!(worker.dialog.callback.try_recv().is_err());
+    drop(login);
+    wait_for(|| !profile.exists());
+    unsafe { CoUninitialize() };
 }
 
 fn wait_for(mut done: impl FnMut() -> bool) {
@@ -180,7 +225,11 @@ fn isolated_webview_and_callback() {
     *entry.url = "https://login.test/index.html".into();
     let mut login = Login::new(&account(0), true, &sandbox.0);
     let mut worker = login.take_worker().unwrap();
-    worker.dialog.progress.send(Progress::Ready(entry)).unwrap();
+    worker
+        .dialog
+        .progress
+        .send(Progress::Ready(entry, None))
+        .unwrap();
     login.poll().unwrap();
     fresh_page(&mut login);
     let first = login.browser.as_ref().unwrap().0.profile.path.clone();

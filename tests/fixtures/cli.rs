@@ -23,6 +23,16 @@ fn main() {
     let email = fs::read_to_string(home.join("mock-email")).unwrap();
     assert!(email.ends_with("@example.com"));
     let pid = process::id().to_string();
+    if home.join("check-proxy").exists() {
+        let url = std::env::var("HTTPS_PROXY").unwrap();
+        assert_eq!(std::env::var("HTTP_PROXY").unwrap(), url);
+        assert_eq!(std::env::var("ALL_PROXY").unwrap(), url);
+        assert_eq!(std::env::var("NO_PROXY").unwrap(), "localhost,127.0.0.1,::1,[::1]");
+        let port: u16 = url.strip_prefix("http://127.0.0.1:").unwrap().parse().unwrap();
+        std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let task = std::env::args().nth(1).unwrap();
+        fs::write(home.join(format!("{task}.proxy")), url).unwrap();
+    }
     match std::env::args().nth(1).as_deref() {
         Some("exec") => {
             let mut prompt = String::new();

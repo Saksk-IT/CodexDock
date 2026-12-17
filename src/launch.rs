@@ -1,6 +1,7 @@
 pub mod package;
 use crate::{
     model::{Account, Unit},
+    proxy::{Endpoint, Lease, Route},
     upstream::{build_codex_windows_profile_args, InstanceLaunchMode},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -13,7 +14,7 @@ use std::{
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*};
 
-fn birth(h: HANDLE) -> Result<u64> {
+pub(crate) fn birth(h: HANDLE) -> Result<u64> {
     let mut t = [FILETIME::default(); 4];
     unsafe {
         GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3])?;
@@ -46,7 +47,7 @@ mod control;
 mod state;
 pub use control::{background, focus, stop};
 pub use state::old_profiles;
-fn clean_command(exe: &Path, home: &Path, dir: &Path) -> Command {
+fn clean_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(dir).env("CODEX_HOME", home);
     for name in [
@@ -63,12 +64,18 @@ fn clean_command(exe: &Path, home: &Path, dir: &Path) -> Command {
     ] {
         cmd.env_remove(name);
     }
+    if let Some(endpoint) = proxy {
+        endpoint.environment(&mut cmd);
+    }
     cmd
 }
 
-fn desktop_command(exe: &Path, home: &Path, dir: &Path) -> Command {
+fn desktop_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
     let data = home.join("desktop");
-    let mut cmd = clean_command(exe, home, dir);
+    let mut cmd = clean_command(exe, home, dir, proxy);
+    if let Some(endpoint) = proxy {
+        cmd.args(endpoint.browser_args());
+    }
     cmd.args(build_codex_windows_profile_args(&[], Some(&data)))
         .env("CODEX_ELECTRON_USER_DATA_PATH", data)
         .stdin(Stdio::null())
@@ -127,7 +134,7 @@ fn resolve(cli: &Path) -> Result<Desktop> {
     bail!("找不到桌面版，请设置 CODEXDOCK_DESKTOP 或选择 CLI")
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Started {
     pub pid: u32,
     pub birth: u64,
@@ -241,7 +248,12 @@ fn snapshot(exe: &Path, data: &Path, packaged: bool) -> Result<Snapshot> {
     })
 }
 
-async fn start_desktop(home: &Path, dir: &Path, cli: &Path) -> Result<Started> {
+async fn start_desktop(
+    home: &Path,
+    dir: &Path,
+    cli: &Path,
+    proxy: Option<Endpoint>,
+) -> Result<Started> {
     let data = home.join("desktop");
     std::fs::create_dir_all(&data)?;
     let mut refreshed = false;
@@ -257,7 +269,7 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path) -> Result<Started> {
             "此实例的独立桌面已打开，请先退出该窗口"
         );
         let receipt = match desktop {
-            Desktop::Store(gui) => match package::activate(gui, home, dir).await? {
+            Desktop::Store(gui) => match package::activate(gui, home, dir, proxy).await? {
                 Some(package::Reply::Stale) if !refreshed => {
                     refreshed = true;
                     continue;
@@ -270,7 +282,7 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path) -> Result<Started> {
                 None => None,
             },
             Desktop::Direct(_) => Some(
-                desktop_command(&exe, home, dir)
+                desktop_command(&exe, home, dir, proxy)
                     .spawn()
                     .context("无法启动 Codex 桌面版")?
                     .id(),
@@ -339,7 +351,13 @@ pub(crate) fn ensure_closed(home: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn start(u: &Unit, a: &Account, root: &Path, cli: &Path) -> Result<Started> {
+pub async fn start(
+    u: &Unit,
+    a: &Account,
+    root: &Path,
+    cli: &Path,
+    route: Option<Route>,
+) -> Result<Started> {
     ensure!(u.bound() == Some(&a.id) && a.active(), "请验证并绑定账号");
     ensure!(!running(u)?, "实例已启动");
     let home = u.home(root);
@@ -354,15 +372,21 @@ pub async fn start(u: &Unit, a: &Account, root: &Path, cli: &Path) -> Result<Sta
         std::fs::create_dir_all(&dir)?;
     }
     ensure!(dir.is_dir(), "项目目录不存在，请先编辑实例");
-    match u.profile.launch_mode {
+    ensure!(
+        u.proxy == route.as_ref().map(|r| r.id),
+        "实例代理配置已变化，请重新启动"
+    );
+    let lease = Lease::open(route).await?;
+    let proxy = lease.endpoint();
+    let started = match u.profile.launch_mode {
         InstanceLaunchMode::App => {
             ensure_closed(&home)?;
             state::prepare(&home)?;
-            start_desktop(&home, &dir, cli).await
+            start_desktop(&home, &dir, cli, proxy).await?
         }
         InstanceLaunchMode::Cli => {
             std::fs::create_dir_all(&home)?;
-            let mut cmd = clean_command(cli, &home, &dir);
+            let mut cmd = clean_command(cli, &home, &dir, proxy);
             if let Some(id) = state::last_cli_thread(&home, &dir) {
                 cmd.arg("resume").arg(id.to_string());
             }
@@ -376,17 +400,49 @@ pub async fn start(u: &Unit, a: &Account, root: &Path, cli: &Path) -> Result<Sta
                 child.try_wait()?.is_none(),
                 "Codex CLI 提前退出，请检查命令行安装"
             );
-            Ok(Started {
+            Started {
                 pid: child.id(),
                 birth,
-            })
+            }
         }
-    }
+    };
+    lease.attach(started).await?;
+    Ok(started)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_and_cli_isolate_each_proxy_to_one_command() {
+        let path = Path::new("fixture");
+        let one = Endpoint::new(14871).unwrap();
+        let two = Endpoint::new(14872).unwrap();
+        let desktop = desktop_command(path, path, path, Some(one));
+        let cli = clean_command(path, path, path, Some(two));
+        for (cmd, target) in [(&desktop, one), (&cli, two)] {
+            let vars: std::collections::HashMap<_, _> = cmd
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+                .collect();
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+                assert_eq!(vars[key], target.url());
+            }
+            assert_eq!(vars["NO_PROXY"], "localhost,127.0.0.1,::1,[::1]");
+        }
+        assert!(desktop
+            .get_args()
+            .any(|a| a == "--proxy-server=http://127.0.0.1:14871"));
+        assert!(cli.get_args().next().is_none());
+        let plain = desktop_command(path, path, path, None);
+        assert!(!plain
+            .get_args()
+            .any(|a| a.to_string_lossy().starts_with("--proxy-server")));
+        assert!(!plain
+            .get_envs()
+            .any(|(k, _)| k.to_string_lossy().contains("PROXY")));
+    }
+
     #[test]
     fn launch_handoff_excludes_previous_instances() {
         let candidate = Started { pid: 12, birth: 1 };
@@ -408,6 +464,16 @@ mod tests {
         if std::env::var_os("CODEXDOCK_TEST_HELPER").is_none() {
             return;
         }
+        run_store(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "opens a blank Store profile with a verified core and loopback node"]
+    async fn isolated_store_with_proxy() {
+        run_store(true).await;
+    }
+
+    async fn run_store(proxied: bool) {
         let root = crate::tests::Sandbox::new();
         let base = root.0.join("isolated 测试");
         let mut account = Account::new(crate::model::Contact {
@@ -439,12 +505,19 @@ mod tests {
             }
             false
         }
-        for round in 0..2 {
+        for round in 0..if proxied { 1 } else { 2 } {
             if round != 0 {
                 account.id = crate::model::new_id();
                 unit.profile.bind_account_id = Some(account.id.clone());
             }
-            let started = start(&unit, &account, &base, &exe).await.unwrap();
+            let node = if proxied {
+                Some(crate::proxy::tests::local_node().await)
+            } else {
+                None
+            };
+            let route = node.as_ref().map(|(route, _)| route.clone());
+            unit.proxy = route.as_ref().map(|r| r.id);
+            let started = start(&unit, &account, &base, &exe, route).await.unwrap();
             unit.profile.last_pid = Some(started.pid);
             unit.birth = started.birth;
             println!("verified pid {} and package identity", started.pid);
@@ -452,6 +525,30 @@ mod tests {
                 ensure!(wait_for(&unit, true).await, "no visible main window");
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 ensure!(snapshot(&gui.exe, &data, true)?.matches == vec![started]);
+                if let Some((_, listener)) = node {
+                    // Inspect only the HTTP method. Never forward any traffic.
+                    use tokio::io::AsyncReadExt;
+                    let (mut connection, _) =
+                        tokio::time::timeout(Duration::from_secs(12), listener.accept())
+                            .await
+                            .context("no traffic reached the assigned instance node")??;
+                    let mut method = [0; 8];
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        connection.read_exact(&mut method),
+                    )
+                    .await??;
+                    ensure!(&method == b"CONNECT ", "expected a proxy tunnel");
+                    drop(connection);
+                    // Refuse any speculative connections still queued at our
+                    // dummy upstream before waiting for the Store app to exit.
+                    drop(listener);
+                    let copy = unit.clone();
+                    let path = base.clone();
+                    tokio::task::spawn_blocking(move || stop(&copy, &path)).await??;
+                    ensure!(!running(&unit)?, "test instance did not exit");
+                    return Ok(());
+                }
                 ensure!(ensure_closed(&home).is_err());
                 ensure!(std::fs::read_dir(&home)?.count() > 1);
                 for folder in [&home, &data] {
@@ -462,7 +559,7 @@ mod tests {
                         ensure!(std::fs::read(marker)? == b"persist");
                     }
                 }
-                ensure!(start_desktop(&home, &base, &exe)
+                ensure!(start_desktop(&home, &base, &exe, None)
                     .await
                     .is_err_and(|e| e.to_string().contains("已打开")));
                 let mut other = unit.clone();

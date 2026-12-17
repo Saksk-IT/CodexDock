@@ -1,6 +1,7 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
 use crate::auth::{self, Progress};
 use crate::model::{now, Access, Account, Contact};
+use crate::proxy::{Endpoint, Lease, Route};
 use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -50,9 +51,12 @@ fn find_packaged_cli() -> Option<PathBuf> {
     let cli = root.join("app/resources/codex.exe");
     (cli.is_absolute() && cli.is_file()).then_some(cli)
 }
-fn command(exe: &Path, home: &Path) -> Result<Command> {
+fn command(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Command> {
     std::fs::create_dir_all(home)?;
     let mut cmd = Command::new(exe);
+    if let Some(endpoint) = proxy {
+        endpoint.environment(cmd.as_std_mut());
+    }
     cmd.current_dir(home)
         .env("CODEX_HOME", home)
         .env_remove("OPENAI_API_KEY")
@@ -66,18 +70,20 @@ fn command(exe: &Path, home: &Path) -> Result<Command> {
 }
 
 struct Client {
+    proxy: Option<Endpoint>,
     child: Child,
     lines: Lines<BufReader<ChildStdout>>,
     seq: u32,
 }
 impl Client {
-    async fn open(exe: &Path, home: &Path) -> Result<Self> {
-        let mut child = command(exe, home)?
+    async fn open(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Self> {
+        let mut child = command(exe, home, proxy)?
             .arg("app-server")
             .spawn()
             .context("无法启动官方 Codex 本地进程")?;
         let lines = BufReader::new(child.stdout.take().context("无法读取 Codex 输出")?).lines();
         let mut c = Self {
+            proxy,
             child,
             lines,
             seq: 0,
@@ -150,7 +156,7 @@ impl Client {
         let entry = auth::Entry::parse(url)?;
         worker
             .progress
-            .send(Progress::Ready(entry))
+            .send(Progress::Ready(entry, self.proxy))
             .map_err(|_| anyhow!("授权已取消"))?;
         timeout(auth::TIMEOUT, async {
             loop {
@@ -230,6 +236,7 @@ pub async fn run(
     account: Account,
     job: &Job,
     login: Option<auth::Worker>,
+    route: Option<Route>,
 ) -> Result<Update> {
     let local = matches!(job, Job::Local);
     let home = if local {
@@ -240,6 +247,8 @@ pub async fn run(
     } else {
         account.home(root)
     };
+    let lease = Lease::open(route).await?;
+    let proxy = lease.endpoint();
     // Every task owns a separate app-server child. Never share its stdin,
     // notifications, login listener, or process lifetime with another job.
     if matches!(job, Job::Login) {
@@ -247,7 +256,7 @@ pub async fn run(
         let mut cli = tokio::select! {
             biased;
             _ = &mut worker.cancelled => bail!("已取消授权"),
-            client = Client::open(exe, &home) => client?,
+            client = Client::open(exe, &home, proxy) => client?,
         };
         let mut pending = None;
         let result = tokio::select! {
@@ -270,7 +279,7 @@ pub async fn run(
         let _ = cli.child.kill().await;
         return result;
     }
-    let mut cli = Client::open(exe, &home).await?;
+    let mut cli = Client::open(exe, &home, proxy).await?;
     sync(&mut cli, exe, root, &home, account, job).await
 }
 
@@ -389,7 +398,7 @@ async fn sync(
                     .all(|&w| account.limit(w).is_none_or(|s| s.0 > 0)),
             "额度暂不可用"
         );
-        let output = run_test(exe, home, root, prompt).await?;
+        let output = run_test(exe, home, root, prompt, cli.proxy).await?;
         reply = Some((label.clone(), output));
         note = format!("{label}已完成");
         if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
@@ -423,10 +432,16 @@ async fn sync(
     })
 }
 
-async fn run_test(exe: &Path, home: &Path, root: &Path, prompt: &str) -> Result<String> {
+async fn run_test(
+    exe: &Path,
+    home: &Path,
+    root: &Path,
+    prompt: &str,
+    proxy: Option<Endpoint>,
+) -> Result<String> {
     let dir = root.join("tasks").join(crate::model::new_id());
     std::fs::create_dir_all(&dir)?;
-    let mut child = command(exe, home)?
+    let mut child = command(exe, home, proxy)?
         .current_dir(&dir)
         .args([
             "exec",
@@ -492,7 +507,9 @@ mod tests {
             let exe = cli().unwrap();
             let path = root.0.clone();
             let job =
-                tokio::spawn(async move { run(&exe, &path, account, &Job::Login, worker).await });
+                tokio::spawn(
+                    async move { run(&exe, &path, account, &Job::Login, worker, None).await },
+                );
             timeout(Duration::from_secs(25), async {
                 while !login.poll().unwrap() {
                     assert!(!job.is_finished(), "CLI failed before generating the link");
@@ -517,7 +534,7 @@ mod tests {
     #[ignore = "requires installed Codex CLI"]
     async fn isolated_cli() {
         let tmp = env::temp_dir().join(crate::model::new_id());
-        let mut c = Client::open(&cli().unwrap(), &tmp).await.unwrap();
+        let mut c = Client::open(&cli().unwrap(), &tmp, None).await.unwrap();
         let r = c
             .call("account/read", json!({"refreshToken":false}))
             .await

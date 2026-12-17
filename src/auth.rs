@@ -6,6 +6,7 @@ mod dialog;
 use crate::{
     forms::Form,
     model::{now, Account},
+    proxy::Endpoint,
 };
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use browser::clear_abandoned;
@@ -25,7 +26,7 @@ use windows::Win32::Foundation::HWND;
 
 pub const TIMEOUT: Duration = Duration::from_secs(240);
 pub enum Progress {
-    Ready(Entry),
+    Ready(Entry, Option<Endpoint>),
     Checking,
 }
 
@@ -44,6 +45,7 @@ pub struct Login {
     auto_open: bool,
     root: PathBuf,
     browser: Option<Browser>,
+    proxy: Option<Endpoint>,
     worker: Option<Worker>,
     events: mpsc::Receiver<Progress>,
     callback: async_channel::Sender<Callback>,
@@ -69,6 +71,7 @@ impl Login {
             auto_open,
             root: root.to_owned(),
             browser: None,
+            proxy: None,
             worker: Some(Worker {
                 dialog: Dialog {
                     progress,
@@ -135,7 +138,8 @@ impl Login {
         while let Ok(event) = self.events.try_recv() {
             changed = true;
             match event {
-                Progress::Ready(entry) => {
+                Progress::Ready(entry, proxy) => {
+                    self.proxy = proxy;
                     self.entry = Some(Rc::new(entry));
                     self.deadline = Some(Instant::now() + TIMEOUT);
                     if self.auto_open {
@@ -166,7 +170,7 @@ impl Login {
         ensure!(!self.submitting, "回调已提交");
         let entry = self.entry.as_ref().context("授权链接还未生成")?;
         self.browser = None;
-        self.browser = Some(Browser::open(&self.root, entry.clone())?);
+        self.browser = Some(Browser::open(&self.root, entry.clone(), self.proxy)?);
         Ok(())
     }
     fn submit(&mut self, callback: Callback) -> Result<()> {

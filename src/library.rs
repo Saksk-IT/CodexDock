@@ -595,12 +595,22 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         c.hit(r, ("select", k));
         let edt = if cards { x + cw } else { end };
         let ey = y + if cards { 13. } else { 21. };
+        let proxy = Rect(edt - 90., ey, 27., 26.);
+        c.tile(proxy, "globe", ("accountProxy", k), false);
+        if m.account_proxy(k).is_some() {
+            c.dot(
+                proxy.0 + 21.,
+                ey + 6.,
+                3.,
+                if a.proxy.is_some() { BLUE } else { GREEN },
+            );
+        }
         c.tile(Rect(edt - 63., ey, 27., 26.), "edit", ("edit", k), false);
         c.tile(Rect(edt - 36., ey, 27., 26.), "more", ("more", k), false);
         let dy = if cards { 0. } else { -5. };
         check(c, x + 16., y + 17. + dy, selected, ("select", k));
         let email = m.account_label(k);
-        let name_w = if cards { cw - 108. } else { width * 0.31 - 48. };
+        let name_w = if cards { cw - 135. } else { width * 0.31 - 48. };
         c.t(x + 41., y + 13. + dy, name_w, &email, 13, INK, false);
         c.hit(Rect(x + 39., y + 13. + dy, name_w, 26.), ("more", k));
         if cards {
@@ -620,7 +630,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
                 Rect(
                     qx,
                     y + if a.active() { 6. } else { 16. },
-                    end - qx - 83.,
+                    end - qx - 101.,
                     if a.active() { 59. } else { 37. },
                 ),
                 a,
