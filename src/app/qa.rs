@@ -29,6 +29,60 @@ fn wait(a: &mut App, done: impl Fn(&App) -> bool) {
 }
 
 impl App {
+    pub(crate) fn verify_rules(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+        let has = |a: &App, action: Action| a.canvas.hits.iter().any(|(_, k)| *k == action);
+        for key in [
+            "switchAlert",
+            "changeRule",
+            "copyRulePrompt",
+            "viewCandidates",
+            "refresh",
+        ] {
+            assert!(has(self, (key, 0)), "{key}");
+        }
+        assert_eq!(self.data.available(0), [3, 6, 7, 8]);
+        self.act(("viewCandidates", 0));
+        let contents = self.form.as_ref().unwrap().values().unwrap();
+        for (k, a) in self.data.accounts.iter().enumerate() {
+            assert_eq!(
+                contents[0].contains(&a.contact.email),
+                [3, 6, 7, 8].contains(&k)
+            );
+        }
+        self.dismiss();
+        self.act(("scope", 1));
+        self.draw().unwrap();
+        assert!(!has(self, ("inherit", 0)) && has(self, ("pick", 0)));
+        self.act(("switchAlert", 0));
+        assert!(self.data.rule(0).enabled && !self.data.global.enabled);
+        self.act(("changeRule", 0));
+        let mut values = self.form.as_ref().unwrap().values().unwrap();
+        values[0] = "76".into();
+        values[1] = "66".into(); // Every fixture has exactly 66% weekly quota.
+        values[2] = "继续检查上次的测试结果".into();
+        self.submit(("changeRule", 0), values).unwrap();
+        self.dismiss();
+        snapshot(self, "automation-instance");
+        assert!(has(self, ("inherit", 0)) && !has(self, ("pick", 1)));
+        assert!(self.data.rule(0).hit(&self.data.accounts[0]));
+        assert_eq!(self.data.global.hourly, 5);
+        let saved = Store::open(&self.root).unwrap().read().unwrap();
+        assert_eq!(saved.rule(0).prompt, "继续检查上次的测试结果");
+        assert!(saved.available(0).is_empty() && !saved.available(1).is_empty());
+        assert!(!has(self, ("viewCandidates", 0)));
+        self.act(("scope", 0));
+        self.draw().unwrap();
+        assert!(!has(self, ("pick", 0)) && has(self, ("pick", 1)));
+        self.act(("pick", 1));
+        assert!(matches!(self.popup, Some(Popup::Pick(1))));
+        self.dismiss();
+        self.act(("scope", 1));
+        self.act(("inherit", 0));
+        assert!(self.data.units[0].custom.is_none() && !self.data.rule(0).enabled);
+        assert_eq!(self.data.rule(0).prompt, self.data.global.prompt);
+        assert!(self.idle());
+    }
+
     pub(crate) fn verify_parallel_tasks(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let exe = self.root.join("fixture.exe");
         assert!(Command::new("rustc")
@@ -150,6 +204,14 @@ impl App {
                 && homes[2].join("exec.pid").exists()
                 && homes[0].join("server.pid").exists()
         });
+        assert_eq!(
+            fs::read_to_string(homes[1].join("exec.prompt")).unwrap(),
+            "ciallo"
+        );
+        assert_eq!(
+            fs::read_to_string(homes[2].join("exec.prompt")).unwrap(),
+            PELICAN
+        );
         let pid = |k: usize| {
             fs::read_to_string(homes[k].join(if [1, 2].contains(&k) {
                 "exec.pid"
@@ -213,6 +275,22 @@ impl App {
         fs::remove_file(homes[0].join("hold-read")).unwrap();
         wait(self, |a| a.idle());
         assert_eq!(self.data.accounts[0].limit(false).unwrap().0, 100);
+        // The fresh read can disagree with the selectable cached snapshot.
+        fs::write(homes[0].join("future-reset"), "").unwrap();
+        self.act(("nav", 3));
+        assert!(self.data.accounts[0].can_wake());
+        self.act(("select", 0));
+        self.act(("send", 0));
+        self.act(("submit", 0));
+        wait(self, |a| a.idle());
+        assert!(!homes[0].join("exec.pid").exists());
+        let a = &self.data.accounts[0];
+        assert!(!a.can_wake());
+        let (label, _, out) = self.db.last(&a.id).unwrap().unwrap();
+        assert_eq!(label, "提前唤醒");
+        assert!(out.contains("重置时间未到") && out.contains("未发送消息"));
+        fs::remove_file(homes[0].join("future-reset")).unwrap();
+        self.act(("nav", 1));
         fs::write(homes[3].join("deny"), "").unwrap();
         self.act(("login", 3));
         wait(self, |a| a.idle());

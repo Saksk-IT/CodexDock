@@ -457,6 +457,32 @@ fn profile_session(a: &Account, root: &Path) -> Result<Option<Session>> {
     Ok(Some(session))
 }
 
+/// Only the already verified, local native login travels between homes.
+/// Preserve the original encoding and any fields understood by newer clients.
+pub(crate) fn checked_login(a: &Account, root: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    let raw = Zeroizing::new(
+        fs::read(a.home(root).join("auth.json"))
+            .context("找不到已验证的账号登录文件，请重新授权")?,
+    );
+    let v: Value = serde_json::from_slice(&raw).context("无法解析账号登录文件")?;
+    let (session, workspace) = read_session(&v)?.context("未找到可用的账号登录信息")?;
+    check_profile(a, &session, &workspace)?;
+    Ok(raw)
+}
+
+// Native renderer storage key, following Cockpit Tools' renderer_project_owner_from_auth.
+// This is a lookup key for local preferences, never proof of authorization.
+pub(crate) fn renderer_owner(bytes: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let auth: Value = serde_json::from_slice(bytes).ok()?;
+    let payload = decode_jwt_payload_value(auth["tokens"]["access_token"].as_str()?)?;
+    let claims = &payload["https://api.openai.com/auth"];
+    let user = read_json_string(claims, &["user_id", "chatgpt_user_id"])?;
+    let workspace = read_json_string(claims, &["chatgpt_account_id", "account_id"])?;
+    let identity = serde_json::to_vec(&[user, workspace]).ok()?;
+    Some(format!("{:x}", Sha256::digest(identity)))
+}
+
 fn check_profile(a: &Account, session: &Session, identity: &Workspace) -> Result<()> {
     let (id, access) = hints(&session.tokens);
     let mail = read_json_string(&id, EMAIL)

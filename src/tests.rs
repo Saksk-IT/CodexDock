@@ -51,6 +51,37 @@ fn exclusive_binding_and_reopen() {
     m.assign(1, Some(0)).unwrap();
 }
 #[test]
+fn wake_requires_full_quota_and_no_future_reset() {
+    let mut a = account(1);
+    let future = now() + 3600;
+    a.quota.as_mut().unwrap().hourly_reset_time = Some(future);
+    assert_eq!(a.limit(false), Some((100, Some(future))));
+    assert_eq!(a.wake_blocker(), Some(("5 小时重置时间未到", Some(future))));
+    assert!(!a.can_wake());
+    a.quota.as_mut().unwrap().weekly_percentage = 0;
+    assert_eq!(
+        a.wake_blocker(),
+        Some(("周额度已用完", a.limit(true).unwrap().1))
+    );
+    a.contact.tags.push("降智".into());
+    assert_eq!(a.wake_blocker(), Some(("已标记降智", None)));
+    a.contact.tags.clear();
+    a.quota.as_mut().unwrap().weekly_percentage = 37;
+    a.quota.as_mut().unwrap().hourly_reset_time = Some(now() - 1);
+    assert!(a.can_wake());
+    a.quota.as_mut().unwrap().hourly_reset_time = None;
+    assert!(a.can_wake());
+    a.allowed = Some(false);
+    assert_eq!(a.wake_blocker(), Some(("普通请求不可用", None)));
+    a.allowed = Some(true);
+    a.quota.as_mut().unwrap().hourly_percentage = 99;
+    assert_eq!(a.wake_blocker(), Some(("5 小时额度未满", None)));
+    a.quota.as_mut().unwrap().hourly_percentage = 0;
+    assert_eq!(a.wake_blocker(), Some(("5 小时额度已用完", None)));
+    a.quota = None;
+    assert!(!a.can_wake());
+}
+#[test]
 fn blocked_candidates() {
     let mut m = Model::fresh();
     m.accounts = (0..6).map(account).collect();
@@ -187,13 +218,34 @@ fn native_window_and_controls() {
         assert_eq!(a.canvas.which(994., 595.), Some(("pick", 2)));
         assert!(GetClassLongPtrW(hwnd, GCLP_HICON) != 0);
         assert!(GetClassLongPtrW(hwnd, GCLP_HICONSM) != 0);
+        let restart = ("restartUpdate", 0);
+        assert_eq!(a.canvas.which(872., 29.), Some(("caption", 0)));
+        a.updater = update::Updater::with_test_update(&t.0);
+        snapshot(&mut a, "update-ready");
+        assert_eq!(a.canvas.which(872., 29.), Some(restart));
+        assert_eq!(a.canvas.which(962., 29.), Some(("interval", 0)));
+        a.tasks.push("test".into(), codex::Job::Refresh);
+        a.act(restart);
+        assert!(!a.updater.restart);
+        a.tasks = Default::default();
+        a.act(restart);
+        assert!(a.updater.restart);
+        let mut msg = MSG::default();
+        assert!(PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
+        a.updater.restart = false;
+        a.act(("interval", 0));
+        snapshot(&mut a, "update-settings-ready");
+        assert_eq!(a.canvas.which(872., 29.), Some(("caption", 0)));
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == restart));
+        a.act(("autoUpdate", 0));
+        a.act(restart);
+        assert!(!a.updater.ready() && !a.updater.restart);
+        assert!(!PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
+        assert!(!a.data.updates.automatic);
+        a.dismiss();
         a.act(("interval", 0));
         snapshot(&mut a, "update-settings");
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
-        a.act(("autoUpdate", 0));
-        a.act(("submit", 0));
-        assert!(!a.data.updates.automatic);
-        a.act(("interval", 0));
         a.act(("autoUpdate", 0));
         a.act(("submit", 0));
         assert!(Store::open(&t.0).unwrap().read().unwrap().updates.automatic);
@@ -333,7 +385,9 @@ fn native_window_and_controls() {
         for i in 1..6 {
             a.act(("nav", i));
             snapshot(&mut a, &format!("page{i}"));
-            if i == 3 || i == 4 {
+            if i == 2 {
+                a.verify_rules(snapshot);
+            } else if i == 3 || i == 4 {
                 assert!(a
                     .canvas
                     .hits
@@ -345,11 +399,31 @@ fn native_window_and_controls() {
                 a.act((if i == 3 { "all" } else { "reserve" }, 0));
                 if i == 3 {
                     assert_eq!(a.selected.iter().copied().collect::<Vec<_>>(), [7]);
+                    snapshot(&mut a, "wake-selected");
+                    assert!(a.canvas.hits.iter().any(|(_, key)| *key == ("send", 0)));
                 } else {
                     assert_eq!(a.selected.len(), 5);
                 }
                 a.act(("send", 0));
                 assert_eq!(a.form.as_ref().unwrap().key.0, "send");
+                if i == 3 {
+                    assert_eq!(a.form.as_ref().unwrap().values().unwrap(), ["ciallo"]);
+                    // A refresh while the dialog is open must never silently
+                    // change the set of recipients that the user confirmed.
+                    a.data.accounts[7].quota.as_mut().unwrap().hourly_reset_time = Some(now() + 60);
+                    a.draw().unwrap();
+                    a.act(("submit", 0));
+                    assert!(!a.form.as_ref().unwrap().error.is_empty() && a.idle());
+                    a.dismiss();
+                    snapshot(&mut a, "wake-blocked");
+                    assert!(a.selected.is_empty());
+                    assert!(!a
+                        .canvas
+                        .hits
+                        .iter()
+                        .any(|(_, (key, _))| { matches!(*key, "all" | "send" | "select") }));
+                    a.data.accounts[7].quota.as_mut().unwrap().hourly_reset_time = None;
+                }
                 a.dismiss();
                 assert!(a.idle());
             } else if i == 5 {
@@ -379,6 +453,27 @@ fn native_window_and_controls() {
         a.dismiss();
         a.verify_parallel_tasks(snapshot);
         a.act(("nav", 0));
+        let old_home = a.data.accounts[1].home(&t.0);
+        std::fs::create_dir_all(old_home.join("desktop")).unwrap();
+        a.act(("options", 0));
+        a.draw().unwrap();
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("recover", 0)));
+        a.act(("recover", 0));
+        snapshot(&mut a, "recover");
+        assert_eq!(a.old_profiles.len(), 1);
+        a.act(("chooseRestore", 0));
+        assert_eq!(a.form.as_ref().unwrap().key, ("queueRestore", 0));
+        a.act(("submit", 0));
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert_eq!(
+            saved.units[0].restore_from.unwrap().to_string(),
+            saved.accounts[1].id
+        );
+        assert_ne!(saved.units[0].home(&t.0), old_home);
+        a.act(("cancelRestore", 0));
+        assert!(Store::open(&t.0).unwrap().read().unwrap().units[0]
+            .restore_from
+            .is_none());
         a.act(("editUnit", 0));
         a.act(("submit", 0));
         assert!(a.form.is_none());
@@ -447,6 +542,7 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     let mut data = json!(a);
     data.as_object_mut().unwrap().remove("workspace");
     let mut unit = Unit::new(2, "旧实例".into(), None);
+    unit.profile.user_data_dir = unit.profile.id.clone();
     unit.profile.bind_account_id = Some(a.id.clone());
     old.execute(
         "INSERT INTO settings VALUES('prefs',?)",
@@ -472,6 +568,7 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     assert_eq!(m.owner(0), Some(0));
     assert_eq!(m.accounts[0].id, a.id);
     assert_eq!(m.units[0].profile.name, "旧实例");
+    assert_eq!(m.units[0].home(&t.0), a.home(&t.0));
     db.save(&m).unwrap();
     drop(db);
     let mut db = Store::open(&t.0).unwrap();

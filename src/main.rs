@@ -202,6 +202,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             WM_CLOSE if a.operating() => {
+                a.updater.restart = false;
                 a.toast("操作正在进行，请稍候");
             }
             WM_CLOSE => {
@@ -312,11 +313,14 @@ unsafe fn run() -> anyhow::Result<()> {
     let _ = UpdateWindow(hwnd);
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-        if msg.message == WM_KEYDOWN && msg.hwnd != hwnd && msg.wParam.0 == 27 {
+        if msg.message == WM_KEYDOWN && msg.wParam.0 == 27 && IsChild(hwnd, msg.hwnd).as_bool() {
             let _ = PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
             continue;
         }
-        if msg.message == WM_KEYDOWN && msg.wParam.0 == 9 && IsDialogMessageW(hwnd, &msg).as_bool()
+        if msg.message == WM_KEYDOWN
+            && msg.wParam.0 == 9
+            && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool())
+            && IsDialogMessageW(hwnd, &msg).as_bool()
         {
             continue;
         }

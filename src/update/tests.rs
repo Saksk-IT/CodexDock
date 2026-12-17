@@ -21,21 +21,73 @@ fn fixture(dir: &Path, version: &str) -> (String, Manifest, Vec<u8>) {
     (STANDARD.encode(signing.verifying_key().as_bytes()), m, data)
 }
 
+impl Updater {
+    pub(crate) fn with_test_update(root: &Path) -> Self {
+        let dir = root.join("test-releases");
+        let mut next = Version::parse(VERSION).unwrap();
+        next.patch += 1;
+        let (key, _, _) = fixture(&dir, &next.to_string());
+        let (tx, rx) = mpsc::channel();
+        tx.send(check(Feed::Folder(dir), &key, VERSION)).unwrap();
+        let mut updater = Self {
+            job: Some(rx),
+            ..Self::default()
+        };
+        assert_eq!(updater.tick(root, &Settings::default()), Some(true));
+        assert!(updater.ready());
+        updater
+    }
+}
+
 #[test]
 fn accepts_only_signed_increasing_versions_and_keeps_backup() {
     let t = Sandbox::new();
     let dir = t.0.join("releases");
     let (key, _, data) = fixture(&dir, "0.10.0");
     let probe = |v| check(Feed::parse(&t.0, "").unwrap(), &key, v);
-    assert!(probe("0.11.0").unwrap().is_none());
-    assert!(probe("0.10.0").unwrap().is_none());
-    let release = probe("0.9.0").unwrap().unwrap();
+    for current in ["0.11.0", "0.10.0"] {
+        assert!(
+            matches!(probe(current).unwrap(), Check::NoUpdate(v) if v == Version::new(0, 10, 0))
+        );
+    }
+    let Check::Available(release) = probe("0.9.0").unwrap() else {
+        panic!("expected an upgrade");
+    };
     let exe = t.0.join("CodexDock.exe");
     fs::write(&exe, b"previous").unwrap();
     assert!(install(&exe, &release, &key, "0.10.0").is_err());
     let old = install(&exe, &release, &key, "0.9.0").unwrap();
     assert_eq!(fs::read(old).unwrap(), b"previous");
     assert_eq!(fs::read(&exe).unwrap(), data);
+}
+
+#[test]
+#[ignore = "set CODEXDOCK_TEST_FROM_VERSION to an earlier version in the local release folder"]
+fn local_release_upgrades_a_copy_and_keeps_the_original() {
+    let from = std::env::var("CODEXDOCK_TEST_FROM_VERSION").unwrap();
+    let version = Version::parse(&from).unwrap();
+    let root = crate::root().unwrap();
+    let feed = || Feed::parse(&root, "").unwrap();
+    let Check::Available(release) = check(feed(), KEY, &from).unwrap() else {
+        panic!("the default update source has no upgrade for v{version}");
+    };
+    assert_eq!(release.manifest.version, VERSION);
+    let file = format!("{}-{version}.exe", manifest::TARGET);
+    let prior = feed().read(&file, manifest::MAX_EXE).unwrap();
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(&sandbox.0).unwrap();
+    let exe = sandbox.0.join("CodexDock.exe");
+    fs::write(&exe, &prior).unwrap();
+    let backup = install(&exe, &release, KEY, &from).unwrap();
+    assert_eq!(fs::read(backup).unwrap(), prior);
+    release
+        .manifest
+        .verify_exe(&fs::read(exe).unwrap())
+        .unwrap();
+    assert!(matches!(
+        check(feed(), KEY, VERSION).unwrap(),
+        Check::NoUpdate(_)
+    ));
 }
 
 #[test]

@@ -17,7 +17,7 @@ const BUTTONS: [(&str, &str); 4] = [
     ("close", "close"),
 ];
 
-pub fn title(c: &mut Canvas, page: usize, zoomed: bool) {
+pub fn title(c: &mut Canvas, page: usize, zoomed: bool, update_ready: bool) {
     let l = -c.left;
     let right = WIDTH + c.left;
     let width = right - l;
@@ -49,6 +49,15 @@ pub fn title(c: &mut Canvas, page: usize, zoomed: bool) {
             c.fill(Rect(x + 1., 56., w - 2., 1.), BLUE, 0.);
         }
         x += w + (width * 0.02).clamp(12., 26.);
+    }
+    if update_ready {
+        c.action(
+            Rect(right - 310., 13., 124., 32.),
+            "refresh",
+            "重启并更新",
+            ("restartUpdate", 0),
+            true,
+        );
     }
     c.fill(Rect(right - 131., 21., 1., 16.), LINE, 0.);
     for ((key, icon), offset) in BUTTONS.iter().zip([174., 119., 82., 45.]) {

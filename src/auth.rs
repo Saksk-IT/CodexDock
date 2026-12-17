@@ -1,4 +1,5 @@
 //! One local OAuth listener. Only the active dialog can send to this attempt.
+mod browser;
 mod callback;
 mod credentials;
 mod dialog;
@@ -6,12 +7,16 @@ use crate::{
     forms::Form,
     model::{now, Account},
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+pub(crate) use browser::clear_abandoned;
+use browser::Browser;
 use callback::Callback;
 pub use callback::Entry;
-use credentials::{copy, Credentials};
+pub(crate) use credentials::copy;
+use credentials::Credentials;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
+    rc::Rc,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -37,13 +42,15 @@ pub struct Login {
     pub id: String,
     email: String,
     auto_open: bool,
+    root: PathBuf,
+    browser: Option<Browser>,
     worker: Option<Worker>,
     events: mpsc::Receiver<Progress>,
     callback: async_channel::Sender<Callback>,
     cancel: Option<oneshot::Sender<()>>,
     private: Credentials,
     private_error: bool,
-    entry: Option<Entry>,
+    entry: Option<Rc<Entry>>,
     deadline: Option<Instant>,
     submitting: bool,
     checking: bool,
@@ -52,7 +59,7 @@ pub struct Login {
 }
 
 impl Login {
-    pub fn new(account: &Account, auto_open: bool) -> Self {
+    pub fn new(account: &Account, auto_open: bool, root: &Path) -> Self {
         let (progress, events) = mpsc::channel();
         let (callback, input) = async_channel::channel(1);
         let (cancel, cancelled) = oneshot::channel();
@@ -60,6 +67,8 @@ impl Login {
             id: account.id.clone(),
             email: account.contact.email.clone(),
             auto_open,
+            root: root.to_owned(),
+            browser: None,
             worker: Some(Worker {
                 dialog: Dialog {
                     progress,
@@ -95,6 +104,7 @@ impl Login {
         self.worker.take()
     }
     pub fn cancel(&mut self) {
+        self.browser = None;
         if let Some(signal) = self.cancel.take() {
             let _ = signal.send(());
         }
@@ -114,6 +124,7 @@ impl Login {
         assert!(self.callback.try_send(cb).is_ok());
     }
     pub fn failed(&mut self, message: String) {
+        self.browser = None;
         self.entry = None;
         self.deadline = None;
         self.hint = None;
@@ -125,34 +136,46 @@ impl Login {
             changed = true;
             match event {
                 Progress::Ready(entry) => {
-                    self.entry = Some(entry);
+                    self.entry = Some(Rc::new(entry));
                     self.deadline = Some(Instant::now() + TIMEOUT);
                     if self.auto_open {
                         self.open()?;
                     }
                 }
                 Progress::Checking => {
+                    self.browser = None;
                     self.entry = None;
                     self.deadline = None;
                     self.checking = true;
                 }
             }
         }
+        if let Some(event) = self.browser.as_ref().and_then(Browser::poll) {
+            self.browser = None;
+            self.hint = None;
+            changed = true;
+            match event {
+                browser::Event::Closed => {}
+                browser::Event::Redirect(callback) => self.submit(callback)?,
+                browser::Event::Error(message) => bail!(message),
+            }
+        }
         Ok(changed)
     }
-    fn open(&self) -> Result<()> {
-        let url = &self.entry.as_ref().context("授权链接还未生成")?.url;
-        let edge = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        ]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
-        .context("未找到 Edge，请复制授权链接到浏览器打开")?;
-        std::process::Command::new(edge)
-            .args(["--inprivate", "--new-window", url.as_str()])
-            .spawn()
-            .context("无法打开 Edge，请复制授权链接到浏览器打开")?;
+    fn open(&mut self) -> Result<()> {
+        ensure!(!self.submitting, "回调已提交");
+        let entry = self.entry.as_ref().context("授权链接还未生成")?;
+        self.browser = None;
+        self.browser = Some(Browser::open(&self.root, entry.clone())?);
+        Ok(())
+    }
+    fn submit(&mut self, callback: Callback) -> Result<()> {
+        ensure!(!self.submitting, "回调已提交");
+        self.callback
+            .try_send(callback)
+            .map_err(|_| anyhow::anyhow!("授权已结束，请重新授权"))?;
+        self.submitting = true;
+        self.browser = None;
         Ok(())
     }
     pub fn action(&mut self, key: &str, owner: HWND, form: &mut Form) -> Result<()> {
@@ -189,21 +212,24 @@ impl Login {
             }
             "openAuth" => {
                 self.open()?;
-                "已请求打开 Edge 无痕窗口"
+                "正在打开内置浏览器，本次使用独立会话。"
+            }
+            "focusAuth" => {
+                return self
+                    .browser
+                    .as_ref()
+                    .context("请重新打开内置浏览器。")?
+                    .focus();
             }
             "pasteCallback" => {
                 form.paste();
                 return Ok(());
             }
             "submit" => {
-                ensure!(!self.submitting, "回调已提交");
                 let entry = self.entry.as_ref().context("请先获取授权链接")?;
                 let input = zeroize::Zeroizing::new(form.values()?);
                 let cb = entry.callback(&input[0])?;
-                self.callback
-                    .try_send(cb)
-                    .map_err(|_| anyhow::anyhow!("授权已结束，请重新授权"))?;
-                self.submitting = true;
+                self.submit(cb)?;
                 form.clear_input();
                 "已提交回调链接"
             }

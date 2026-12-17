@@ -75,118 +75,12 @@ fn plan(a: &Account) -> String {
         format!("{plan} · {} 到期", a.contact.until)
     }
 }
-#[path = "library.rs"]
-mod library;
-fn rules(c: &mut Canvas, m: &Model, top: f32, scope: Option<usize>) -> f32 {
-    c.t(26., top + 23., 220., "自动化设置", 23, INK, true);
-    c.panel(Rect(
-        26.,
-        top + 73.,
-        254.,
-        (62. * (m.units.len() + 1) as f32 + 24.).max(273.),
-    ));
-    for j in 0..=m.units.len() {
-        let text = if j == 0 {
-            "全局规则".into()
-        } else {
-            format!(
-                "{:02}   {}",
-                m.units[j - 1].number,
-                m.units[j - 1].profile.name
-            )
-        };
-        c.button(
-            Rect(38., top + 85. + j as f32 * 62., 230., 51.),
-            &text,
-            ("scope", j),
-            if j == scope.map(|i| i + 1).unwrap_or(0) {
-                3
-            } else {
-                4
-            },
-        );
-    }
-    let r = scope.map(|i| m.rule(i)).unwrap_or(&m.global);
-    let y = top + 73.;
-    c.panel(Rect(298., y, 796., 214.));
-    c.t(325., y + 17., 460., "额度提醒与切号候选", 18, INK, true);
-    c.button(
-        Rect(958., y + 17., 108., 34.),
-        if r.enabled {
-            "提醒已开启"
-        } else {
-            "开启提醒"
-        },
-        ("switchAlert", 0),
-        if r.enabled { 3 } else { 0 },
-    );
-    c.t(
-        325.,
-        y + 54.,
-        730.,
-        "任一窗口达到阈值时显示推荐账号。切换需要本人确认，已标记降智的账号不参与推荐。",
-        14,
-        SUB,
-        false,
-    );
-    for (i, label) in ["5 小时剩余", "周额度剩余"].iter().enumerate() {
-        let x = 325. + i as f32 * 375.;
-        c.fill(Rect(x, y + 96., 360., 58.), BG, 9.);
-        c.t(x + 19., y + 16. + 96., 177., label, 14, SUB, true);
-        c.right(
-            x + 190.,
-            y + 112.,
-            146.,
-            &format!("≤ {}%", if i == 0 { r.hourly } else { r.weekly }),
-            20,
-            INK,
-            true,
-        )
-    }
-    let custom = scope.is_some_and(|i| m.units[i].custom.is_some());
-    c.t(
-        325.,
-        y + 169.,
-        484.,
-        if custom {
-            "仅应用于当前实例"
-        } else {
-            "跟随全局规则"
-        },
-        13,
-        SUB,
-        false,
-    );
-    if custom {
-        c.button(
-            Rect(927., y + 163., 136., 34.),
-            "恢复全局规则",
-            ("inherit", scope.unwrap()),
-            4,
-        )
-    }
-    c.panel(Rect(298., y + 231., 796., 185.));
-    c.t(325., y + 250., 400., "会话续跑提示词", 17, INK, true);
-    c.wrap(Rect(325., y + 294., 719., 64.), &r.prompt, 14, INK);
-    c.t(
-        325.,
-        y + 368.,
-        495.,
-        "当前仅保存提示词，未启用跨账号自动发送。",
-        13,
-        SUB,
-        false,
-    );
-    c.button(
-        Rect(922., y + 362., 141., 35.),
-        "编辑规则",
-        ("changeRule", 0),
-        1,
-    );
-    (y + 439.).max(top + 125. + 62. * (m.units.len() + 1) as f32)
-}
 #[path = "activity.rs"]
 mod activity;
+#[path = "automation.rs"]
+mod automation;
+#[path = "library.rs"]
+mod library;
 fn box_head(c: &mut Canvas, w: f32, h: f32, title: &str) -> (f32, f32) {
     let x = (WIDTH - w) / 2.;
     let y = (c.height - h) / 2.;
@@ -494,6 +388,12 @@ fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: u
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
         let visible = self.visible_accounts();
+        // A quota refresh can invalidate a selection. While confirming, preserve
+        // the original set so submit() rejects any change in the intended batch.
+        if self.page == 3 && self.form.is_none() && !self.selected.is_empty() {
+            self.selected
+                .retain(|k| visible.binary_search(k).is_ok() && self.data.accounts[*k].can_wake());
+        }
         let auth_visible = self.auth_visible();
         let c = &mut self.canvas;
         let m = &self.data;
@@ -520,7 +420,7 @@ impl App {
                     tag: &self.tag_filter,
                 },
             ),
-            2 => rules(c, m, top, self.scope),
+            2 => automation::draw(c, m, top, self.scope),
             3 => activity::wake(c, m, top, &visible, &self.selected),
             4 => activity::tests(c, m, top, &visible, &self.selected, self.tests, &self.last),
             _ => activity::usage(c, m, top, self.week),
@@ -544,11 +444,15 @@ impl App {
                 2.5,
             )
         }
-        crate::frame::title(c, self.page, unsafe {
-            windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool()
-        });
+        let modal = self.form.is_some() || self.popup.is_some();
+        crate::frame::title(
+            c,
+            self.page,
+            unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool() },
+            self.updater.ready() && !modal,
+        );
         workspace::footer(c, m, foot, &self.tasks);
-        if self.form.is_some() || self.popup.is_some() {
+        if modal {
             c.hits.retain(|(_, action)| {
                 crate::frame::is_system(Some(*action)) || action.0 == "caption"
             });
@@ -641,6 +545,11 @@ impl App {
                     if u.bound().is_some() {
                         actions.push(("解除账号绑定", "release", 0))
                     }
+                    actions.push(if u.restore_from.is_some() {
+                        ("取消恢复旧数据", "cancelRestore", 0)
+                    } else {
+                        ("找回旧实例数据", "recover", 0)
+                    });
                     actions.push(("删除实例", "removeUnit", 2));
                     menu(
                         c,
@@ -656,6 +565,34 @@ impl App {
                         actions,
                         i,
                     )
+                }
+                Popup::Recover(i) => {
+                    let n = self.old_profiles.len();
+                    let title = format!("为「{}」找回旧数据", m.units[i].profile.name);
+                    let (x, y) = box_head(c, 626., 126. + 50. * n.clamp(1, 8) as f32, &title);
+                    c.t(
+                        x + 24.,
+                        y + 74.,
+                        582.,
+                        "按会话时间和原账号选择目录。确认后将在下次启动时使用。",
+                        13,
+                        SUB,
+                        false,
+                    );
+                    self.sheet_end = 50. * n.saturating_sub(8) as f32;
+                    self.sheet = self.sheet.min(self.sheet_end);
+                    c.clip(Rect(x + 20., y + 108., 586., 400.));
+                    for (j, (_, label)) in self
+                        .old_profiles
+                        .iter()
+                        .enumerate()
+                        .skip((self.sheet / 50.) as usize)
+                        .take(9)
+                    {
+                        let row = Rect(x + 24., y + 110. + j as f32 * 50. - self.sheet, 578., 42.);
+                        c.button(row, label, ("chooseRestore", j), 0);
+                    }
+                    c.pop();
                 }
                 Popup::More(k) => {
                     let a = &m.accounts[k];
@@ -748,7 +685,7 @@ impl App {
                             "确认未由其他实例占用",
                             &a.contact.email,
                             "核对独立目录并等待进程退出",
-                            "同步本地独占绑定",
+                            "保留实例目录，同步登录信息",
                             if o.run && o.step == 6 {
                                 confirmed.as_deref().unwrap_or("进程已退出")
                             } else if o.run && u.profile.launch_mode == InstanceLaunchMode::App {

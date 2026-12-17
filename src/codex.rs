@@ -372,10 +372,15 @@ async fn sync(
     } = job
     {
         if *wake {
-            ensure!(
-                account.can_wake(),
-                "该账号已开始计时或额度不可用，本次没有发送"
-            );
+            if let Some((reason, _)) = account.wake_blocker() {
+                // Keep the fresh quota snapshot so the row also explains the skip.
+                let note = format!("已跳过唤醒 · {reason}，未发送消息");
+                return Ok(Update {
+                    account,
+                    reply: Some((label.clone(), note.clone())),
+                    note,
+                });
+            }
         }
         ensure!(
             account.allowed != Some(false)
@@ -482,7 +487,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            let mut login = auth::Login::new(&account, false);
+            let mut login = auth::Login::new(&account, false, &root.0);
             let worker = login.take_worker();
             let exe = cli().unwrap();
             let path = root.0.clone();

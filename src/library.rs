@@ -511,7 +511,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         );
         c.center(
             Rect(l, start + 115., width, 34.),
-            "OAuth 无痕浏览器   ·   JSON 或本机账号   ·   临时邮箱列表",
+            "内置浏览器授权   ·   JSON 或本机账号   ·   临时邮箱列表",
             13,
             SUB,
             false,

@@ -3,6 +3,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
+mod binding;
 pub struct Store(Connection);
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
@@ -47,6 +48,14 @@ impl Store {
         )? {
             store.save(&Model::fresh())?;
         }
+        store.recover_binding(root)?;
+        if store.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM units WHERE json_extract(data, '$.profile.userDataDir') = id)",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            let upgraded = store.read()?;
+            store.save(&upgraded)?;
+        }
         Ok(store)
     }
     pub fn read(&self) -> Result<Model> {
@@ -61,12 +70,17 @@ impl Store {
         }
         let mut u = self.0.prepare("SELECT data FROM units ORDER BY rowid")?;
         for s in u.query_map([], |r| r.get::<_, String>(0))? {
-            m.units.push(serde_json::from_str(&s?)?)
+            let mut unit: Unit = serde_json::from_str(&s?)?;
+            unit.adopt_legacy_home();
+            m.units.push(unit);
         }
         m.validate()?;
         Ok(m)
     }
     pub fn save(&mut self, m: &Model) -> Result<()> {
+        self.persist(m, false)
+    }
+    fn persist(&mut self, m: &Model, finish_binding: bool) -> Result<()> {
         m.validate()?;
         let tx = self.0.transaction()?;
         tx.execute("DELETE FROM units", [])?;
@@ -96,6 +110,9 @@ impl Store {
             "INSERT OR REPLACE INTO settings VALUES('prefs',?)",
             [serde_json::to_string(&prefs)?],
         )?;
+        if finish_binding {
+            tx.execute("DELETE FROM settings WHERE name='binding-undo'", [])?;
+        }
         tx.commit()?;
         Ok(())
     }

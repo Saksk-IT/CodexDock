@@ -23,6 +23,7 @@ mod qa;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
     Options(usize),
+    Recover(usize),
     Pick(usize),
     More(usize),
     Progress,
@@ -51,6 +52,7 @@ pub struct App {
     pub end: f32,
     pub popup: Option<Popup>,
     pub picked: Option<usize>,
+    pub old_profiles: Vec<(uuid::Uuid, String)>,
     pub sheet: f32,
     pub sheet_end: f32,
     pub form: Option<Form>,
@@ -81,6 +83,7 @@ pub struct App {
 impl App {
     pub fn open(hwnd: HWND, canvas: Canvas, root: PathBuf) -> Result<Self> {
         let db = Store::open(&root)?;
+        crate::auth::clear_abandoned(&root);
         let data = db.read()?;
         let (tx, rx) = channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -97,6 +100,7 @@ impl App {
             scroll: 0.,
             end: 0.,
             picked: None,
+            old_profiles: Vec::new(),
             sheet: 0.,
             sheet_end: 0.,
             popup: None,
@@ -179,7 +183,17 @@ impl App {
         } else {
             self.data.accounts[k].id.clone()
         };
-        if matches!(job, Job::Refresh) && self.op.as_ref().is_some_and(|p| p.k == k && p.step < 6) {
+        if matches!(job, Job::Refresh)
+            && self.op.as_ref().is_some_and(|p| {
+                p.step < 6
+                    && p.failure.is_empty()
+                    && (p.k == k
+                        || p.was.as_deref() == Some(&id)
+                        || self.data.units[p.i]
+                            .restore_from
+                            .is_some_and(|u| u.to_string() == id))
+            })
+        {
             return;
         }
         self.tasks.push(id, job);
@@ -447,6 +461,14 @@ impl App {
         );
         ensure!(a.can_verify(), "请先在账号库完成授权");
         let u = &self.data.units[i];
+        ensure!(
+            !u.bound()
+                .is_some_and(|id| self.tasks.contains(Kind::Login, id))
+                && !u
+                    .restore_from
+                    .is_some_and(|id| self.tasks.contains(Kind::Login, &id.to_string())),
+            "请先完成或取消关联账号的授权"
+        );
         let title = if u.bound() != Some(&a.id) {
             "切换实例账号"
         } else if u.profile.last_pid.is_some() {
@@ -549,10 +571,18 @@ impl App {
         match step {
             4 => {
                 ensure!(!launch::running(&self.data.units[i])?, "请先退出原实例");
+                if self.tasks.busy(&self.data.accounts[k].id)
+                    || p.was.as_ref().is_some_and(|id| self.tasks.busy(id))
+                    || self.data.units[i]
+                        .restore_from
+                        .is_some_and(|id| self.tasks.busy(&id.to_string()))
+                {
+                    return Ok(());
+                }
                 let cli = self.cli.clone().context("未找到 Codex")?;
                 self.data.units[i].stopped();
-                self.data.assign(i, Some(k))?;
-                self.commit()?;
+                self.db.bind(&self.root, &mut self.data, i, Some(k), run)?;
+                self.tray.sync(&self.data);
                 if run {
                     let unit = self.data.units[i].clone();
                     let account = self.data.accounts[k].clone();
@@ -584,9 +614,18 @@ impl App {
                 });
                 if let Err(err) = outcome {
                     self.data.units[i].stopped();
-                    self.data.units[i].profile.bind_account_id = p.was.clone();
-                    self.commit()?;
-                    bail!("{err} 已恢复原绑定。")
+                    let previous = p
+                        .was
+                        .as_ref()
+                        .and_then(|id| self.data.accounts.iter().position(|a| &a.id == id));
+                    if previous != Some(k) {
+                        self.db
+                            .bind(&self.root, &mut self.data, i, previous, false)
+                            .with_context(|| format!("{err} 无法安全还原，已保留新绑定"))?;
+                        self.tray.sync(&self.data);
+                        bail!("{err} 已恢复原绑定。")
+                    }
+                    bail!("{err} 已保留账号和实例数据。")
                 }
                 self.commit()?;
                 self.op.as_mut().unwrap().step = 6;
@@ -684,7 +723,7 @@ impl App {
         if let Some(login) = self.login.as_mut().filter(|l| l.failure.is_empty()) {
             login.show(account)?;
         } else {
-            let mut login = Login::new(account, auto_open);
+            let mut login = Login::new(account, auto_open, &self.root);
             login.show(account)?;
             fresh = Some(login);
         }
@@ -847,15 +886,17 @@ impl App {
             return Ok(());
         }
         if key == "restartUpdate" {
+            if self.updater.restart {
+                return Ok(());
+            }
             ensure!(self.idle() && self.op.is_none(), "请等待当前任务完成");
             ensure!(self.updater.ready(), "请先检查更新");
-            let form = self
-                .form
-                .as_ref()
-                .filter(|f| f.key.0 == "interval")
-                .context("请先打开设置")?;
-            self.submit(form.key, form.values()?)?;
-            ensure!(self.updater.ready(), "设置已更改，请重新检查更新");
+            ensure!(self.popup.is_none(), "请先关闭当前弹窗");
+            if let Some(form) = &self.form {
+                ensure!(form.key.0 == "interval", "请先关闭当前窗口");
+                self.submit(form.key, form.values()?)?;
+                ensure!(self.updater.ready(), "设置已更改，请重新检查更新");
+            }
             unsafe {
                 use windows::Win32::{
                     Foundation::{LPARAM, WPARAM},
@@ -906,6 +947,20 @@ impl App {
             self.picked = Some(k);
             return Ok(());
         }
+        if let ("chooseRestore", Some(Popup::Recover(i))) = (key, self.popup) {
+            let (_, label) = self.old_profiles.get(k).context("未找到旧目录")?;
+            let info = format!(
+                "{label}。下次启动时使用这套配置和会话，保留绑定账号和现有目录。两套会话不会合并。"
+            );
+            self.picked = Some(k);
+            return self.form(
+                ("queueRestore", i),
+                "找回旧实例数据",
+                &info,
+                "下次启动时恢复",
+                &[],
+            );
+        }
         if key == "pickRefresh" {
             for id in 0..self.data.accounts.len() {
                 if self.data.accounts[id].can_verify() {
@@ -931,6 +986,16 @@ impl App {
                 self.filter = 4;
             }
             "options" => self.popup = Some(Popup::Options(k)),
+            "recover" => {
+                self.old_profiles = launch::old_profiles(&self.root, &self.data)?;
+                ensure!(!self.old_profiles.is_empty(), "未找到尚未使用的旧实例数据");
+                self.popup = Some(Popup::Recover(k));
+            }
+            "cancelRestore" => {
+                self.data.units[k].restore_from = None;
+                self.commit()?;
+                self.toast("已取消恢复，现有目录保持不变");
+            }
             "more" => self.popup = Some(Popup::More(k)),
             "add" => self.handle(("mail", 0))?,
             "files" => self.form(
@@ -953,9 +1018,9 @@ impl App {
                     self.data.units[i].number,
                     self.data.account_label(id),
                     if self.data.units[i].profile.last_pid.is_some() {
-                        "将停止并重启，若退到托盘将结束该实例进程。请先保存。"
+                        "保留本机项目与会话。请先保存，重启时会结束托盘进程。"
                     } else {
-                        "绑定后可启动实例。"
+                        "保留本机项目与会话，绑定后可启动。"
                     },
                     if a.low_quality() {
                         "此账号已标记降智。"
@@ -976,7 +1041,11 @@ impl App {
             "restart" => self.form(
                 ("restart", k),
                 "重启 Codex 实例",
-                "请先保存工作。核验账号后将关闭并重开该实例。若退到托盘，将结束该实例的后台进程。",
+                if self.data.units[k].restore_from.is_some() {
+                    "这次重启将接回已选的旧项目和会话，保留当前账号。现在的目录仍保留。请先保存工作。"
+                } else {
+                    "请先保存工作。核验账号后将原地重启该实例。若退到托盘，将结束该实例的后台进程。"
+                },
                 "确认重启",
                 &[],
             )?,
@@ -1008,7 +1077,7 @@ impl App {
                 } else {
                     self.data.units.get(k)
                 };
-                self.form((key,k),if u.is_none(){"新建实例"}else{"编辑实例"},"每个账号使用独立的 Codex 配置目录。项目目录留空时使用独立工作区。","保存实例",&[
+                self.form((key,k),if u.is_none(){"新建实例"}else{"编辑实例"},"每个实例保留自己的配置、项目和会话。项目目录留空时使用独立工作区。","保存实例",&[
                     ("实例名称",u.map(|u|u.profile.name.clone()).unwrap_or_default()),
                     ("项目目录（可选，填写完整路径）",u.and_then(|u|u.profile.working_dir.clone()).unwrap_or_default()),
                     ("启动方式（App 桌面版 / CLI 命令行）",if u.is_some_and(|u|u.profile.launch_mode==InstanceLaunchMode::Cli){"CLI"}else{"App"}.into())
@@ -1098,9 +1167,9 @@ impl App {
             }
             "mail" => self.form(
                 ("mail", 0),
-                "OAuth 无痕浏览器授权",
-                "使用 Microsoft Edge 无痕窗口进行官方授权。请填写需要授权的本人账号邮箱。",
-                "打开无痕窗口",
+                "内置浏览器授权",
+                "请填写本人账号邮箱。每次打开内置浏览器都会创建独立的临时会话。",
+                "打开内置浏览器",
                 &[("账号邮箱", String::new())],
             )?,
             "text" => self.form(
@@ -1203,15 +1272,52 @@ impl App {
                 }
                 self.commit()?
             }
+            "copyRulePrompt" => {
+                let rule = self.data.scoped_rule(self.scope);
+                crate::auth::copy(self.hwnd, &rule.prompt)?;
+                self.toast("已复制会话续跑提示词");
+            }
+            "viewCandidates" => {
+                let rule = self.data.scoped_rule(self.scope);
+                let ids = self.data.candidates(rule);
+                let detail = ids
+                    .iter()
+                    .map(|&k| {
+                        let a = &self.data.accounts[k];
+                        format!(
+                            "{}\r\n5 小时剩余 {}%　周额度剩余 {}%",
+                            self.data.account_label(k),
+                            a.limit(false).unwrap().0,
+                            a.limit(true).unwrap().0
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\r\n\r\n");
+                self.form(
+                    ("view", 0),
+                    &format!("切号候选（{}）", ids.len()),
+                    "按两个窗口中较低的剩余比例排序。要切换账号，请在实例行点击「选择账号」。",
+                    "关闭",
+                    &[("*符合当前规则的备用账号", detail)],
+                )?;
+            }
             "changeRule" => {
-                let r = self
-                    .scope
-                    .map(|i| self.data.rule(i))
-                    .unwrap_or(&self.data.global);
+                let r = self.data.scoped_rule(self.scope);
+                let (title, help) = if let Some(i) = self.scope {
+                    (
+                        format!("编辑实例 {:02} 的规则", self.data.units[i].number),
+                        "保存后仅此实例使用独立规则。切换账号需本人确认，续跑提示词需手动发送。",
+                    )
+                } else {
+                    (
+                        "编辑全局规则".into(),
+                        "修改会应用到所有跟随全局规则的实例。切换账号需本人确认，续跑提示词需手动发送。",
+                    )
+                };
                 self.form(
                     ("changeRule", 0),
-                    "调整额度阈值和提示词",
-                    "当前版本仅提醒并推荐符合条件的账号。续跑提示词保存在本地，不会主动发送。",
+                    &title,
+                    help,
                     "保存规则",
                     &[
                         ("5 小时剩余阈值（%）", r.hourly.to_string()),
@@ -1285,7 +1391,7 @@ impl App {
                 );
                 let wake = self.page == 3;
                 let prompt = if wake {
-                    "嗨"
+                    DEFAULT_WAKE_PROMPT
                 } else if self.tests {
                     ""
                 } else {
@@ -1327,6 +1433,14 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "queueRestore" => {
+                let (id, _) = self
+                    .picked
+                    .and_then(|n| self.old_profiles.get(n))
+                    .context("请选择旧目录")?;
+                self.data.units[k].restore_from = Some(*id);
+                self.toast("下次启动此实例时恢复旧数据");
+            }
             "new" | "editUnit" => {
                 ensure!(
                     !v[0].is_empty() && v[0].chars().count() <= 16,
@@ -1361,15 +1475,22 @@ impl App {
                     u.launch_mode = mode
                 }
             }
-            "removeUnit" => {
+            "removeUnit" | "release" => {
                 ensure!(
                     self.data.units[k].profile.last_pid.is_none(),
                     "请先停止实例"
                 );
+                if let Some(id) = self.data.units[k].bound() {
+                    ensure!(!self.tasks.busy(id), "请等待该账号的后台任务结束");
+                    self.db.bind(&self.root, &mut self.data, k, None, false)?;
+                    self.tray.sync(&self.data);
+                }
+                if key == "release" {
+                    return Ok(());
+                }
                 self.data.units.remove(k);
                 self.scope = None;
             }
-            "release" => self.data.assign(k, None)?,
             "stop" => {
                 self.start_close(k)?;
                 self.popup = Some(Popup::Stopping(k));
@@ -1471,11 +1592,7 @@ impl App {
                 self.enqueue(k, Job::Redeem(new_id()))
             }
             "changeRule" => {
-                let mut rule = self
-                    .scope
-                    .map(|i| self.data.rule(i))
-                    .unwrap_or(&self.data.global)
-                    .clone();
+                let mut rule = self.data.scoped_rule(self.scope).clone();
                 rule.hourly = v[0].parse().context("5 小时阈值应为整数")?;
                 rule.weekly = v[1].parse().context("周阈值应为整数")?;
                 ensure!(

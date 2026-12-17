@@ -113,12 +113,21 @@ impl Login {
             }
         }
 
-        c.t(x + 24., y + 249., 200., "浏览器授权", 15, INK, true);
+        c.t(x + 24., y + 249., 100., "浏览器授权", 15, INK, true);
+        if ready && self.browser.is_some() {
+            c.glyph("outside", x + 118., y + 256., 14., BLUE);
+            c.t(x + 137., y + 250., 135., "返回登录页", 13, BLUE, true);
+            c.hit(Rect(x + 112., y + 248., 102., 30.), ("focusAuth", 0));
+        }
         c.t(
             x + 24.,
             y + 277.,
             304.,
-            "在浏览器中登录，完成后自动接收回调。",
+            if self.browser.is_some() {
+                "重开会话将关闭当前窗口，清除登录进度。"
+            } else {
+                "每次打开使用独立会话，登录后自动回调。"
+            },
             13,
             SUB,
             false,
@@ -133,8 +142,12 @@ impl Login {
             );
             c.action(
                 Rect(x + 479., y + 258., 145., 36.),
-                "outside",
-                "打开无痕窗口",
+                "globe",
+                if self.browser.is_some() {
+                    "重开独立会话"
+                } else {
+                    "打开内置浏览器"
+                },
                 ("openAuth", 0),
                 true,
             );
@@ -153,7 +166,7 @@ impl Login {
             x + 24.,
             y + 406.,
             600.,
-            "未自动完成时，粘贴浏览器地址栏中含 code 和 state 的完整回调链接。",
+            "外部浏览器未自动完成时，粘贴地址栏中含 code 和 state 的完整回调链接。",
             12,
             SUB,
             false,

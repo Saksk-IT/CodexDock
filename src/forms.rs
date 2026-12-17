@@ -320,7 +320,7 @@ impl Form {
         );
         c.fill(Rect(x + 22., y + 71., 596., 43.), BG, 11.);
         for (idx, (action, icon, label)) in [
-            ("mail", "globe", "OAuth 无痕浏览器"),
+            ("mail", "globe", "内置浏览器授权"),
             ("files", "folder", "JSON / 本机账号"),
             ("text", "paste", "临时文本导入"),
         ]
@@ -384,12 +384,12 @@ impl Form {
                 if key == "mail" {
                     c.fill(Rect(x + 22., y + 248., 596., 66.), BG, 10.);
                     c.glyph("globe", x + 36., y + 272., 17., BLUE);
-                    c.t(x + 66., y + 257., 500., "浏览器 OAuth", 13, INK, true);
+                    c.t(x + 66., y + 257., 500., "OAuth 授权", 13, INK, true);
                     c.t(
                         x + 66.,
                         y + 280.,
                         512.,
-                        "在无痕窗口完成登录和授权，返回后自动核对账号和额度。",
+                        "登录后自动核对账号和额度。独立会话仍可能具有相同的设备指纹。",
                         12,
                         SUB,
                         false,
@@ -399,7 +399,7 @@ impl Form {
                 c.button(Rect(x + 401., bottom, 60., 35.), "取消", ("back", 0), 0);
                 c.action(
                     Rect(x + 470., bottom, 148., 35.),
-                    if key == "mail" { "outside" } else { "plus" },
+                    if key == "mail" { "globe" } else { "plus" },
                     &self.submit,
                     ("submit", 0),
                     true,
@@ -474,7 +474,7 @@ impl Form {
                 x + 26.,
                 y + 256.,
                 532.,
-                "留空使用本机数据目录下的 releases 文件夹",
+                "留空时只检查本机数据目录下的 releases\\latest.json",
                 12,
                 SUB,
                 false,
@@ -514,7 +514,7 @@ impl Form {
                 false,
             );
             let (label, key) = if updater.ready() {
-                ("重启并安装", "restartUpdate")
+                ("重启并更新", "restartUpdate")
             } else {
                 ("保存并检查更新", "checkUpdate")
             };

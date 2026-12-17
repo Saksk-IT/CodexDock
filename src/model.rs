@@ -8,6 +8,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
+
 pub fn now() -> i64 {
     Local::now().timestamp()
 }
@@ -98,6 +100,10 @@ pub struct Workspace {
 #[serde(default)]
 pub struct Account {
     pub id: String,
+    /// Relative to the application root. A bound account always uses the
+    /// instance's live login, including rotations made by Desktop itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_dir: Option<String>,
     pub contact: Contact,
     pub access: Access,
     pub uid: Option<String>,
@@ -123,7 +129,15 @@ impl Account {
         })
     }
     pub fn home(&self, root: &Path) -> PathBuf {
-        root.join("profiles").join(&self.id)
+        root.join(self.directory().replace('/', "\\"))
+    }
+    pub fn directory(&self) -> String {
+        self.login_dir
+            .clone()
+            .unwrap_or_else(|| format!("profiles/{}", self.id))
+    }
+    pub fn detach(&mut self) {
+        self.login_dir = Some(format!("accounts/{}", self.id));
     }
     pub fn low_quality(&self) -> bool {
         self.contact.tags.iter().any(|s| s == "降智")
@@ -145,13 +159,32 @@ impl Account {
         self.active() || self.access.retryable()
     }
     pub fn can_wake(&self) -> bool {
-        self.active()
-            && !self.low_quality()
-            && self.allowed != Some(false)
-            && self
-                .limit(false)
-                .is_some_and(|(left, reset)| left == 100 && reset.is_none_or(|t| t <= now()))
-            && self.limit(true).is_none_or(|(left, _)| left > 0)
+        self.wake_blocker().is_none()
+    }
+    /// Return the reason and the reset time of the window it refers to, if any.
+    pub fn wake_blocker(&self) -> Option<(&'static str, Option<i64>)> {
+        if !self.active() {
+            return Some(("账号未验证", None));
+        }
+        if self.low_quality() {
+            return Some(("已标记降智", None));
+        }
+        if let Some((..=0, reset)) = self.limit(true) {
+            return Some(("周额度已用完", reset));
+        }
+        let short = self.limit(false);
+        if let Some((..=0, reset)) = short {
+            return Some(("5 小时额度已用完", reset));
+        }
+        if self.allowed == Some(false) {
+            return Some(("普通请求不可用", None));
+        }
+        match short {
+            None => Some(("未获取到 5 小时额度", None)),
+            Some((left, reset)) if left != 100 => Some(("5 小时额度未满", reset)),
+            Some((_, Some(t))) if t > now() => Some(("5 小时重置时间未到", Some(t))),
+            _ => None,
+        }
     }
     pub fn expiring(&self) -> bool {
         NaiveDate::parse_from_str(&self.contact.until, "%Y-%m-%d")
@@ -221,6 +254,9 @@ pub struct Unit {
     pub birth: u64,
     #[serde(skip)]
     pub background: bool,
+    /// Explicitly selected old profile, applied only at the next launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_from: Option<Uuid>,
 }
 impl Unit {
     pub fn new(number: i32, name: String, dir: Option<String>) -> Self {
@@ -230,8 +266,9 @@ impl Unit {
             custom: None,
             birth: 0,
             background: false,
+            restore_from: None,
             profile: InstanceProfile {
-                user_data_dir: id.clone(),
+                user_data_dir: format!("instances/{id}"),
                 id,
                 name,
                 working_dir: dir,
@@ -246,6 +283,19 @@ impl Unit {
     }
     pub fn bound(&self) -> Option<&str> {
         self.profile.bind_account_id.as_deref()
+    }
+    pub fn home(&self, root: &Path) -> PathBuf {
+        root.join(self.profile.user_data_dir.replace('/', "\\"))
+    }
+    // Through 0.3.3 userDataDir was a placeholder equal to the instance ID.
+    // Preserve paths in place: thread indexes and host IDs contain absolute paths.
+    pub fn adopt_legacy_home(&mut self) {
+        if self.profile.user_data_dir == self.profile.id {
+            self.profile.user_data_dir = match self.bound() {
+                Some(id) => format!("profiles/{id}"),
+                None => format!("instances/{}", self.profile.id),
+            };
+        }
     }
     pub fn stopped(&mut self) {
         self.profile.last_pid = None;
@@ -348,13 +398,23 @@ impl Model {
         self.identity_owners()(k)
     }
     pub fn rule(&self, i: usize) -> &Rule {
-        self.units[i].custom.as_ref().unwrap_or(&self.global)
+        self.scoped_rule(Some(i))
+    }
+    pub fn scoped_rule(&self, scope: Option<usize>) -> &Rule {
+        scope
+            .and_then(|i| self.units[i].custom.as_ref())
+            .unwrap_or(&self.global)
     }
     pub fn available(&self, i: usize) -> Vec<usize> {
+        self.candidates(self.rule(i))
+    }
+    pub fn candidate_ids<'a>(&'a self, rule: &'a Rule) -> impl Iterator<Item = usize> + 'a {
         let owner = self.identity_owners();
-        let mut list: Vec<_> = (0..self.accounts.len())
-            .filter(|&k| owner(k).is_none() && self.accounts[k].eligible(self.rule(i)))
-            .collect();
+        (0..self.accounts.len())
+            .filter(move |&k| owner(k).is_none() && self.accounts[k].eligible(rule))
+    }
+    pub fn candidates(&self, rule: &Rule) -> Vec<usize> {
+        let mut list: Vec<_> = self.candidate_ids(rule).collect();
         list.sort_by_key(|&k| {
             -(self.accounts[k]
                 .limit(false)
@@ -382,6 +442,14 @@ impl Model {
         } else {
             None
         };
+        if let Some(previous) = self.account(i) {
+            if Some(previous) != k {
+                self.accounts[previous].detach();
+            }
+        }
+        if let Some(k) = k {
+            self.accounts[k].login_dir = Some(self.units[i].profile.user_data_dir.clone());
+        }
         self.units[i].profile.bind_account_id = id;
         Ok(())
     }
@@ -409,22 +477,57 @@ impl Model {
         let mut bound_users = HashSet::new();
         let mut bound_emails = HashSet::new();
         let mut numbers = HashSet::new();
+        let mut dirs = HashSet::new();
+        let mut instances = HashSet::new();
         for u in &self.units {
             ensure!(
-                Uuid::parse_str(&u.profile.id).is_ok() && u.number > 0 && numbers.insert(u.number),
+                instances.insert(Uuid::parse_str(&u.profile.id)?)
+                    && u.number > 0
+                    && numbers.insert(u.number),
                 "无效的实例编号"
             );
+            let dir = &u.profile.user_data_dir;
+            ensure!(
+                (dir == &format!("instances/{}", u.profile.id)
+                    || dir
+                        .strip_prefix("profiles/")
+                        .is_some_and(|v| Uuid::parse_str(v).is_ok_and(|id| id.to_string() == v)))
+                    && dirs.insert(dir.to_ascii_lowercase()),
+                "实例数据目录无效或重复"
+            );
+            if let Some(id) = u.restore_from {
+                ensure!(
+                    dirs.insert(format!("profiles/{id}")),
+                    "待恢复的目录已由其他实例使用"
+                );
+            }
             if let Some(id) = &u.profile.bind_account_id {
                 let a = self
                     .accounts
                     .iter()
                     .find(|a| &a.id == id)
                     .context("找不到绑定的账号")?;
+                ensure!(a.directory() == *dir, "账号与实例目录不一致");
                 ensure!(
                     occupied.insert(id)
                         && bound_emails.insert(a.contact.email.to_lowercase())
                         && a.uid.as_ref().is_none_or(|uid| bound_users.insert(uid)),
                     "同一账号只能绑定一个实例"
+                );
+            }
+        }
+        for a in &self.accounts {
+            if !occupied.contains(&a.id) {
+                let directory = a.directory();
+                ensure!(
+                    a.login_dir
+                        .as_ref()
+                        .is_none_or(|dir| dir == &format!("accounts/{}", a.id))
+                        && !self
+                            .units
+                            .iter()
+                            .any(|u| u.profile.user_data_dir.eq_ignore_ascii_case(&directory)),
+                    "账号目录与实例目录冲突"
                 );
             }
         }

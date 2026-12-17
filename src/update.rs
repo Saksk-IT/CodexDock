@@ -125,15 +125,21 @@ struct Release {
     bytes: Vec<u8>,
 }
 
-fn check(feed: Feed, key: &str, current: &str) -> Result<Option<Release>> {
+enum Check {
+    NoUpdate(Version),
+    Available(Release),
+}
+
+fn check(feed: Feed, key: &str, current: &str) -> Result<Check> {
     let bytes = feed.read("latest.json", 16 * 1024)?;
     let manifest: Manifest = serde_json::from_slice(&bytes).context("无法解析更新清单")?;
-    if manifest.verify(key)? <= Version::parse(current)? {
-        return Ok(None);
+    let version = manifest.verify(key)?;
+    if version <= Version::parse(current)? {
+        return Ok(Check::NoUpdate(version));
     }
     let bytes = feed.read(&manifest.file_name(), manifest.size)?;
     manifest.verify_exe(&bytes)?;
-    Ok(Some(Release { manifest, bytes }))
+    Ok(Check::Available(Release { manifest, bytes }))
 }
 
 // Windows permits renaming a running portable EXE, but not overwriting its
@@ -180,7 +186,7 @@ fn install(exe: &Path, release: &Release, key: &str, current: &str) -> Result<Pa
 
 #[derive(Default)]
 pub struct Updater {
-    job: Option<Receiver<Result<Option<Release>>>>,
+    job: Option<Receiver<Result<Check>>>,
     last: Option<Instant>,
     pending: Option<Release>,
     manual: bool,
@@ -220,7 +226,7 @@ impl Updater {
             };
             self.job = None;
             self.status = match result {
-                Ok(Some(release)) => {
+                Ok(Check::Available(release)) => {
                     let msg = format!(
                         "v{} 已验证，{}",
                         release.manifest.version,
@@ -233,7 +239,9 @@ impl Updater {
                     self.pending = Some(release);
                     msg
                 }
-                Ok(None) => format!("当前已是最新版本 v{VERSION}"),
+                Ok(Check::NoUpdate(version)) => {
+                    format!("更新源版本 v{version}，没有更高版本")
+                }
                 Err(err) => err.to_string(),
             };
             return Some(self.manual || self.ready());

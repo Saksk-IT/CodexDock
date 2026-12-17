@@ -1,13 +1,16 @@
-# CodexDock 0.3.2 署名与改动
+# CodexDock 0.3.5 署名与改动
 
 CodexDock 移植并改编了 jlcodes99 及贡献者的 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/tree/d62beb45f1e4376b00e54615595e9ec087fa0d02) 中的部分代码。上游版本为 `d62beb45f1e4376b00e54615595e9ec087fa0d02`。本项目沿用 [CC BY-NC-SA 4.0 署名－非商业性使用－相同方式共享](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。其他依赖遵循各自的许可证。
 
 | 本项目 | 上游文件及主要改动 |
 | --- | --- |
+| `src/store/binding.rs`、`src/launch/state.rs`、`src/transfer.rs` | 参考 `src-tauri/src/commands/codex_instance_profile_switch.rs`、`src-tauri/src/modules/` 下的 `codex_account_projection.rs`、`codex_local_project_recovery/account_state.rs`、`ssh_server_identity.rs` 和 `ssh_server_desktop_state.rs`，改编固定实例目录、登录交接与本地项目视图继承。增加 SQLite 中断恢复和本地会话导航。 |
 | `src/launch.rs`、`src/launch/package.rs` | 参考 `src-tauri/src/modules/process_codex_windows_launch.rs`、`process_codex_package_launcher.rs` 和 `process_codex_launch_confirmation.rs` 改编 Windows 商店包激活、清单解析、独立目录、启动回执和主进程确认，使用 Win32 查询当前用户注册及包身份，适配本项目单文件程序和异步界面。 |
 | `src/upstream.rs` | 使用 `crates/cockpit-core/src/models/{instance,codex}.rs` 和 `crates/cockpit-core/src/modules/codex_quota.rs` 的实例、额度模型及换算逻辑，适配本地 Codex 协议。移植 `src-tauri/src/modules/{process_codex_runtime,process_codex_windows_launch}.rs` 的启动参数逻辑和 `src/types/codexPelican.ts` 的测试提示词。 |
 | `src/credits.rs` | 从 `src-tauri/src/modules/codex_quota.rs` 等文件提取重置卡和有效期解析，改为读取本地客户端的响应。 |
 | `src/portable.rs` | 从 `src-tauri/src/models/codex.rs` 及 `src-tauri/src/modules/` 下的 `codex_account_storage_locks.rs`、`codex_account_index.rs`、`codex_account_import.rs` 提取账号字段、工作区、标签、分组和逐行 JSON 解析，适配本地数据模型。 |
 | `src/transfer.rs`、`src/codex.rs`、`src/app.rs` | 参考同目录中的 `codex_account_mutations_quota.rs`、`codex_account_token_refresh.rs`、`codex_account_projection.rs`、`codex_oauth.rs` 和 `src/utils/codexExportFormats.ts` 移植文件导入、重复账号匹配、登录目录写入、过期检查与导出。增加 Windows 数据保护、SQLite 事务及本地 Codex 客户端适配。 |
+
+内置授权浏览器通过 [webview2-com](https://github.com/wravery/webview2-rs) 调用 Microsoft Edge WebView2，程序包含 Microsoft WebView2 SDK 加载器。WebView2 的 Microsoft Defender SmartScreen 保护可能收集信息并发送给 Microsoft，详见 [WebView2 数据与隐私](https://learn.microsoft.com/microsoft-edge/webview2/concepts/data-privacy) 和 [Microsoft 隐私声明](https://privacy.microsoft.com/privacystatement)。
 
 CodexDock 使用 Win32 和 Direct2D 实现桌面界面，独立维护本地账号库与实例绑定。原项目和 OpenAI 均未参与此版本的发布。

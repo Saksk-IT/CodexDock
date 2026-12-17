@@ -43,7 +43,9 @@ pub fn running(u: &Unit) -> Result<bool> {
     }
 }
 mod control;
+mod state;
 pub use control::{background, focus, stop};
+pub use state::old_profiles;
 fn clean_command(exe: &Path, home: &Path, dir: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(dir).env("CODEX_HOME", home);
@@ -252,7 +254,7 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path) -> Result<Started> {
         let before = snapshot(&exe, &data, packaged)?;
         ensure!(
             before.matches.is_empty(),
-            "此账号的独立桌面已打开，请先退出该窗口"
+            "此实例的独立桌面已打开，请先退出该窗口"
         );
         let receipt = match desktop {
             Desktop::Store(gui) => match package::activate(gui, home, dir).await? {
@@ -299,10 +301,49 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path) -> Result<Started> {
     bail!("未确认独立桌面主进程，请检查对应窗口是否正常打开。")
 }
 
+/// Reject a leftover Desktop even when the launch receipt/PID was never
+/// committed. A switch must not write to an open profile.
+pub(crate) fn ensure_closed(home: &Path) -> Result<()> {
+    let data = home.join("desktop");
+    if !data.try_exists()? {
+        return Ok(());
+    }
+    let custom = std::env::var_os("CODEXDOCK_DESKTOP").map(PathBuf::from);
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let pids = system
+        .processes()
+        .iter()
+        .filter_map(|(pid, p)| {
+            (p.name().eq_ignore_ascii_case("ChatGPT.exe")
+                || p.name().eq_ignore_ascii_case("Codex.exe")
+                || custom
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| p.name().eq_ignore_ascii_case(n)))
+            .then_some(*pid)
+        })
+        .collect::<Vec<_>>();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    ensure!(
+        !pids
+            .iter()
+            .filter_map(|pid| system.process(*pid))
+            .any(|p| main_profile(p.cmd(), &data)),
+        "此实例的独立桌面已打开，已保留其数据"
+    );
+    Ok(())
+}
+
 pub async fn start(u: &Unit, a: &Account, root: &Path, cli: &Path) -> Result<Started> {
     ensure!(u.bound() == Some(&a.id) && a.active(), "请验证并绑定账号");
     ensure!(!running(u)?, "实例已启动");
-    let home = a.home(root);
+    let home = u.home(root);
+    ensure!(a.home(root) == home, "登录目录与实例不一致");
     let dir = u
         .profile
         .working_dir
@@ -314,9 +355,18 @@ pub async fn start(u: &Unit, a: &Account, root: &Path, cli: &Path) -> Result<Sta
     }
     ensure!(dir.is_dir(), "项目目录不存在，请先编辑实例");
     match u.profile.launch_mode {
-        InstanceLaunchMode::App => start_desktop(&home, &dir, cli).await,
+        InstanceLaunchMode::App => {
+            ensure_closed(&home)?;
+            state::prepare(&home)?;
+            start_desktop(&home, &dir, cli).await
+        }
         InstanceLaunchMode::Cli => {
-            let mut child = clean_command(cli, &home, &dir)
+            std::fs::create_dir_all(&home)?;
+            let mut cmd = clean_command(cli, &home, &dir);
+            if let Some(id) = state::last_cli_thread(&home, &dir) {
+                cmd.arg("resume").arg(id.to_string());
+            }
+            let mut child = cmd
                 .creation_flags(CREATE_NEW_CONSOLE.0)
                 .spawn()
                 .context("无法启动 Codex CLI")?;
@@ -366,7 +416,9 @@ mod tests {
         })
         .unwrap();
         account.access = crate::model::Access::Verified;
-        let home = account.home(&base);
+        let mut unit = Unit::new(1, "Test".into(), None);
+        account.login_dir = Some(unit.profile.user_data_dir.clone());
+        let home = unit.home(&base);
         let data = home.join("desktop");
         let exe = crate::codex::cli().unwrap();
         let Desktop::Store(gui) = resolve(&exe).unwrap() else {
@@ -377,7 +429,6 @@ mod tests {
             root.0.display(),
             gui.exe.display()
         );
-        let mut unit = Unit::new(1, "Test".into(), None);
         unit.profile.bind_account_id = Some(account.id.clone());
         async fn wait_for(unit: &Unit, shown: bool) -> bool {
             for _ in 0..80 {
@@ -389,6 +440,10 @@ mod tests {
             false
         }
         for round in 0..2 {
+            if round != 0 {
+                account.id = crate::model::new_id();
+                unit.profile.bind_account_id = Some(account.id.clone());
+            }
             let started = start(&unit, &account, &base, &exe).await.unwrap();
             unit.profile.last_pid = Some(started.pid);
             unit.birth = started.birth;
@@ -397,12 +452,21 @@ mod tests {
                 ensure!(wait_for(&unit, true).await, "no visible main window");
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 ensure!(snapshot(&gui.exe, &data, true)?.matches == vec![started]);
+                ensure!(ensure_closed(&home).is_err());
                 ensure!(std::fs::read_dir(&home)?.count() > 1);
+                for folder in [&home, &data] {
+                    let marker = folder.join("dock-continuity-test");
+                    if round == 0 {
+                        std::fs::write(marker, b"persist")?;
+                    } else {
+                        ensure!(std::fs::read(marker)? == b"persist");
+                    }
+                }
                 ensure!(start_desktop(&home, &base, &exe)
                     .await
                     .is_err_and(|e| e.to_string().contains("已打开")));
                 let mut other = unit.clone();
-                other.profile.bind_account_id = Some(crate::model::new_id());
+                other.profile.user_data_dir = format!("instances/{}", crate::model::new_id());
                 ensure!(
                     stop(&other, &base).is_err() && running(&unit)?,
                     "accepted mismatched profile"

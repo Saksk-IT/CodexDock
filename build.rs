@@ -1,5 +1,44 @@
 //! Embed the original CodexDock logo and version details in the Windows executable.
 use std::{env, fs, path::PathBuf, process::Command};
+
+// webview2-com links the static SDK loader with MSVC only. Embed the matching
+// DLL from Cargo's resolved package on MinGW so updates still ship one EXE.
+fn embed_webview_loader() {
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    let metadata = Command::new(env::var_os("CARGO").unwrap())
+        .args([
+            "metadata",
+            "--offline",
+            "--locked",
+            "--format-version=1",
+            "--filter-platform",
+        ])
+        .arg(env::var_os("TARGET").unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        metadata.status.success(),
+        "{}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
+    let graph: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    let sdk = graph["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "webview2-com-sys")
+        .unwrap();
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => panic!("unsupported WebView2 architecture"),
+    };
+    let manifest = PathBuf::from(sdk["manifest_path"].as_str().unwrap());
+    let dll = manifest.with_file_name(arch).join("WebView2Loader.dll");
+    println!("cargo:rustc-env=WEBVIEW2_LOADER={}", dll.display());
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -40,6 +79,9 @@ END
         .replace("@NUMBERS@", &version.replace('.', ","));
     fs::write(dir.join("dock.rc"), resource).unwrap();
     let gnu = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "gnu";
+    if gnu {
+        embed_webview_loader();
+    }
     let (cmd, params, name) = if gnu {
         (
             "windres",

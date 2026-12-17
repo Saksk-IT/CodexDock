@@ -149,9 +149,7 @@ fn verify(unit: &Unit, root: &Path, handle: HANDLE) -> Result<()> {
     let args = process.cmd();
     match unit.profile.launch_mode {
         InstanceLaunchMode::App => {
-            let account = unit.bound().context("未找到绑定账号")?;
-            ensure!(uuid::Uuid::parse_str(account).is_ok(), "无效的账号目录");
-            let data = root.join("profiles").join(account).join("desktop");
+            let data = unit.home(root).join("desktop");
             ensure!(main_profile(args, &data), "实例目录不匹配，已取消停止");
             if store_path(exe) {
                 package::check_family(handle)?;
@@ -178,7 +176,10 @@ fn verify(unit: &Unit, root: &Path, handle: HANDLE) -> Result<()> {
         InstanceLaunchMode::Cli => {
             let cli = crate::codex::cli()?;
             ensure!(
-                args.len() == 1
+                (args.len() == 1
+                    || (args.len() == 3
+                        && args[1] == "resume"
+                        && uuid::Uuid::parse_str(&args[2].to_string_lossy()).is_ok()))
                     && exe
                         .to_string_lossy()
                         .eq_ignore_ascii_case(&cli.to_string_lossy()),

@@ -196,34 +196,76 @@ pub(super) fn wake(
     sel: &HashSet<usize>,
 ) -> f32 {
     heading(c, top, "唤醒任务", "唤醒记录");
-    c.fill(Rect(28., top + 74., 1064., 66.), LIGHT, 12.);
-    c.outline(Rect(28., top + 74., 1064., 66.), 0xc3d4fd, 12.);
-    c.glyph("alarm", 52., top + 98., 19., BLUE);
-    c.t(92., top + 84., 796., "批量提前唤醒", 13, INK, true);
+    let eligible = ids.iter().filter(|&&k| m.accounts[k].can_wake()).count();
+    let bar = top + 74.;
+    c.panel(Rect(28., bar, 1064., 90.));
+    c.glyph("alarm", 48., bar + 22., 18., BLUE);
+    c.t(76., bar + 17., 85., "唤醒提示词", 14, INK, true);
+    c.badge(
+        Rect(163., bar + 18., 66., 25.),
+        DEFAULT_WAKE_PROMPT,
+        BLUE,
+        LIGHT,
+    );
     c.t(
-        92.,
-        top + 105.,
-        942.,
-        "给尚未起算的备用账号各发一条消息。发送前再次核对额度，已在计时的账号会跳过。",
+        242.,
+        bar + 17.,
+        625.,
+        "确认前可修改。每个选中账号各发一条消息，会消耗额度。",
         12,
         SUB,
         false,
     );
-    let y = top + 156.;
-    let bottom = y + 228. + ids.len().max(1) as f32 * 62.;
-    c.panel(Rect(28., y, 1064., bottom - y));
-    c.t(48., y + 22., 185., "备用账号", 14, INK, true);
-    let eligible = ids.iter().filter(|&&k| m.accounts[k].can_wake()).count();
-    c.button(
-        Rect(850., y + 15., 107., 35.),
-        if eligible > 0 && sel.len() == eligible {
-            "取消全选"
-        } else {
-            "全选可用"
-        },
-        ("all", 0),
-        4,
+    c.t(
+        48.,
+        bar + 48.,
+        858.,
+        "5 小时额度须剩余 100%，且重置时间已到或未提供。周额度用完、普通请求不可用或标记为降智时会跳过。发送前会复查额度。",
+        12,
+        SUB,
+        false,
     );
+    let send = Rect(925., bar + 26., 147., 38.);
+    if sel.is_empty() {
+        c.fill(send, BG, 8.);
+        c.center(send, "提前唤醒（0）", 13, SUB, true);
+    } else {
+        c.action(
+            send,
+            "zap",
+            &format!("提前唤醒（{}）", sel.len()),
+            ("send", 0),
+            true,
+        );
+    }
+    let y = bar + 106.;
+    let bottom = y + 115. + ids.len().max(1) as f32 * 62.;
+    c.panel(Rect(28., y, 1064., bottom - y));
+    c.t(48., y + 20., 71., "备用账号", 14, INK, true);
+    c.t(
+        128.,
+        y + 20.,
+        688.,
+        &format!("{} 个已验证且空闲，{} 个可唤醒", ids.len(), eligible),
+        12,
+        SUB,
+        false,
+    );
+    let all = Rect(850., y + 16., 107., 35.);
+    if eligible == 0 {
+        c.center(all, "暂无可选账号", 12, SUB, false);
+    } else {
+        c.button(
+            all,
+            if sel.len() == eligible {
+                "取消全选"
+            } else {
+                "全选可用"
+            },
+            ("all", 0),
+            4,
+        );
+    }
     c.action(
         Rect(969., y + 17., 103., 35.),
         "refresh",
@@ -233,9 +275,10 @@ pub(super) fn wake(
     );
     for (x, title) in [
         (48., "账号"),
-        (407., "标签"),
-        (607., "5 小时 / 周剩余"),
-        (864., "窗口状态"),
+        (393., "标签"),
+        (554., "5 小时剩余"),
+        (701., "周额度剩余"),
+        (855., "唤醒状态 / 不可选原因"),
     ] {
         c.t(x, y + 67., 170., title, 12, SUB, false);
     }
@@ -249,11 +292,14 @@ pub(super) fn wake(
             continue;
         }
         let a = &m.accounts[k];
-        let (short, reset, left) = quota(Some(a), false);
-        let weekly = quota(Some(a), true).0;
-        let available = a.can_wake();
+        let blocked = a.wake_blocker();
+        let available = blocked.is_none();
         if available {
-            c.hit(Rect(48., yy, 1024., 61.), ("select", k));
+            let row = Rect(38., yy, 1044., 61.);
+            if sel.contains(&k) || c.over(row) {
+                c.fill(row, LIGHT, 7.);
+            }
+            c.hit(row, ("select", k));
             check(c, 48., yy + 22., sel.contains(&k), ("select", k));
         } else {
             c.fill(Rect(48., yy + 22., 17., 17.), BG, 4.);
@@ -262,102 +308,62 @@ pub(super) fn wake(
         c.t(
             76.,
             yy + 9.,
-            314.,
+            301.,
             name(a),
             13,
             if available { INK } else { SUB },
             true,
         );
-        c.t(76., yy + 29., 314., &a.contact.email, 12, SUB, false);
+        c.t(76., yy + 29., 301., &a.contact.email, 12, SUB, false);
         let tags = if a.contact.tags.is_empty() {
             "—".into()
         } else {
             a.contact.tags.join("  ")
         };
         c.t(
-            407.,
+            393.,
             yy + 18.,
-            187.,
+            146.,
             &tags,
             12,
             if a.low_quality() { RED } else { SUB },
             false,
         );
-        c.t(
-            607.,
-            yy + 11.,
-            201.,
-            &format!("{short} / 周 {weekly}"),
-            12,
-            INK,
-            true,
-        );
-        c.fill(Rect(607., yy + 39., 81., 4.), BG, 2.);
-        c.fill(
-            Rect(607., yy + 39., 0.81 * left.unwrap_or(0) as f32, 4.),
-            BLUE,
-            2.,
-        );
-        if available {
-            c.badge(Rect(864., yy + 19., 66., 24.), "尚未起算", GREEN, 0xe5f6ef);
-        } else if reset.is_some_and(|t| t > now()) {
-            c.t(864., yy + 8., 175., "计时中", 12, SUB, false);
+        for (x, weekly, color) in [(554., false, BLUE), (701., true, TONES[1])] {
+            let (label, _, left) = quota(Some(a), weekly);
             c.t(
-                864.,
-                yy + 27.,
-                175.,
-                &format!("{} 重置", date(reset)),
+                x,
+                yy + 9.,
+                126.,
+                &label,
                 12,
-                INK,
-                false,
+                if left == Some(0) { RED } else { INK },
+                true,
             );
-        } else {
-            c.t(
-                864.,
-                yy + 18.,
-                186.,
-                if a.low_quality() {
-                    "已标记降智"
-                } else {
-                    "额度不足或窗口未知"
-                },
-                12,
-                SUB,
-                false,
-            );
+            c.fill(Rect(x, yy + 39., 96., 4.), LINE, 2.);
+            if let Some(left) = left.filter(|&n| n > 0) {
+                c.fill(Rect(x, yy + 39., 0.96 * left as f32, 4.), color, 2.);
+            }
         }
-        c.fill(Rect(48., yy + 61., 1024., 1.), LINE, 0.);
+        if let Some((reason, reset)) = blocked {
+            if let Some(t) = reset {
+                c.t(855., yy + 8., 216., reason, 12, INK, false);
+                let hint = if t > now() {
+                    format!("{} 重置", date(reset))
+                } else {
+                    "已到重置时间，请刷新额度".into()
+                };
+                c.t(855., yy + 28., 216., &hint, 12, SUB, false);
+            } else {
+                c.t(855., yy + 18., 216., reason, 12, SUB, false);
+            }
+        } else {
+            c.badge(Rect(855., yy + 19., 66., 24.), "可唤醒", GREEN, 0xe5f6ef);
+        }
+        if j + 1 < ids.len() {
+            c.fill(Rect(48., yy + 61., 1024., 1.), LINE, 0.);
+        }
     }
-    c.t(48., bottom - 112., 566., "唤醒提示词", 12, SUB, false);
-    c.fill(Rect(48., bottom - 84., 877., 35.), BG, 8.);
-    c.t(
-        60.,
-        bottom - 80.,
-        846.,
-        "嗨　（确认发送前可修改）",
-        13,
-        INK,
-        false,
-    );
-    c.action(
-        Rect(935., bottom - 84., 137., 35.),
-        "zap",
-        &format!("提前唤醒（{}）", sel.len()),
-        ("send", 0),
-        true,
-    );
-    c.t(
-        48.,
-        bottom - 39.,
-        939.,
-        &format!(
-            "已排除 {} 个被实例占用的账号。发送会消耗额度，实际起算时间以 Codex 返回为准。",
-            m.units.iter().filter(|u| u.bound().is_some()).count()
-        ),
-        12,
-        SUB,
-        false,
-    );
     bottom + 18.
 }
 

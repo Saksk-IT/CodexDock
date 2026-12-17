@@ -56,6 +56,10 @@ impl Entry {
             state: Zeroizing::new(state),
         })
     }
+    pub(super) fn is_destination(&self, url: &str) -> bool {
+        url.split_once('?')
+            .is_some_and(|(base, _)| base == self.redirect)
+    }
     pub fn callback(&self, text: &str) -> Result<Callback> {
         let text = text.trim();
         ensure!(

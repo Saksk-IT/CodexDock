@@ -1,6 +1,6 @@
 [package]
 name = "codexdock"
-version = "0.3.2"
+version = "0.3.6"
 edition = "2021"
 license = "CC-BY-NC-SA-4.0"
 description = "Native Windows workspace for Codex instances"
@@ -26,6 +26,7 @@ chrono = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "net", "time", "sync", "macros"] }
+webview2-com = "0.33"
 windows = { version = "0.58", features = [
   "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Com",
   "Win32_System_DataExchange", "Win32_System_Memory",
@@ -39,6 +40,9 @@ windows = { version = "0.58", features = [
 ] }
 kurbo = "0.12"
 png = "0.18"
+
+[build-dependencies]
+serde_json = "1"
 
 [profile.release]
 strip = true

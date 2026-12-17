@@ -148,7 +148,10 @@ fn profile_handoff_never_replays_an_older_export() {
     official["last_refresh"] = json!("2026-05-01T10:00:00Z");
     write_atomic(&path, &serde_json::to_vec(&official).unwrap()).unwrap();
     a.access = Access::Verified;
-    m.assign(0, Some(0)).unwrap();
+    let mut db = Store::open(&t.0).unwrap();
+    db.save(&m).unwrap();
+    db.bind(&t.0, &mut m, 0, Some(0), true).unwrap();
+    let path = m.units[0].home(&t.0).join("auth.json");
     assert_eq!(
         import(&mut m, parse_backup(ROW).unwrap(), &t.0).unwrap(),
         (0, 0)

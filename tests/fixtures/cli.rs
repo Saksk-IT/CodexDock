@@ -28,6 +28,7 @@ fn main() {
             let mut prompt = String::new();
             io::stdin().read_to_string(&mut prompt).unwrap();
             assert!(!prompt.is_empty());
+            fs::write(home.join("exec.prompt"), prompt).unwrap();
             fs::write(home.join("exec.pid"), &pid).unwrap();
             hold(&home.join("hold"));
             println!("offline reply for {email}");
@@ -93,7 +94,11 @@ fn main() {
         } else if line.contains("\"account/rateLimits/read\"") {
             fs::write(home.join("quota.pid"), &pid).unwrap();
             hold(&home.join("hold-quota"));
-            r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300},"secondary":{"usedPercent":9,"windowDurationMins":10080}},"ordinaryUsageAllowed":true}"#.into()
+            if home.join("future-reset").exists() {
+                r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":4102444800}},"ordinaryUsageAllowed":true}"#.into()
+            } else {
+                r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300},"secondary":{"usedPercent":9,"windowDurationMins":10080}},"ordinaryUsageAllowed":true}"#.into()
+            }
         } else {
             "{}".to_string()
         };

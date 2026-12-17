@@ -193,7 +193,9 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect) {
         true,
     );
     c.t(l + 50., y + 16., inner - 50., &p.name, 17, INK, true);
-    let folder = if running {
+    let folder = if u.restore_from.is_some() {
+        "下次启动将恢复旧数据"
+    } else if running {
         p.working_dir
             .as_ref()
             .and_then(|v| std::path::Path::new(v).file_name()?.to_str())
