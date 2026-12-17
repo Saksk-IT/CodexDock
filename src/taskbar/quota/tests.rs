@@ -1,5 +1,8 @@
 use super::*;
-use crate::{model::Access, tests::account};
+use crate::{
+    model::{Access, Model},
+    tests::account,
+};
 
 fn running() -> Model {
     let mut m = Model::fresh();
@@ -16,7 +19,7 @@ fn shows_only_running_bound_units_and_effective_limits() {
     let mut m = running();
     m.accounts[1].quota.as_mut().unwrap().weekly_percentage = 0;
     m.accounts[2].access = Access::Offline;
-    let rows = entries(&m);
+    let rows = m.running_quotas();
     assert_eq!(rows[0].remaining, [Some(76), Some(66)]);
     assert_eq!(rows[1].remaining, [Some(0), Some(0)]);
     assert_eq!(rows[2].remaining, [None, None]);
@@ -25,7 +28,7 @@ fn shows_only_running_bound_units_and_effective_limits() {
     m.accounts[2].access = Access::Verified;
     m.accounts[2].quota.as_mut().unwrap().hourly_window_present = Some(false);
     assert_eq!(
-        entries(&m),
+        m.running_quotas(),
         [Entry {
             number: 3,
             name: m.units[2].profile.name.clone(),
@@ -92,7 +95,7 @@ fn crowded_bar_rotates_and_keeps_the_hovered_target_stable() {
     let now = Instant::now();
     let mut bar = QuotaBar {
         tips: None,
-        items: entries(&running()),
+        items: running().running_quotas(),
         layout: Layout::fit(
             RECT {
                 left: 20,
@@ -125,10 +128,10 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
     let sandbox = Sandbox::new();
     unsafe {
         let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let Some((_, layout)) = taskbar(3) else {
+        if taskbar(3).is_none() {
             SetThreadDpiAwarenessContext(previous);
             return; // No visible horizontal Explorer taskbar on a headless desktop.
-        };
+        }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
         let hwnd = crate::create_window().unwrap();
         let mut a = App::open(
@@ -138,7 +141,16 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
         )
         .unwrap();
         a.data = running();
-        a.quotas.sync(&a.data);
+        a.sync_quotas();
+        assert!(a.quotas.hwnd.is_invalid());
+        assert_eq!(a.tray.instances(), [1, 2, 3]);
+        a.act(("interval", 0));
+        a.act(("taskbarQuota", 0));
+        assert_eq!(a.tray.instances(), [1, 2, 3]);
+        a.act(("submit", 0));
+        assert!(a.data.taskbar_quota);
+        assert!(a.tray.instances().is_empty());
+        let (_, layout) = taskbar(3).unwrap();
         let strip = a.quotas.hwnd;
         assert_ne!(GetForegroundWindow(), strip);
         assert!(a.quotas.tips.is_some());
@@ -166,15 +178,22 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
             );
         }
         let mut a = APP.with(|cell| cell.borrow_mut().take().unwrap());
-        a.quotas.sync(&Model::fresh());
+        a.quotas.sync(Vec::new());
         assert!(!IsWindowVisible(strip).as_bool());
-        a.quotas.sync(&a.data);
+        a.sync_quotas();
         assert!(IsWindowVisible(strip).as_bool());
         a.data.accounts[0].quota.as_mut().unwrap().weekly_percentage = 0;
-        a.quotas.sync(&a.data);
+        a.sync_quotas();
         assert_eq!(a.quotas.items[0].remaining, [Some(0), Some(0)]);
-        drop(a);
+        a.act(("interval", 0));
+        a.act(("taskbarQuota", 0));
+        a.act(("submit", 0));
         assert!(!IsWindow(strip).as_bool());
+        assert_eq!(a.tray.instances(), [1, 2, 3]);
+        a.data.units[0].stopped();
+        a.sync_quotas();
+        assert_eq!(a.tray.instances(), [2, 3]);
+        drop(a);
         DestroyWindow(hwnd).unwrap();
         CoUninitialize();
         SetThreadDpiAwarenessContext(previous);

@@ -250,20 +250,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             },
             WM_TIMER => {
                 repaint = a.tick();
-                a.quotas.position();
+                if a.data.taskbar_quota {
+                    a.quotas.position();
+                }
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED => {
-                a.quotas.redraw();
+                if a.data.taskbar_quota {
+                    a.quotas.redraw();
+                }
                 return false;
             }
             m if m != 0 && m == a.tray.taskbar_created => {
-                a.quotas.redraw();
+                if a.data.taskbar_quota {
+                    a.quotas.redraw();
+                } else {
+                    a.sync_quotas();
+                }
                 if !a.tray.ensure_manager() && !IsWindowVisible(hwnd).as_bool() {
                     show_main(hwnd);
                     a.toast("系统托盘暂不可用，已恢复主窗口");
                 }
             }
-            taskbar::QUOTA_EVENT => {
+            taskbar::QUOTA_EVENT | tray::TRAY_EVENT => {
                 if let Some(i) = a
                     .data
                     .units

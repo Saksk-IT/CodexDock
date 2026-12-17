@@ -4,7 +4,7 @@ mod draw;
 #[cfg(test)]
 mod tests;
 mod tips;
-use crate::model::Model;
+use crate::model::QuotaEntry as Entry;
 use std::time::{Duration, Instant};
 use windows::{
     core::{w, Result},
@@ -19,34 +19,6 @@ use windows::{
 pub const QUOTA_EVENT: u32 = WM_APP + 46;
 const CELL: i32 = 88;
 const PAGE_TIME: Duration = Duration::from_secs(6);
-
-#[derive(Clone, Debug, PartialEq)]
-struct Entry {
-    number: i32,
-    name: String,
-    remaining: [Option<i32>; 2],
-}
-
-fn entries(m: &Model) -> Vec<Entry> {
-    m.units
-        .iter()
-        .enumerate()
-        .filter_map(|(i, unit)| {
-            unit.profile.last_pid?;
-            let account = &m.accounts[m.account(i)?];
-            Some(Entry {
-                number: unit.number,
-                name: unit.profile.name.clone(),
-                remaining: [false, true].map(|week| {
-                    account
-                        .limit(week)
-                        .filter(|_| account.active())
-                        .map(|v| v.0)
-                }),
-            })
-        })
-        .collect()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Layout {
@@ -200,8 +172,7 @@ pub struct QuotaBar {
 }
 
 impl QuotaBar {
-    pub fn sync(&mut self, model: &Model) {
-        let items = entries(model);
+    pub fn sync(&mut self, items: Vec<Entry>) {
         if self.items == items {
             return;
         }

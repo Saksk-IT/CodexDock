@@ -348,6 +348,13 @@ impl Unit {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaEntry {
+    pub number: i32,
+    pub name: String,
+    pub remaining: [Option<i32>; 2],
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Model {
@@ -355,6 +362,7 @@ pub struct Model {
     pub accounts: Vec<Account>,
     pub global: Rule,
     pub refresh: i64,
+    pub taskbar_quota: bool,
     pub updates: crate::update::Settings,
 }
 impl Model {
@@ -368,6 +376,26 @@ impl Model {
             refresh: 300,
             ..Self::default()
         }
+    }
+    pub fn running_quotas(&self) -> Vec<QuotaEntry> {
+        self.units
+            .iter()
+            .enumerate()
+            .filter_map(|(i, unit)| {
+                unit.profile.last_pid?;
+                let account = &self.accounts[self.account(i)?];
+                Some(QuotaEntry {
+                    number: unit.number,
+                    name: unit.profile.name.clone(),
+                    remaining: [false, true].map(|week| {
+                        account
+                            .limit(week)
+                            .filter(|_| account.active())
+                            .map(|v| v.0)
+                    }),
+                })
+            })
+            .collect()
     }
     pub fn owner(&self, k: usize) -> Option<usize> {
         let id = self.accounts.get(k)?.id.as_str();

@@ -140,8 +140,19 @@ impl App {
             updater: crate::update::Updater::default(),
         };
         a.check_processes();
-        a.quotas.sync(&a.data);
+        a.sync_quotas();
         Ok(a)
+    }
+    pub fn sync_quotas(&mut self) {
+        let entries = self.data.running_quotas();
+        // Switch surfaces together. The manager icon is independent of both.
+        if self.data.taskbar_quota {
+            self.tray.sync(&[]);
+            self.quotas.sync(entries);
+        } else {
+            self.quotas = Default::default();
+            self.tray.sync(&entries);
+        }
     }
     pub fn toast(&mut self, s: impl ToString) {
         self.notice = s.to_string();
@@ -163,7 +174,7 @@ impl App {
             self.data = self.db.read()?;
             return Err(err);
         }
-        self.quotas.sync(&self.data);
+        self.sync_quotas();
         Ok(())
     }
     fn check_processes(&mut self) {
@@ -594,7 +605,7 @@ impl App {
                 let cli = self.cli.clone().context("未找到 Codex")?;
                 self.data.units[i].stopped();
                 self.db.bind(&self.root, &mut self.data, i, Some(k), run)?;
-                self.quotas.sync(&self.data);
+                self.sync_quotas();
                 if run {
                     let unit = self.data.units[i].clone();
                     let account = self.data.accounts[k].clone();
@@ -634,7 +645,7 @@ impl App {
                         self.db
                             .bind(&self.root, &mut self.data, i, previous, false)
                             .with_context(|| format!("{err} 无法安全还原，已保留新绑定"))?;
-                        self.quotas.sync(&self.data);
+                        self.sync_quotas();
                         bail!("{err} 已恢复原绑定。")
                     }
                     bail!("{err} 已保留账号和实例数据。")
@@ -701,15 +712,12 @@ impl App {
         fields: &[(&str, String)],
     ) -> Result<()> {
         self.popup = None;
-        self.form = Some(Form::new(
-            self.hwnd,
-            &self.canvas,
-            key,
-            title,
-            info,
-            ok,
-            fields,
-        )?);
+        let mut form = Form::new(self.hwnd, &self.canvas, key, title, info, ok, fields)?;
+        if key.0 == "interval" {
+            form.auto_update = self.data.updates.automatic;
+            form.taskbar_quota = self.data.taskbar_quota;
+        }
+        self.form = Some(form);
         Ok(())
     }
     pub fn auth_visible(&self) -> bool {
@@ -898,9 +906,13 @@ impl App {
             }
             return Ok(());
         }
-        if key == "autoUpdate" {
+        if matches!(key, "autoUpdate" | "taskbarQuota") {
             if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
-                f.key.1 ^= 1;
+                if key == "taskbarQuota" {
+                    f.taskbar_quota = !f.taskbar_quota;
+                } else {
+                    f.auto_update = !f.auto_update;
+                }
             }
             return Ok(());
         }
@@ -1365,8 +1377,8 @@ impl App {
                 )?;
             }
             "interval" => self.form(
-                ("interval", self.data.updates.automatic as usize),
-                "刷新、存储与更新",
+                ("interval", 0),
+                "额度与更新设置",
                 &format!("本机数据目录　{}", self.root.display()),
                 "保存设置",
                 &[
@@ -1522,7 +1534,7 @@ impl App {
                 if let Some(id) = self.data.units[k].bound() {
                     ensure!(!self.tasks.busy(id), "请等待该账号的后台任务结束");
                     self.db.bind(&self.root, &mut self.data, k, None, false)?;
-                    self.quotas.sync(&self.data);
+                    self.sync_quotas();
                 }
                 if key == "release" {
                     return Ok(());
@@ -1651,12 +1663,14 @@ impl App {
                 );
                 let source = v[1].trim_matches('"').to_owned();
                 crate::update::validate_source(&self.root, &source)?;
+                let form = self.form.as_ref().context("请先打开设置")?;
                 let settings = crate::update::Settings {
                     source,
-                    automatic: k != 0,
+                    automatic: form.auto_update,
                 };
                 let changed = settings != self.data.updates;
                 self.data.refresh = n;
+                self.data.taskbar_quota = form.taskbar_quota;
                 self.data.updates = settings;
                 self.commit()?;
                 if changed {

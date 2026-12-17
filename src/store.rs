@@ -106,6 +106,7 @@ impl Store {
         let prefs = Model {
             global: m.global.clone(),
             refresh: m.refresh,
+            taskbar_quota: m.taskbar_quota,
             updates: m.updates.clone(),
             ..Model::default()
         };

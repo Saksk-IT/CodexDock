@@ -102,6 +102,7 @@ pub struct Entry {
     hwnd: HWND,
     rect: Rect,
 }
+const QUOTA_ROW_HEIGHT: f32 = 42.;
 pub struct Form {
     pub title: String,
     pub key: Action,
@@ -112,6 +113,8 @@ pub struct Form {
     pub rect: Rect,
     pub error: String,
     pub test_accounts: Vec<String>,
+    pub taskbar_quota: bool,
+    pub auto_update: bool,
     other_prompt: String,
 }
 impl Drop for Form {
@@ -162,6 +165,8 @@ impl Form {
             rect: Rect(268., 0., 584., 0.),
             error: String::new(),
             test_accounts: Vec::new(),
+            taskbar_quota: false,
+            auto_update: false,
             other_prompt: String::new(),
         };
         let mut y = if help.is_empty() { 56. } else { 111. };
@@ -170,6 +175,9 @@ impl Form {
             y += 46.;
         }
         for (label, value) in items {
+            if key.0 == "interval" && f.fields.len() == 1 {
+                y += QUOTA_ROW_HEIGHT;
+            }
             let multi = label.starts_with('*');
             let read = key.0 == "view";
             let h = if read {
@@ -508,31 +516,46 @@ impl Form {
             c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xc8d4e4, 7.);
         }
         if self.key.0 == "interval" {
+            let quota = ("taskbarQuota", 0);
+            crate::view::check(c, x + 27., y + 188., self.taskbar_quota, quota);
+            c.t(x + 53., y + 183., 112., "任务栏显示额度", 13, INK, true);
+            c.t(
+                x + 168.,
+                y + 183.,
+                360.,
+                "关闭时使用编号托盘图标",
+                12,
+                SUB,
+                false,
+            );
+            c.hit(Rect(x + 49., y + 181., 278., 31.), quota);
+
+            let update_y = y + QUOTA_ROW_HEIGHT;
             let opt = ("autoUpdate", 0);
             c.t(
                 x + 26.,
-                y + 256.,
+                update_y + 256.,
                 532.,
                 "留空时只检查本机数据目录下的 releases\\latest.json",
                 12,
                 SUB,
                 false,
             );
-            crate::view::check(c, x + 27., y + 296., self.key.1 != 0, opt);
+            crate::view::check(c, x + 27., update_y + 296., self.auto_update, opt);
             c.t(
                 x + 53.,
-                y + 291.,
+                update_y + 291.,
                 500.,
                 "自动更新，启动时和每小时检查，退出时安装",
                 13,
                 INK,
                 true,
             );
-            c.hit(Rect(x + 50., y + 287., 352., 31.), opt);
-            c.fill(Rect(x + 26., y + 328., 532., 57.), BG, 8.);
+            c.hit(Rect(x + 50., update_y + 287., 352., 31.), opt);
+            c.fill(Rect(x + 26., update_y + 328., 532., 57.), BG, 8.);
             c.t(
                 x + 39.,
-                y + 331.,
+                update_y + 331.,
                 500.,
                 concat!("CodexDock  v", env!("CARGO_PKG_VERSION")),
                 13,
@@ -541,7 +564,7 @@ impl Form {
             );
             c.t(
                 x + 39.,
-                y + 354.,
+                update_y + 354.,
                 508.,
                 if updater.status.is_empty() {
                     "可手动检查更新"

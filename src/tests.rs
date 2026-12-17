@@ -246,20 +246,45 @@ fn native_window_and_controls() {
         a.updater.restart = false;
         a.act(("interval", 0));
         snapshot(&mut a, "update-settings-ready");
+        let quota = ("taskbarQuota", 0);
+        let form = a.form.as_ref().unwrap();
+        assert!(!form.taskbar_quota && form.auto_update);
+        for x in [35., 90.] {
+            assert_eq!(
+                a.canvas.which(form.rect.0 + x, form.rect.1 + 196.),
+                Some(quota)
+            );
+        }
+        a.act(quota);
+        assert!(a.form.as_ref().unwrap().taskbar_quota && !a.data.taskbar_quota);
+        a.act(("back", 0));
+        a.act(("interval", 0));
+        assert!(!a.form.as_ref().unwrap().taskbar_quota);
+        a.act(quota);
+        snapshot(&mut a, "taskbar-quota-enabled");
+        a.act(("submit", 0));
+        assert!(a.data.taskbar_quota && a.updater.ready());
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert!(saved.taskbar_quota && saved.updates.automatic);
+        a.act(("interval", 0));
+        assert!(a.form.as_ref().unwrap().taskbar_quota);
+        a.draw().unwrap();
         assert_eq!(a.canvas.which(872., 29.), Some(("caption", 0)));
         assert!(a.canvas.hits.iter().any(|(_, k)| *k == restart));
         a.act(("autoUpdate", 0));
         a.act(restart);
         assert!(!a.updater.ready() && !a.updater.restart);
         assert!(!PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
-        assert!(!a.data.updates.automatic);
+        assert!(!a.data.updates.automatic && a.data.taskbar_quota);
         a.dismiss();
         a.act(("interval", 0));
         snapshot(&mut a, "update-settings");
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
+        a.act(quota);
         a.act(("autoUpdate", 0));
         a.act(("submit", 0));
-        assert!(Store::open(&t.0).unwrap().read().unwrap().updates.automatic);
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert!(!saved.taskbar_quota && saved.updates.automatic);
         a.act(("add", 0));
         snapshot(&mut a, "add");
         a.act(("files", 0));
@@ -599,6 +624,7 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     let mut db = Store::open(&t.0).unwrap();
     let mut m = db.read().unwrap();
     assert_eq!(m.refresh, 42);
+    assert!(!m.taskbar_quota);
     assert_eq!(m.owner(0), Some(0));
     assert_eq!(m.accounts[0].id, a.id);
     assert_eq!(m.units[0].profile.name, "旧实例");
