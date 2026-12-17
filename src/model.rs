@@ -142,15 +142,24 @@ impl Account {
     pub fn low_quality(&self) -> bool {
         self.contact.tags.iter().any(|s| s == "降智")
     }
+    /// Remaining percentage and reset time of one window. The 5-hour window
+    /// cannot be used while the weekly window is exhausted, so it then reads as
+    /// 0% until the weekly reset, whatever the upstream 5-hour figure says.
     pub fn limit(&self, weekly: bool) -> Option<(i32, Option<i64>)> {
         let q = self.quota.as_ref()?;
+        let week = q
+            .weekly_window_present?
+            .then_some((q.weekly_percentage, q.weekly_reset_time));
         if weekly {
-            q.weekly_window_present?
-                .then_some((q.weekly_percentage, q.weekly_reset_time))
-        } else {
-            q.hourly_window_present?
-                .then_some((q.hourly_percentage, q.hourly_reset_time))
+            return week;
         }
+        if !q.hourly_window_present? {
+            return None;
+        }
+        Some(match week {
+            Some((..=0, reset)) => (0, reset.or(q.hourly_reset_time)),
+            _ => (q.hourly_percentage, q.hourly_reset_time),
+        })
     }
     pub fn active(&self) -> bool {
         self.access == Access::Verified
