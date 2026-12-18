@@ -1259,6 +1259,30 @@ fn recover_orphan_restart_and_release() {
         wait(&mut a, |_| {
             launch::profile_busy(&home).unwrap() && launch::profile_busy(&sibling).unwrap()
         });
+        // Simulate a persisted pre-reboot receipt whose PID now belongs to
+        // a different profile. Reopen the manager just like a real reboot.
+        a.data.units[0].profile.last_pid = Some(other.id());
+        a.data.units[0].birth = (11_644_473_600 + sysinfo::System::boot_time() - 60) * 10_000_000;
+        a.commit().unwrap();
+        drop(a);
+        let mut a = App::open(hwnd, Canvas::create(hwnd, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        a.use_fixture_cli();
+        let saved = a.db.read().unwrap();
+        assert_eq!(saved.units[0].profile.last_pid, Some(first.id()));
+        assert!(launch::running(&saved.units[0]).unwrap());
+        assert_eq!(saved.account(0), Some(0));
+        let mut current = saved.units[0].clone();
+        launch::track(
+            &mut current,
+            launch::Started {
+                pid: first.id(),
+                birth: saved.units[0].birth,
+            },
+        );
+        assert_eq!(saved.units[0].boot_id, current.boot_id);
+        assert!(other.try_wait().unwrap().is_none());
+        a.data.units[0].stopped();
+        a.commit().unwrap();
         assert!(a.data.units[0].profile.last_pid.is_none());
         a.act(("run", 0));
         assert_eq!(a.form.as_ref().unwrap().key, ("forceRestart", 0));
@@ -1511,6 +1535,7 @@ fn independent_windows_and_out_of_order_launches() {
         wait(&mut a, |a| a.idle());
         assert_eq!(a.operations.len(), 1);
         assert!(a.operations[&ids[1]].failure().unwrap().contains("不匹配"));
+        assert_eq!(a.operations[&ids[1]].status(), "账号核验失败");
         drop(a);
         DestroyWindow(main).unwrap();
         CoUninitialize();

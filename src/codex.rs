@@ -1,7 +1,7 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
 use crate::auth;
 use crate::model::{now, Access, Account, Contact, TestSettings};
-use crate::proxy::{Endpoint, Lease, Route};
+use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
 use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -75,6 +75,52 @@ struct Client {
     lines: Lines<BufReader<ChildStdout>>,
     seq: u32,
 }
+
+// The CLI can include URLs, response bodies and logins in the RPC error.
+// Only the fixed category and our own short message may leave this layer.
+fn request_error(method: &str, message: &str, proxied: bool) -> anyhow::Error {
+    let msg = message.to_ascii_lowercase();
+    if msg.split(|c: char| !c.is_ascii_digit()).any(|s| s == "401")
+        || [
+            "unauthorized",
+            "not authenticated",
+            "login required",
+            "invalid_grant",
+            "refresh_token_expired",
+            "refresh_token_reused",
+            "refresh_token_invalidated",
+            "invalid_refresh_token",
+            "refresh token was revoked",
+            "refresh token has expired",
+        ]
+        .iter()
+        .any(|pattern| msg.contains(pattern))
+    {
+        return anyhow!("登录已失效，请重新授权");
+    }
+    let category = crate::diagnostics::category(&msg);
+    if method == "initialize" && category == "timeout" {
+        return anyhow!("Codex 本地进程初始化超时，请重试。");
+    }
+    let transport = matches!(
+        category,
+        "timeout" | "dns" | "refused" | "reset" | "tls" | "unreachable" | "proxy"
+    ) || msg.contains("error sending request")
+        || msg.contains("connection failed");
+    if method != "initialize" && transport {
+        if proxied {
+            return ConnectionFailure(if category == "timeout" {
+                "通过代理访问服务超时，请在「代理管理」检测出口后重试。"
+            } else {
+                "通过代理连接服务失败，请在「代理管理」检测出口后重试。"
+            })
+            .into();
+        }
+        return anyhow!("连接服务失败，请检查网络后重试。");
+    }
+    anyhow!("Codex 请求未完成（{}）", method)
+}
+
 impl Client {
     async fn open(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Self> {
         let mut child = command(exe, home, proxy)?
@@ -115,30 +161,17 @@ impl Client {
                     continue;
                 }
                 if let Some(err) = response.get("error") {
-                    let msg = err["message"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    if msg.contains("401")
-                        || msg.contains("not authenticated")
-                        || msg.contains("login required")
-                        || msg.contains("invalid_grant")
-                        || msg.contains("refresh_token_expired")
-                        || msg.contains("refresh_token_reused")
-                        || msg.contains("refresh_token_invalidated")
-                        || msg.contains("invalid_refresh_token")
-                        || msg.contains("refresh token was revoked")
-                        || msg.contains("refresh token has expired")
-                    {
-                        bail!("登录已失效")
-                    }
-                    bail!("Codex 请求未完成（{}）", method)
+                    return Err(request_error(
+                        method,
+                        err["message"].as_str().unwrap_or_default(),
+                        self.proxy.is_some(),
+                    ));
                 }
                 return Ok(response["result"].clone());
             }
         })
         .await
-        .map_err(|_| anyhow!("连接超时，请重试"))?
+        .map_err(|_| request_error(method, "timeout", self.proxy.is_some()))?
     }
 }
 
@@ -439,6 +472,35 @@ async fn run_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proxy_outages_are_distinct_from_auth_and_do_not_expose_rpc_data() {
+        let method = "account/rateLimits/read";
+        for message in [
+            "invalid_grant",
+            "HTTP 401 unauthorized",
+            "refresh_token_expired",
+        ] {
+            let error = request_error(method, message, true);
+            assert!(!error.is::<ConnectionFailure>());
+            assert!(error.to_string().contains("重新授权"));
+        }
+        for message in [
+            "timeout",
+            "connection refused 127.0.0.1:40123",
+            "error sending request for url https://private.invalid",
+        ] {
+            let err = request_error(method, message, true);
+            assert!(err.is::<ConnectionFailure>());
+            assert_eq!(
+                crate::diagnostics::failure(&err).to_string(),
+                "proxy_connection"
+            );
+            assert!(!err.to_string().contains(message));
+            assert!(!request_error(method, message, false).is::<ConnectionFailure>());
+        }
+        assert!(!request_error("initialize", "timeout", true).is::<ConnectionFailure>());
+        assert!(!request_error(method, "unknown", true).is::<ConnectionFailure>());
+    }
     #[test]
     fn limits() {
         let mut a = Account::default();

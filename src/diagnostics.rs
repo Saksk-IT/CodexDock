@@ -88,7 +88,16 @@ pub fn category(text: &str) -> &'static str {
             "access_denied",
             &["permission denied", "access is denied", "拒绝访问"],
         ),
-        ("auth", &["http 401", "unauthorized", "需要重新授权"]),
+        (
+            "auth",
+            &[
+                "http 401",
+                "unauthorized",
+                "需要重新授权",
+                "登录已失效",
+                "尚未登录",
+            ],
+        ),
         ("forbidden", &["http 403", "forbidden"]),
         ("rate_limited", &["http 429", "too many requests"]),
         (
@@ -120,7 +129,14 @@ pub fn category(text: &str) -> &'static str {
 }
 
 pub fn failure(error: &anyhow::Error) -> Failure {
-    let mut result = Failure("other", None);
+    let kind = if error.is::<crate::launch::ProcessDenied>() {
+        "process_access_denied"
+    } else if error.is::<crate::proxy::ConnectionFailure>() {
+        "proxy_connection"
+    } else {
+        "other"
+    };
+    let mut result = Failure(kind, None);
     for cause in error.chain() {
         if result.0 == "other" {
             result.0 = category(&cause.to_string());

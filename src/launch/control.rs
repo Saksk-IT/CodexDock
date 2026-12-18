@@ -220,6 +220,32 @@ fn exited(handle: HANDLE, timeout: u32) -> Result<bool> {
     }
 }
 
+// Reuse the stop-time checks on a query-only handle. Discovery never
+// requests termination rights or changes the candidate window.
+pub(super) fn verified_desktop(unit: &Unit, root: &Path, pid: u32) -> Result<Started> {
+    let handle = unsafe {
+        OwnedHandle::from_raw_handle(
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )?
+            .0,
+        )
+    };
+    let h = HANDLE(handle.as_raw_handle());
+    let mut candidate = unit.clone();
+    candidate.profile.launch_mode = InstanceLaunchMode::App;
+    candidate.profile.last_pid = Some(pid);
+    candidate.birth = birth(h)?;
+    verify(&candidate, root, h)?;
+    ensure!(!exited(h, 0)?, "实例进程已退出，请重试");
+    Ok(Started {
+        pid,
+        birth: candidate.birth,
+    })
+}
+
 #[cfg(test)]
 pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
     close_process(unit, root, false)
@@ -230,20 +256,27 @@ pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
 pub fn close_instance(unit: &Unit, root: &Path, force: bool) -> Result<()> {
     let home = unit.home(root);
     let mut last_error = None;
+    let mut tracked = unit.clone();
     for (pass, delay) in [0, 250, 750].into_iter().enumerate() {
         if delay != 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
         let result = (|| -> Result<()> {
-            if running(unit)? {
-                close_process(unit, root, force)?;
+            reconcile(&mut tracked, root)?;
+            if tracked.profile.last_pid.is_some() {
+                close_process(&tracked, root, force)?;
+                tracked.stopped();
             }
-            for pid in profile_processes(&home)? {
-                let identity = identify(pid, false)?;
+            let matches = profile_processes(&home)?;
+            ensure!(
+                matches.len() <= 1,
+                "同一实例有多个桌面窗口进程，请退出重复窗口后重试。"
+            );
+            for pid in matches {
+                let identity = verified_desktop(unit, root, pid)?;
                 let mut recovered = unit.clone();
                 recovered.profile.launch_mode = InstanceLaunchMode::App;
-                recovered.profile.last_pid = Some(pid);
-                recovered.birth = identity.birth;
+                track(&mut recovered, identity);
                 diagnostic!(
                     "instance.recovered",
                     unit = unit.number,
@@ -256,7 +289,7 @@ pub fn close_instance(unit: &Unit, root: &Path, force: bool) -> Result<()> {
             }
             ensure_closed(&home)
         })();
-        match result {
+        match result.map_err(recovery::process_error) {
             Ok(()) => {
                 diagnostic!("instance.closed", unit = unit.number, attempt = pass + 1);
                 return Ok(());
@@ -272,9 +305,11 @@ pub fn close_instance(unit: &Unit, root: &Path, force: bool) -> Result<()> {
             }
         }
     }
-    Err(last_error
-        .unwrap()
-        .context("尝试关闭 3 次仍未成功，请完全退出该实例后重试"))
+    let error = last_error.unwrap();
+    if error.is::<ProcessDenied>() {
+        return Err(error);
+    }
+    Err(error.context("尝试关闭 3 次仍未成功，请完全退出该实例后重试"))
 }
 
 fn close_process(unit: &Unit, root: &Path, force: bool) -> Result<()> {
@@ -284,7 +319,7 @@ fn close_process(unit: &Unit, root: &Path, force: bool) -> Result<()> {
     let pid = unit.profile.last_pid.unwrap();
     let handle = unsafe {
         let h = OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             false,
             pid,
         )
@@ -315,6 +350,20 @@ fn close_process(unit: &Unit, root: &Path, force: bool) -> Result<()> {
             force || (!remaining.dialog && !remaining.main.into_iter().any(visible)),
             "实例窗口仍在前台，请先处理未保存的工作或确认提示"
         );
+        // Request termination rights only if graceful close did not work.
+        // Hold the first handle while verifying the new handle's creation time.
+        let terminate = unsafe {
+            OwnedHandle::from_raw_handle(
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+                    false,
+                    pid,
+                )?
+                .0,
+            )
+        };
+        let target = HANDLE(terminate.as_raw_handle());
+        ensure!(birth(target)? == unit.birth, "实例进程已变化，已取消停止");
         diagnostic!(
             "instance.terminate",
             unit = unit.number,
@@ -322,7 +371,7 @@ fn close_process(unit: &Unit, root: &Path, force: bool) -> Result<()> {
             force = force
         );
         unsafe {
-            TerminateProcess(h, 0).context("无法结束该实例的后台进程")?;
+            TerminateProcess(target, 0).context("无法结束该实例的后台进程")?;
         }
         // Store processes can spend several seconds draining pending I/O.
         // The caller is a worker, so wait on the original handle, off the UI.

@@ -18,6 +18,17 @@ mod uplink;
 pub use engine::{helper, installed, Lease, HELPER};
 pub use maintenance::{install, probe};
 
+// Keep network failures distinct from authentication, even across the
+// account worker, the profile transaction and the progress window.
+#[derive(Debug)]
+pub(crate) struct ConnectionFailure(pub &'static str);
+impl std::fmt::Display for ConnectionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ConnectionFailure {}
+
 /// The only information passed to Codex, Chromium, and Store activation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint(std::num::NonZeroU16);
@@ -89,7 +100,7 @@ impl Model {
         id.map(|id| {
             self.proxy_node(id)
                 .cloned()
-                .context("已分配的代理节点缺失，请重新选择")
+                .context(ConnectionFailure("已分配的代理节点缺失，请重新选择"))
         })
         .transpose()
     }

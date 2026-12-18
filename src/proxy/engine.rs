@@ -72,6 +72,12 @@ impl Lease {
         let Some(route) = route else {
             return Ok(Self(None));
         };
+        Self::start(route, unit).await.with_context(|| {
+            super::ConnectionFailure(if installed() { UNAVAILABLE } else { INSTALL })
+        })
+    }
+
+    async fn start(route: Route, unit: Option<i32>) -> Result<Self> {
         let started = Instant::now();
         let task = crate::diagnostics::TASK
             .try_with(|v| *v)
@@ -158,7 +164,12 @@ impl Lease {
             };
             tokio::time::timeout(Duration::from_secs(5), handshake)
                 .await
-                .context("实例代理接管超时")??;
+                .context(super::ConnectionFailure(
+                    "实例代理接管超时，请检查节点后重试。",
+                ))?
+                .context(super::ConnectionFailure(
+                    "实例代理连接失败，请检查节点后重试。",
+                ))?;
             diagnostic!("proxy.attached", client = started.pid, port = port);
         }
         Ok(())

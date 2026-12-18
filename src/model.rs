@@ -417,8 +417,12 @@ pub struct Unit {
     pub custom: Option<Rule>,
     #[serde(default)]
     pub birth: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<Uuid>,
     #[serde(skip)]
     pub background: bool,
+    #[serde(skip)]
+    pub process_issue: Option<&'static str>,
     /// Kept on the instance across account switches and directory restores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Uuid>,
@@ -435,7 +439,9 @@ impl Unit {
             number,
             custom: None,
             birth: 0,
+            boot_id: None,
             background: false,
+            process_issue: None,
             proxy: None,
             pending_proxy: None,
             restore_from: None,
@@ -491,7 +497,9 @@ impl Unit {
             self.proxy = change.node;
         }
         self.profile.last_pid = None;
+        self.boot_id = None;
         self.background = false;
+        self.process_issue = None;
         self.birth = 0
     }
 }

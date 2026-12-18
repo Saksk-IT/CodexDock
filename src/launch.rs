@@ -21,11 +21,18 @@ pub(crate) fn birth(h: HANDLE) -> Result<u64> {
     }
     Ok((t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64)
 }
-// Do not release a binding if Windows denies access to its process.
+mod recovery;
+pub(crate) use recovery::{reconcile, track, ProcessDenied};
+
+// A denied lookup must go through reconciliation before a binding can change.
 pub fn running(u: &Unit) -> Result<bool> {
     let Some(pid) = u.profile.last_pid else {
         return Ok(false);
     };
+    process_running(pid, u.birth).map_err(recovery::process_error)
+}
+
+fn process_running(pid: u32, expected: u64) -> Result<bool> {
     unsafe {
         let handle = match OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -40,7 +47,7 @@ pub fn running(u: &Unit) -> Result<bool> {
         let wait = WaitForSingleObject(handle, 0);
         let _ = CloseHandle(handle);
         ensure!(wait != WAIT_FAILED, "无法核对运行状态");
-        Ok(same? == u.birth && wait == WAIT_TIMEOUT)
+        Ok(same? == expected && wait == WAIT_TIMEOUT)
     }
 }
 mod control;
@@ -366,7 +373,7 @@ fn inspect_desktops(
             scan.proxy_arg = proxy_arg(p.cmd(), proxy);
         }
         if candidate {
-            let identity = identify(pid.as_u32(), packaged)?;
+            let identity = identify(pid.as_u32(), packaged).map_err(recovery::process_error)?;
             ensure!(launched.is_none_or(|r| r == identity), "桌面进程身份已变化");
             if store_receipt {
                 scan.receipt_image = "store_receipt";
@@ -506,7 +513,9 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path, lease: Lease) -> Res
                         port = port,
                         proxy_arg = scan.proxy_arg
                     );
-                    return Err(UnconfirmedDesktop(p, "窗口已打开，但代理设置与所选节点不一致。请先保存工作，再点「强制关闭并重启」。").into());
+                    let message = "窗口已打开，但代理设置与所选节点不一致。请先保存工作，再点「强制关闭并重启」。";
+                    return Err(anyhow::Error::new(UnconfirmedDesktop(p, message))
+                        .context(crate::proxy::ConnectionFailure(message)));
                 }
                 return Ok(p);
             }
@@ -557,32 +566,70 @@ fn profile_processes(home: &Path) -> Result<Vec<u32>> {
     if !data.try_exists()? {
         return Ok(Vec::new());
     }
+    Ok(desktop_inventory(&data, None)?.matches)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TrackedPid {
+    Absent,
+    Other,
+    PossibleOwner,
+}
+struct Inventory {
+    matches: Vec<u32>,
+    tracked: TrackedPid,
+}
+
+// Re-enumerate on every attempt. A name can rule out a stale PID, never
+// prove ownership. Only an exact main profile can be a recovery candidate.
+fn desktop_inventory(data: &Path, tracked: Option<u32>) -> Result<Inventory> {
     let custom = std::env::var_os("CODEXDOCK_DESKTOP").map(PathBuf::from);
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    ensure!(
+        system.process(Pid::from_u32(std::process::id())).is_some(),
+        "无法读取 Windows 进程列表，请稍后重试"
+    );
+    let mut observed = TrackedPid::Absent;
     let pids = system
         .processes()
         .iter()
         .filter_map(|(pid, p)| {
-            (p.name().eq_ignore_ascii_case("ChatGPT.exe")
+            let desktop = p.name().eq_ignore_ascii_case("ChatGPT.exe")
                 || p.name().eq_ignore_ascii_case("Codex.exe")
                 || custom
                     .as_ref()
                     .and_then(|p| p.file_name())
-                    .is_some_and(|n| p.name().eq_ignore_ascii_case(n)))
-            .then_some(*pid)
+                    .is_some_and(|n| p.name().eq_ignore_ascii_case(n));
+            if tracked == Some(pid.as_u32()) {
+                observed = if desktop || p.name().is_empty() {
+                    TrackedPid::PossibleOwner
+                } else {
+                    TrackedPid::Other
+                };
+            }
+            desktop.then_some(*pid)
         })
         .collect::<Vec<_>>();
     let system = desktop_details(&pids);
-    Ok(pids
-        .into_iter()
-        .filter(|pid| {
-            system
-                .process(*pid)
-                .is_some_and(|p| main_profile(p.cmd(), &data))
-        })
-        .map(|pid| pid.as_u32())
-        .collect())
+    let mut matches = Vec::new();
+    for pid in pids {
+        let Some(process) = system.process(pid) else {
+            continue;
+        };
+        let Some(profile) = main_directory(process.cmd()) else {
+            continue;
+        };
+        if same_directory(&profile, data) {
+            matches.push(pid.as_u32());
+        } else if tracked == Some(pid.as_u32()) {
+            observed = TrackedPid::Other;
+        }
+    }
+    Ok(Inventory {
+        matches,
+        tracked: observed,
+    })
 }
 
 pub async fn start(
@@ -608,7 +655,7 @@ pub async fn start(
     ensure!(dir.is_dir(), "项目目录不存在，请先编辑实例");
     ensure!(
         u.proxy == route.as_ref().map(|r| r.id),
-        "实例代理配置已变化，请重新启动"
+        crate::proxy::ConnectionFailure("实例代理配置已变化，请重新启动")
     );
     let lease = match Lease::open_for(route.clone(), Some(u.number)).await {
         Ok(lease) => lease,
@@ -888,6 +935,18 @@ mod tests {
                     // dummy upstream before waiting for the Store app to exit.
                     drop(listener);
                     let mut copy = unit.clone();
+                    // A stale receipt must reconnect to this exact Store
+                    // window without applying a queued proxy change.
+                    copy.profile.last_pid = Some(std::process::id());
+                    copy.birth = (11_644_473_600 + System::boot_time() - 60) * 10_000_000;
+                    copy.boot_id = Some(uuid::Uuid::new_v4());
+                    copy.configure_proxy(None);
+                    ensure!(reconcile(&mut copy, &base)?);
+                    ensure!(
+                        copy.profile.last_pid == Some(started.pid) && copy.birth == started.birth
+                    );
+                    ensure!(copy.proxy == unit.proxy && copy.pending_proxy.is_some());
+                    ensure!(running(&copy)?);
                     // Reproduce a live window that the manager shows as stopped.
                     copy.stopped();
                     let path = base.clone();

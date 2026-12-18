@@ -641,9 +641,13 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
             unit.profile.working_dir.as_deref().unwrap_or("独立工作区"),
         ),
         ("检查账号占用", "确认未由其他实例占用"),
-        ("核验账号与额度", email),
+        if step == 2 && op.proxy_failed() {
+            ("连接账号所用代理", "未完成账号核验，请检查代理节点和内核")
+        } else {
+            ("核验账号与额度", email)
+        },
         (
-            "关闭此实例",
+            "检查并关闭原实例",
             "检查窗口和后台进程，退出失败时自动重试，最多尝试 3 次",
         ),
         if op.release {
@@ -655,7 +659,11 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
             ("写入实例配置", "保留实例目录，同步登录信息")
         },
         (
-            "启动并核对进程",
+            if op.proxy_failed() && step == 5 {
+                "连接实例代理"
+            } else {
+                "启动并核对进程"
+            },
             if !op.run {
                 "本次只绑定，不启动窗口"
             } else if unit.profile.launch_mode == InstanceLaunchMode::App {

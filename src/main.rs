@@ -290,7 +290,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 {
                     match lp.0 as u32 {
                         WM_LBUTTONUP => {
-                            if let Err(e) = launch::focus(&a.data.units[i]) {
+                            if let Err(e) = a.focus_unit(i) {
                                 show_window(hwnd);
                                 a.toast(e);
                             }

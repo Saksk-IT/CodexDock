@@ -10,7 +10,38 @@ enum Phase {
     Releasing(std::time::Instant),
     Binding,
     Starting(Receiver<Result<launch::Started>>),
-    Failed(usize, String),
+    Failed(usize, FailureKind, String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FailureKind {
+    Account,
+    Proxy,
+    ProcessDenied,
+    Other,
+}
+
+impl FailureKind {
+    fn from_error(step: usize, err: &anyhow::Error) -> Self {
+        if err.is::<launch::ProcessDenied>() {
+            Self::ProcessDenied
+        } else if err.is::<crate::proxy::ConnectionFailure>() {
+            Self::Proxy
+        } else if step == 2 {
+            Self::Account
+        } else {
+            Self::Other
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Account => "account_verification",
+            Self::Proxy => "proxy_connection",
+            Self::ProcessDenied => "process_access_denied",
+            Self::Other => "operation",
+        }
+    }
 }
 
 pub struct Operation {
@@ -45,30 +76,37 @@ impl Operation {
     }
     pub fn step(&self) -> usize {
         match self.phase {
-            Phase::Verifying(_) | Phase::Verified => 2,
-            Phase::Stopping(_) => 3,
+            Phase::Verifying(_) => 2,
+            Phase::Verified | Phase::Stopping(_) => 3,
             Phase::Binding | Phase::Releasing(_) => 4,
             Phase::Starting(_) => 5,
-            Phase::Failed(step, _) => step,
+            Phase::Failed(step, ..) => step,
         }
     }
     pub fn failure(&self) -> Option<&str> {
         match &self.phase {
-            Phase::Failed(_, message) => Some(message),
+            Phase::Failed(_, _, message) => Some(message),
             _ => None,
         }
+    }
+    pub fn proxy_failed(&self) -> bool {
+        matches!(self.phase, Phase::Failed(_, FailureKind::Proxy, _))
     }
     pub fn status(&self) -> &'static str {
         if self.retry_after.is_some() && self.failure().is_none() {
             return "文件被占用，正在重试";
         }
         match self.phase {
-            Phase::Verifying(_) | Phase::Verified => "正在核验账号",
+            Phase::Verifying(_) => "正在核验账号",
+            Phase::Verified => "正在检查实例进程",
             Phase::Stopping(_) => "正在停止实例",
             Phase::Releasing(_) => "正在解除账号绑定",
             Phase::Binding => "正在同步登录信息",
             Phase::Starting(_) => "正在启动实例",
             Phase::Failed(..) if self.release => "解绑失败，账号仍绑定",
+            Phase::Failed(_, FailureKind::ProcessDenied, _) => "进程访问被拒绝",
+            Phase::Failed(_, FailureKind::Proxy, _) => "代理连接失败",
+            Phase::Failed(_, FailureKind::Account, _) => "账号核验失败",
             Phase::Failed(..) if self.target.is_none() => "停止失败",
             Phase::Failed(..) if self.target != self.previous => "切号失败",
             Phase::Failed(..) if self.run => "启动失败",
@@ -122,7 +160,9 @@ impl Operation {
                         && app.data.identity_owner(k).is_none_or(|o| o == i),
                     "账号归属已发生变化"
                 );
-                if self.force || launch::running(unit)? {
+                // The worker rechecks the receipt and the actual profile on
+                // each attempt. Never abort verification on an obsolete PID.
+                if self.force || unit.profile.last_pid.is_some() {
                     self.requested_close = true;
                     self.phase = Self::close(app, i, self.force);
                 } else {
@@ -135,7 +175,8 @@ impl Operation {
                     Err(_) => bail!("停止任务中断"),
                     Ok(result) => result?,
                 }
-                ensure!(!launch::running(unit)?, "实例仍在运行，已保留绑定");
+                // close_instance already confirmed the profile was released.
+                // The snapshot here can still refer to a recycled PID.
                 app.data.units[i].stopped();
                 app.commit()?;
                 if self.release {
@@ -207,19 +248,25 @@ impl Operation {
                 );
                 let outcome = result.and_then(|started| {
                     let unit = &mut app.data.units[i];
-                    unit.birth = started.birth;
-                    unit.profile.last_pid = Some(started.pid);
+                    launch::track(unit, started);
                     ensure!(launch::running(unit)?, "Codex 进程在确认后退出");
                     unit.profile.last_launched_at = Some(now());
                     Ok(())
                 });
                 if let Err(err) = outcome {
+                    if err.is::<launch::ProcessDenied>()
+                        && app.data.units[i].profile.last_pid.is_some()
+                    {
+                        // The new process may still own the profile. Leave the
+                        // receipt in place for a fresh check on the next tick.
+                        app.commit()?;
+                        return Err(err);
+                    }
                     app.data.units[i].stopped();
                     if let Some(desktop) = err.downcast_ref::<launch::UnconfirmedDesktop>() {
                         // The new process still owns this profile. Keep the
                         // binding and never project the previous login onto it.
-                        app.data.units[i].profile.last_pid = Some(desktop.0.pid);
-                        app.data.units[i].birth = desktop.0.birth;
+                        launch::track(&mut app.data.units[i], desktop.0);
                         app.commit()?;
                         return Err(err);
                     }
@@ -239,9 +286,11 @@ impl Operation {
                             .bind(&app.root, &mut app.data, i, previous, false)
                             .with_context(|| format!("{err} 无法安全还原，已保留新绑定"))?;
                         app.sync_quotas();
-                        bail!("{err} 已恢复原绑定。")
+                        let detail = format!("{err} 已恢复原绑定。");
+                        return Err(err.context(detail));
                     }
-                    bail!("{err} 已保留账号和实例数据。")
+                    let detail = format!("{err} 已保留账号和实例数据。");
+                    return Err(err.context(detail));
                 }
                 app.commit()?;
                 return Ok(true);
@@ -421,32 +470,37 @@ impl App {
         );
         Ok(())
     }
-    pub(super) fn verification(&mut self, ticket: u64, failure: Option<String>) {
+    pub(super) fn verification(&mut self, ticket: u64, failure: Option<anyhow::Error>) {
         if let Some((id, op)) = self
             .operations
             .iter_mut()
             .find(|(_, op)| matches!(op.phase, Phase::Verifying(t) if t == ticket))
         {
-            if let Some(message) = failure {
+            if let Some(err) = failure {
+                let kind = FailureKind::from_error(2, &err);
+                let number = self
+                    .data
+                    .units
+                    .iter()
+                    .find(|u| u.profile.id == *id)
+                    .map(|u| u.number);
                 diagnostic!(
                     "instance.verify_failed",
+                    unit = number.unwrap_or_default(),
                     task = ticket,
-                    error = crate::diagnostics::category(&message)
+                    kind = kind.label(),
+                    error = crate::diagnostics::failure(&err)
                 );
-                op.phase = Phase::Failed(op.step(), message);
-                if let Some(unit) = self.data.units.iter().find(|u| u.profile.id == *id) {
-                    self.operation_failed(unit.number);
+                op.phase = Phase::Failed(2, kind, err.to_string());
+                if let Some(number) = number {
+                    let status = op.status();
+                    self.toast(format!("实例 {number:02} {status}，可点击查看原因并重试"));
                 }
             } else {
                 diagnostic!("instance.verified", task = ticket);
                 op.phase = Phase::Verified;
             }
         }
-    }
-    fn operation_failed(&mut self, number: i32) {
-        self.toast(format!(
-            "实例 {number:02} 账号核验失败，可点击查看原因并重试"
-        ));
     }
     pub(super) fn poll_operations(&mut self) -> bool {
         let mut changed = false;
@@ -508,20 +562,24 @@ impl App {
                     changed = true;
                 }
                 Err(err) => {
+                    let kind = FailureKind::from_error(step, &err);
                     diagnostic!(
                         "instance.failed",
                         unit = number,
                         step = step,
                         status = op.status(),
+                        kind = kind.label(),
                         error = crate::diagnostics::failure(&err)
                     );
                     let detail = if file_busy(&err) {
                         "文件仍被占用。请退出正在使用此实例的窗口或程序，然后点「重试」。"
                             .to_owned()
+                    } else if kind != FailureKind::Other || step == 5 {
+                        err.to_string()
                     } else {
                         format!("{err:#}")
                     };
-                    op.phase = Phase::Failed(step, detail);
+                    op.phase = Phase::Failed(step, kind, detail);
                     self.toast(format!(
                         "实例 {number:02} {}，可点击查看原因并重试",
                         op.status()
@@ -544,4 +602,53 @@ fn file_busy(err: &anyhow::Error) -> bool {
             .downcast_ref::<std::io::Error>()
             .is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33)))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_account_proxy_and_post_verification_access_errors() {
+        let mut op = Operation {
+            title: "重启 Codex 实例",
+            target: Some("test".into()),
+            previous: Some("test".into()),
+            release: false,
+            force: false,
+            binding_retries: 0,
+            retry_after: None,
+            restore: None,
+            run: true,
+            requested_close: false,
+            phase: Phase::Verifying(1),
+        };
+        for (err, status, step) in [
+            (anyhow::anyhow!("登录已失效，请重新授权"), "账号核验失败", 2),
+            (
+                anyhow::Error::new(crate::proxy::ConnectionFailure("代理连接超时")),
+                "代理连接失败",
+                2,
+            ),
+            (
+                anyhow::Error::new(launch::ProcessDenied),
+                "进程访问被拒绝",
+                3,
+            ),
+        ] {
+            op.phase = if step == 2 {
+                Phase::Verifying(1)
+            } else {
+                Phase::Verified
+            };
+            assert_eq!(op.step(), step);
+            let kind = FailureKind::from_error(op.step(), &err);
+            op.phase = Phase::Failed(step, kind, err.to_string());
+            assert_eq!(op.status(), status);
+            assert_eq!(
+                op.proxy_failed(),
+                step == 2 && err.is::<crate::proxy::ConnectionFailure>()
+            );
+        }
+    }
 }

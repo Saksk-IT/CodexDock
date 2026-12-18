@@ -190,16 +190,30 @@ impl App {
             {
                 continue;
             }
-            if u.profile.last_pid.is_some() && matches!(launch::running(u), Ok(false)) {
-                diagnostic!(
-                    "instance.exit",
-                    unit = u.number,
-                    client = u.profile.last_pid.unwrap_or_default()
-                );
-                changed = true;
-                u.stopped()
-            } else if u.profile.last_pid.is_some() {
-                u.background = launch::background(u);
+            match launch::reconcile(u, &self.root) {
+                Ok(updated) => {
+                    changed |= updated;
+                    u.process_issue = None;
+                    if u.profile.last_pid.is_some() {
+                        u.background = launch::background(u);
+                    }
+                }
+                Err(err) => {
+                    let issue = if err.is::<launch::ProcessDenied>() {
+                        "进程访问被拒绝"
+                    } else {
+                        "进程归属待确认"
+                    };
+                    if u.process_issue != Some(issue) {
+                        diagnostic!(
+                            "instance.check_failed",
+                            unit = u.number,
+                            client = u.profile.last_pid.unwrap_or_default(),
+                            error = crate::diagnostics::failure(&err)
+                        );
+                        u.process_issue = Some(issue);
+                    }
+                }
             }
         }
         if changed {
@@ -207,6 +221,23 @@ impl App {
                 self.toast(e)
             }
         }
+    }
+    fn refresh_process(&mut self, i: usize) -> Result<()> {
+        self.check_unit(i)?;
+        if launch::reconcile(&mut self.data.units[i], &self.root)? {
+            self.commit()?;
+        }
+        self.data.units[i].process_issue = None;
+        Ok(())
+    }
+    pub(crate) fn focus_unit(&mut self, i: usize) -> Result<()> {
+        self.refresh_process(i)?;
+        let unit = &self.data.units[i];
+        ensure!(
+            unit.profile.last_pid.is_some(),
+            "原进程已退出，已更新状态。请点击「启动实例」。"
+        );
+        launch::focus(unit)
     }
     fn enqueue(&mut self, k: usize, job: Job) {
         let id = if matches!(job, Job::Local) {
@@ -242,14 +273,19 @@ impl App {
                             .and_then(|changed| if changed { self.commit() } else { Ok(()) });
                     if let Err(e) = prepared {
                         self.tasks.finish(ticket);
-                        self.job_error(ticket, job.kind(), &id, e.to_string());
+                        self.job_error(ticket, job.kind(), &id, e);
                         continue;
                     }
                 }
                 self.data.accounts[k].clone()
             } else {
                 self.tasks.finish(ticket);
-                self.job_error(ticket, job.kind(), &id, "找不到任务对应的账号".into());
+                self.job_error(
+                    ticket,
+                    job.kind(),
+                    &id,
+                    anyhow::anyhow!("找不到任务对应的账号"),
+                );
                 continue;
             };
             let route = match self.task_route(&a, &job) {
@@ -261,7 +297,7 @@ impl App {
                 }
                 Err(e) => {
                     self.tasks.finish(ticket);
-                    self.job_error(ticket, job.kind(), &id, e.to_string());
+                    self.job_error(ticket, job.kind(), &id, e);
                     continue;
                 }
             };
@@ -357,7 +393,7 @@ impl App {
         }
         let id = task.id.clone();
         if let Err(e) = self.apply_result(task, reply) {
-            self.job_error(ticket, kind, &id, e.to_string());
+            self.job_error(ticket, kind, &id, e);
         } else if kind == Kind::Login {
             self.authorizations.remove(&id);
         }
@@ -475,7 +511,7 @@ impl App {
                 if matches!(job, Job::AutoRefresh) {
                     return Ok(());
                 }
-                bail!("{msg}")
+                return Err(err);
             }
         }
         Ok(())
@@ -483,16 +519,17 @@ impl App {
     pub fn idle(&self) -> bool {
         self.tasks.idle() && !self.operating() && !self.proxy_ui.busy()
     }
-    fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, message: String) {
+    fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, err: anyhow::Error) {
+        let message = err.to_string();
         diagnostic!(
             "task.failed",
             ticket = ticket,
             kind = kind.title(),
-            error = crate::diagnostics::category(&message)
+            error = crate::diagnostics::failure(&err)
         );
         match kind {
             Kind::Test => self.finish_test(ticket, Err(message)),
-            Kind::Verify => self.verification(ticket, Some(message)),
+            Kind::Verify => self.verification(ticket, Some(err)),
             Kind::Login => {
                 if let Some(a) = self.authorizations.get_mut(id) {
                     if let Some(window) = &mut a.window {
@@ -1054,7 +1091,7 @@ impl App {
             }
             "run" => {
                 if let Some(id) = self.data.account(k) {
-                    self.check_unit(k)?;
+                    self.refresh_process(k)?;
                     let unit = &self.data.units[k];
                     if launch::running(unit)? || launch::profile_busy(&unit.home(&self.root))? {
                         diagnostic!("instance.running_conflict", unit = unit.number);
@@ -1090,7 +1127,7 @@ impl App {
                 "确认重启",
                 &[],
             )?,
-            "focus" => launch::focus(&self.data.units[k])?,
+            "focus" => self.focus_unit(k)?,
             "stop" => self.form(
                 ("stop", k),
                 "停止当前实例",

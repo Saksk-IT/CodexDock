@@ -411,7 +411,9 @@ fn unit(
     c.glyph("more", end - 25.5, by + 8., 19., SUB);
     if let Some(pid) = p.last_pid {
         let row = by + 41.;
-        let (status, fg) = if u.background {
+        let (status, fg) = if let Some(reason) = u.process_issue {
+            (reason, RED)
+        } else if u.background {
             ("后台运行", SUB)
         } else {
             ("运行中", GREEN)

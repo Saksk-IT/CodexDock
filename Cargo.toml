@@ -1,6 +1,6 @@
 [package]
 name = "codexdock"
-version = "0.4.10"
+version = "0.4.11"
 edition = "2021"
 license = "CC-BY-NC-SA-4.0"
 description = "Native Windows workspace for Codex instances"
@@ -18,6 +18,7 @@ form_urlencoded = "1"
 semver = "1"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+ntapi = "0.4.3"
 quick-xml = "0.40"
 zeroize = "1.8"
 serde = { version = "1", features = ["derive"] }
