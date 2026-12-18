@@ -45,6 +45,11 @@ fn main() {
             io::stdin().read_to_end(&mut Vec::new()).unwrap();
             return;
         }
+        Some(path) if path.starts_with("--user-data-dir=") && home.join("mock-launch").exists() => {
+            fs::write(home.join("launch.pid"), &pid).unwrap();
+            hold(&home.join("mock-launch"));
+            return;
+        }
         Some("exec") => {
             let mut prompt = String::new();
             io::stdin().read_to_string(&mut prompt).unwrap();

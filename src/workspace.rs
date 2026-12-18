@@ -202,7 +202,7 @@ fn unit(
     c.t(l + 50., y + 16., inner - 50., &p.name, 17, INK, true);
     let failed = op.is_some_and(|op| op.failure().is_some());
     let folder = if failed {
-        "操作未完成 · 查看原因"
+        "操作失败 · 查看并重试"
     } else if u.restore_from.is_some() {
         "下次启动将恢复旧数据"
     } else if running || op.is_some() {

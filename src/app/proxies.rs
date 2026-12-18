@@ -311,12 +311,22 @@ impl App {
             Finished::Import(catalog) => self.import_proxies(catalog),
             Finished::Install => Ok("已校验并安装 Mihomo 1.19.33".into()),
             Finished::Probe(id, result) => {
+                diagnostic!(
+                    "proxy.probe",
+                    result = result
+                        .as_ref()
+                        .err()
+                        .map_or("ok", |e| crate::diagnostics::category(&e.to_string()))
+                );
                 let message = result.as_deref().unwrap_or("检测失败");
                 self.proxy_ui.results.insert(id, message.to_owned());
                 result.map(|s| format!("出口检测完成 · {s}"))
             }
         });
-        self.proxy_ui.status = result.unwrap_or_else(|e| e.to_string());
+        self.proxy_ui.status = result.unwrap_or_else(|e| {
+            diagnostic!("proxy.task_error", error = crate::diagnostics::failure(&e));
+            e.to_string()
+        });
         if self.page != 6 || self.popup.is_some() {
             self.toast(self.proxy_ui.status.clone());
         }

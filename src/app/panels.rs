@@ -287,6 +287,51 @@ impl App {
                 }
                 window.panel.invalidate();
             }
+        } else if key == "exportLog" {
+            crate::forms::export_log(hwnd, &self.root);
+        } else if matches!(key, "retry" | "forceRetry") {
+            let Some((id, _)) = self.progress.iter().find(|(_, p)| p.hwnd == hwnd) else {
+                return;
+            };
+            let Some(i) = self.data.units.iter().position(|u| &u.profile.id == id) else {
+                return;
+            };
+            let force = key == "forceRetry";
+            let Some(op) = self.operations.get(id) else {
+                return;
+            };
+            if force || op.release {
+                let verb = if op.release {
+                    "关闭并解绑"
+                } else {
+                    op.force_action().unwrap_or("关闭")
+                };
+                let msg = format!("确定对实例 {:02} 执行「{verb}」吗？\n\n将先尝试正常退出。如需强制关闭，未保存的内容可能丢失。", self.data.units[i].number);
+                if unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        &HSTRING::from(msg),
+                        w!("请先保存工作"),
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                    )
+                } != IDYES
+                {
+                    return;
+                }
+            }
+            if let Err(e) = self.retry_operation(i, force) {
+                unsafe {
+                    MessageBoxW(
+                        self.progress
+                            .values()
+                            .find(|p| p.hwnd == hwnd)
+                            .map_or(self.hwnd, |_| hwnd),
+                        &HSTRING::from(format!("重试失败，{e}")),
+                        w!("CodexDock"),
+                        MB_ICONERROR,
+                    );
+                }
+            }
         } else if key == "back" {
             if let Some(id) = self
                 .progress

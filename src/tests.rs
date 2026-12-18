@@ -350,6 +350,7 @@ fn native_window_and_controls() {
         a.act(retry);
         a.act(imported);
         snapshot(&mut a, "update-settings");
+        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "exportLog"));
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "updateFile"));
         let form = a.form.as_mut().unwrap();
@@ -482,6 +483,16 @@ fn native_window_and_controls() {
         }
         a.verify_proxies(snapshot);
         snapshot(&mut a, "work");
+        a.act(("options", 0));
+        snapshot(&mut a, "instance-options");
+        a.click_visible(("release", 0));
+        snapshot(&mut a, "instance-release");
+        a.act(("back", 0));
+        a.act(("options", 0));
+        a.draw().unwrap();
+        a.click_visible(("forceRestart", 0));
+        snapshot(&mut a, "instance-force-restart");
+        a.act(("back", 0));
         a.data.units[0].profile.last_pid = Some(12345);
         a.data.units[1].profile.last_pid = Some(12346);
         a.data.units[1].background = true;

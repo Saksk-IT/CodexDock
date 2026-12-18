@@ -157,7 +157,7 @@ impl Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Started(u32),
+    Started(Started),
     Stale,
     Failed,
 }
@@ -171,7 +171,7 @@ fn spawn(req: &Request) -> Result<Reply> {
         return Ok(Reply::Stale);
     }
     let child = desktop_command(&actual.exe, &req.home, &req.dir, req.proxy).spawn()?;
-    Ok(Reply::Started(child.id()))
+    Ok(Reply::Started(child_identity(&child)?))
 }
 
 // Activation rebuilds the environment. Pass the loopback port, never a node
@@ -185,7 +185,14 @@ pub fn run_helper(payload: &str) -> Result<()> {
         req.home.is_absolute() && req.dir.is_absolute(),
         "实例目录无效"
     );
-    let reply = spawn(&req).unwrap_or(Reply::Failed);
+    let reply = spawn(&req)
+        .inspect_err(|e| {
+            diagnostic!(
+                "desktop.spawn_error",
+                error = crate::diagnostics::failure(e)
+            )
+        })
+        .unwrap_or(Reply::Failed);
     let mut file = fs::File::create_new(req.receipt())?;
     file.write_all(&serde_json::to_vec(&(req.nonce, reply))?)?;
     Ok(())
@@ -197,6 +204,25 @@ pub(super) async fn activate(
     dir: &Path,
     proxy: Option<Endpoint>,
 ) -> Result<Option<Reply>> {
+    let version = gui
+        .exe
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split('_').nth(1))
+        .unwrap_or_default();
+    let mut parts = version
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or_default());
+    diagnostic!(
+        "desktop.store_version",
+        major = parts.next().unwrap_or_default(),
+        minor = parts.next().unwrap_or_default(),
+        build = parts.next().unwrap_or_default(),
+        revision = parts.next().unwrap_or_default(),
+        port = proxy.map_or(0, Endpoint::port)
+    );
     let req = Request {
         entry: gui,
         proxy,
@@ -225,6 +251,17 @@ pub(super) async fn activate(
         .creation_flags(CREATE_NO_WINDOW.0).kill_on_drop(true);
     let mut child = ps.spawn().context("无法启动 Windows 商店包助手")?;
     let result = tokio::time::timeout(Duration::from_secs(15), child.wait()).await;
+    diagnostic!(
+        "desktop.activation",
+        port = proxy.map_or(0, Endpoint::port),
+        timed_out = result.is_err(),
+        exit = result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|s| s.code())
+            .unwrap_or(-1)
+    );
     let receipt = req.receipt();
     let wait = if matches!(result, Ok(Ok(status)) if !status.success()) {
         2

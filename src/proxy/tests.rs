@@ -232,7 +232,10 @@ async fn check_tunnel(ep: Endpoint, listener: &TcpListener, name: &str) {
 async fn real_mihomo_two_routes_and_no_direct_retry() {
     let (a, left) = local_node().await;
     let (b, right) = local_node().await;
-    let (first, second) = tokio::join!(Lease::open(Some(a)), Lease::open(Some(b)));
+    let (first, second) = tokio::join!(
+        Lease::open_for(Some(a), Some(1)),
+        Lease::open_for(Some(b), Some(2))
+    );
     let (first, second) = (first.unwrap(), second.unwrap());
     let (one, two) = (first.endpoint().unwrap(), second.endpoint().unwrap());
     assert_ne!(one, two);

@@ -1,4 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+#[macro_use]
+mod diagnostics;
 mod app;
 mod auth;
 mod codex;
@@ -417,7 +419,22 @@ unsafe fn run() -> anyhow::Result<()> {
     }
     let hwnd = create_window()?;
     let (w, h) = size(hwnd)?;
+    diagnostic!(
+        "app.start",
+        windows_build = sysinfo::System::kernel_version()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0),
+        proxy_env = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
+            .iter()
+            .any(|k| std::env::var_os(k).is_some()),
+        core_installed = proxy::installed(),
+    );
     let app = app::App::open(hwnd, paint::Canvas::create(hwnd, w, h)?, root()?)?;
+    diagnostic!(
+        "app.ready",
+        instances = app.data.units.len(),
+        nodes = app.data.proxies.len()
+    );
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     SetTimer(hwnd, 1, 200, None);
     let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -431,6 +448,7 @@ unsafe fn run() -> anyhow::Result<()> {
         DispatchMessageW(&msg);
     }
     let restart = APP.with(|cell| cell.borrow_mut().take().is_some_and(|a| a.updater.restart));
+    diagnostic!("app.exit", restart = restart);
     let _ = CloseHandle(guard);
     CoUninitialize();
     if restart {
@@ -439,22 +457,35 @@ unsafe fn run() -> anyhow::Result<()> {
     Ok(())
 }
 fn main() {
+    diagnostics::init();
+    std::panic::set_hook(Box::new(|info| {
+        diagnostic!("app.panic", line = info.location().map_or(0, |l| l.line()));
+    }));
     let mut args = std::env::args_os().skip(1);
     let action = args.next();
     if action.as_deref() == Some(proxy::HELPER.as_ref()) {
-        let ok = args.next().is_none() && proxy::helper().is_ok();
+        let ok = args.next().is_none()
+            && proxy::helper()
+                .inspect_err(|e| diagnostic!("proxy.helper_error", error = diagnostics::failure(e)))
+                .is_ok();
         std::process::exit(if ok { 0 } else { 2 });
     }
     if action.as_deref() == Some(launch::package::HELPER.as_ref()) {
         let success = args.next().is_some_and(|s| {
             args.next().is_none()
-                && s.to_str()
-                    .is_some_and(|p| launch::package::run_helper(p).is_ok())
+                && s.to_str().is_some_and(|p| {
+                    launch::package::run_helper(p)
+                        .inspect_err(|e| {
+                            diagnostic!("desktop.helper_error", error = diagnostics::failure(e))
+                        })
+                        .is_ok()
+                })
         });
         std::process::exit(if success { 0 } else { 2 });
     }
     unsafe {
         if let Err(err) = run() {
+            diagnostic!("app.start_error", error = diagnostics::failure(&err));
             MessageBoxW(
                 None,
                 &HSTRING::from(format!("启动失败\n{err:#}")),

@@ -211,6 +211,17 @@ impl Updater {
         ensure!(self.job.is_none(), "正在检查更新");
         self.last = Some(Instant::now());
         let feed = Feed::parse(root, &settings.source)?;
+        diagnostic!(
+            "update.check",
+            manual = manual,
+            source = match &feed {
+                Feed::Https(_) => "https",
+                Feed::Folder(_) if settings.source.trim().is_empty() => "default",
+                Feed::Folder(_) if settings.source.trim().trim_matches('"').starts_with(r"\\") =>
+                    "share",
+                Feed::Folder(_) => "folder",
+            }
+        );
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("update".into())
@@ -233,6 +244,7 @@ impl Updater {
             self.job = None;
             self.status = match result {
                 Ok(Check::Available(release)) => {
+                    diagnostic!("update.verified", automatic = settings.automatic);
                     let msg = format!(
                         "v{} 已验证，{}",
                         release.manifest.version,
@@ -246,9 +258,13 @@ impl Updater {
                     msg
                 }
                 Ok(Check::NoUpdate(version)) => {
+                    diagnostic!("update.current");
                     format!("更新源版本 v{version}，没有更高版本")
                 }
-                Err(err) => err.to_string(),
+                Err(err) => {
+                    diagnostic!("update.failed", error = crate::diagnostics::failure(&err));
+                    err.to_string()
+                }
             };
             return Some(self.manual || self.ready());
         }
@@ -266,6 +282,10 @@ impl Updater {
         if self.restart || settings.automatic {
             if let Some(release) = self.pending.take() {
                 if let Err(err) = install(&std::env::current_exe()?, &release, KEY, VERSION) {
+                    diagnostic!(
+                        "update.install_error",
+                        error = crate::diagnostics::failure(&err)
+                    );
                     self.restart = false;
                     self.status = err.to_string();
                     return Err(err);

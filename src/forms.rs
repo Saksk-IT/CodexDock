@@ -37,7 +37,37 @@ fn selection(buffer: &[u16]) -> Vec<PathBuf> {
 }
 
 pub fn file_dialog(owner: HWND, save: bool) -> Result<Vec<PathBuf>> {
-    files(owner, save, None)
+    files(owner, save.then_some("codex_accounts_codexdock.json"), None)
+}
+
+pub fn export_log(owner: HWND, root: &Path) {
+    let export = || -> Result<bool> {
+        let suggested = chrono::Local::now()
+            .format("CodexDock-%Y%m%d-%H%M%S.log")
+            .to_string();
+        let filter = (w!("CodexDock 诊断日志\0*.log\0\0"), w!("log"));
+        let Some(path) = files(owner, Some(&suggested), Some(filter))?.pop() else {
+            return Ok(false);
+        };
+        crate::diagnostics::export(root, &path)?;
+        Ok(true)
+    };
+    let (message, icon) = match export() {
+        Ok(false) => return,
+        Ok(true) => (
+            "已导出诊断日志。排查问题时只需提供这个 .log 文件。".to_owned(),
+            MB_ICONINFORMATION,
+        ),
+        Err(e) => (format!("导出失败，{e}"), MB_ICONERROR),
+    };
+    unsafe {
+        MessageBoxW(
+            owner,
+            &HSTRING::from(message),
+            w!("CodexDock · 诊断日志"),
+            icon,
+        );
+    }
 }
 
 pub fn proxy_file(owner: HWND, core: bool) -> Result<Option<PathBuf>> {
@@ -46,7 +76,7 @@ pub fn proxy_file(owner: HWND, core: bool) -> Result<Option<PathBuf>> {
     } else {
         (w!("Mihomo / Clash 配置\0*.yaml;*.yml\0\0"), w!("yaml"))
     };
-    Ok(files(owner, false, Some(filter))?.pop())
+    Ok(files(owner, None, Some(filter))?.pop())
 }
 
 pub fn update_manifest(owner: HWND) -> Result<Option<PathBuf>> {
@@ -54,20 +84,18 @@ pub fn update_manifest(owner: HWND) -> Result<Option<PathBuf>> {
         w!("CodexDock 更新清单 (latest.json)\0latest.json\0\0"),
         w!("json"),
     );
-    Ok(files(owner, false, Some(filter))?.pop())
+    Ok(files(owner, None, Some(filter))?.pop())
 }
 
 fn files(
     owner: HWND,
-    save: bool,
+    suggestion: Option<&str>,
     filter: Option<(windows::core::PCWSTR, windows::core::PCWSTR)>,
 ) -> Result<Vec<PathBuf>> {
     let mut name = vec![0u16; 65536];
-    if save {
-        for (a, b) in name
-            .iter_mut()
-            .zip("codex_accounts_codexdock.json".encode_utf16())
-        {
+    let save = suggestion.is_some();
+    if let Some(suggestion) = suggestion {
+        for (a, b) in name.iter_mut().zip(suggestion.encode_utf16()) {
             *a = b
         }
     }
@@ -836,6 +864,12 @@ impl Form {
                 ("保存并检查更新", "checkUpdate")
             };
             c.button(Rect(x + 26., y + h - 56., 146., 36.), label, (key, 0), 0);
+            c.button(
+                Rect(x + 182., y + h - 56., 122., 36.),
+                "导出诊断日志",
+                ("exportLog", 0),
+                0,
+            );
         }
         c.t(x + 26., y + h - 84., w - 52., &self.error, 13, RED, false);
         if self.key.0 != "view" {

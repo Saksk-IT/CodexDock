@@ -7,6 +7,7 @@ enum Phase {
     Verifying(u64),
     Verified,
     Stopping(Receiver<Result<()>>),
+    Releasing(std::time::Instant),
     Binding,
     Starting(Receiver<Result<launch::Started>>),
     Failed(usize, String),
@@ -14,7 +15,11 @@ enum Phase {
 
 pub struct Operation {
     pub title: &'static str,
-    pub target: Option<String>, // None for a standalone stop.
+    pub target: Option<String>, // None for stop and release.
+    pub release: bool,
+    force: bool,
+    binding_retries: u8,
+    retry_after: Option<std::time::Instant>,
     previous: Option<String>,
     restore: Option<String>,
     pub run: bool,
@@ -23,6 +28,18 @@ pub struct Operation {
 }
 
 impl Operation {
+    pub fn force_action(&self) -> Option<&'static str> {
+        if self.failure().is_none() || self.release || self.step() < 3 {
+            None
+        } else if self.target.is_none() {
+            Some("强制关闭")
+        } else if self.run {
+            Some("强制关闭并重启")
+        } else {
+            Some("强制关闭并切号")
+        }
+    }
+
     pub(super) fn verifying(&self, id: &str) -> bool {
         matches!(self.phase, Phase::Verifying(_)) && self.target.as_deref() == Some(id)
     }
@@ -30,7 +47,7 @@ impl Operation {
         match self.phase {
             Phase::Verifying(_) | Phase::Verified => 2,
             Phase::Stopping(_) => 3,
-            Phase::Binding => 4,
+            Phase::Binding | Phase::Releasing(_) => 4,
             Phase::Starting(_) => 5,
             Phase::Failed(step, _) => step,
         }
@@ -42,12 +59,20 @@ impl Operation {
         }
     }
     pub fn status(&self) -> &'static str {
+        if self.retry_after.is_some() && self.failure().is_none() {
+            return "文件被占用，正在重试";
+        }
         match self.phase {
             Phase::Verifying(_) | Phase::Verified => "正在核验账号",
             Phase::Stopping(_) => "正在停止实例",
+            Phase::Releasing(_) => "正在解除账号绑定",
             Phase::Binding => "正在同步登录信息",
             Phase::Starting(_) => "正在启动实例",
-            Phase::Failed(..) => "操作未完成",
+            Phase::Failed(..) if self.release => "解绑失败，账号仍绑定",
+            Phase::Failed(..) if self.target.is_none() => "停止失败",
+            Phase::Failed(..) if self.target != self.previous => "切号失败",
+            Phase::Failed(..) if self.run => "启动失败",
+            Phase::Failed(..) => "切换账号失败",
         }
     }
     fn accounts(&self) -> impl Iterator<Item = &str> {
@@ -62,12 +87,12 @@ impl Operation {
     pub fn reserves(&self, id: &str) -> bool {
         self.failure().is_none() && self.accounts().any(|a| a == id)
     }
-    fn close(app: &App, i: usize) -> Phase {
+    fn close(app: &App, i: usize, force: bool) -> Phase {
         let unit = app.data.units[i].clone();
         let root = app.root.clone();
         let (tx, rx) = channel();
         app.runtime.spawn_blocking(move || {
-            let _ = tx.send(launch::stop(&unit, &root));
+            let _ = tx.send(launch::close_instance(&unit, &root, force));
         });
         Phase::Stopping(rx)
     }
@@ -80,6 +105,13 @@ impl Operation {
     }
     // Return true only after the entire operation has completed successfully.
     fn advance(&mut self, app: &mut App, i: usize) -> Result<bool> {
+        if self
+            .retry_after
+            .is_some_and(|at| std::time::Instant::now() < at)
+        {
+            return Ok(false);
+        }
+        self.retry_after = None;
         let unit = &app.data.units[i];
         match &self.phase {
             Phase::Verifying(_) | Phase::Failed(..) => {}
@@ -90,9 +122,9 @@ impl Operation {
                         && app.data.identity_owner(k).is_none_or(|o| o == i),
                     "账号归属已发生变化"
                 );
-                if launch::running(unit)? {
+                if self.force || launch::running(unit)? {
                     self.requested_close = true;
-                    self.phase = Self::close(app, i);
+                    self.phase = Self::close(app, i, self.force);
                 } else {
                     self.phase = Phase::Binding;
                 }
@@ -106,10 +138,30 @@ impl Operation {
                 ensure!(!launch::running(unit)?, "实例仍在运行，已保留绑定");
                 app.data.units[i].stopped();
                 app.commit()?;
+                if self.release {
+                    self.phase = Phase::Releasing(std::time::Instant::now());
+                    return Ok(false);
+                }
                 if self.target.is_none() {
                     return Ok(true);
                 }
                 self.phase = Phase::Binding;
+            }
+            Phase::Releasing(since) => {
+                ensure!(
+                    unit.profile.bind_account_id == self.previous,
+                    "绑定已变化，请核对后重试"
+                );
+                if self.accounts().any(|id| app.tasks.busy(id)) {
+                    ensure!(
+                        since.elapsed().as_secs() < 60,
+                        "账号任务仍在进行，结束后可点「重试解绑」"
+                    );
+                    return Ok(false);
+                }
+                app.db.bind(&app.root, &mut app.data, i, None, false)?;
+                app.sync_quotas();
+                return Ok(true);
             }
             Phase::Binding => {
                 if self.accounts().any(|id| app.tasks.busy(id)) {
@@ -163,6 +215,14 @@ impl Operation {
                 });
                 if let Err(err) = outcome {
                     app.data.units[i].stopped();
+                    if let Some(desktop) = err.downcast_ref::<launch::UnconfirmedDesktop>() {
+                        // The new process still owns this profile. Keep the
+                        // binding and never project the previous login onto it.
+                        app.data.units[i].profile.last_pid = Some(desktop.0.pid);
+                        app.data.units[i].birth = desktop.0.birth;
+                        app.commit()?;
+                        return Err(err);
+                    }
                     if self.previous != self.target {
                         let previous = self
                             .previous
@@ -192,6 +252,37 @@ impl Operation {
 }
 
 impl App {
+    pub(super) fn retry_operation(&mut self, i: usize, force: bool) -> Result<()> {
+        let unit = self.data.units.get(i).context("找不到实例")?;
+        let op = self
+            .operations
+            .get(&unit.profile.id)
+            .context("这次操作已结束")?;
+        ensure!(op.failure().is_some(), "正在处理，请稍候");
+        ensure!(
+            !force || op.force_action().is_some(),
+            "本次操作无需强制关闭"
+        );
+        ensure!(
+            unit.profile.bind_account_id == op.previous
+                || op.target.is_some() && unit.profile.bind_account_id == op.target,
+            "账号绑定已变化，请回到工作台重新选择"
+        );
+        diagnostic!(
+            "instance.retry",
+            unit = unit.number,
+            force = force,
+            action = op.title
+        );
+        if op.target.is_some() {
+            let k = op.account(&self.data)?;
+            self.begin_with_close(i, k, op.run, force)?;
+        } else {
+            self.stop_unit(i, op.release, force || op.release)?;
+        }
+        self.show_progress(i)
+    }
+
     pub fn operating(&self) -> bool {
         self.operations.values().any(|op| op.failure().is_none())
     }
@@ -209,6 +300,15 @@ impl App {
         Ok(())
     }
     pub(super) fn begin(&mut self, i: usize, k: usize, run: bool) -> Result<()> {
+        self.begin_with_close(i, k, run, false)
+    }
+    pub(super) fn begin_with_close(
+        &mut self,
+        i: usize,
+        k: usize,
+        run: bool,
+        force: bool,
+    ) -> Result<()> {
         self.check_unit(i)?;
         let u = &self.data.units[i];
         let a = self.data.accounts.get(k).context("未找到账号")?;
@@ -239,7 +339,7 @@ impl App {
         );
         let title = if u.bound() != Some(&a.id) {
             "切换实例账号"
-        } else if u.profile.last_pid.is_some() {
+        } else if force || u.profile.last_pid.is_some() {
             "重启 Codex 实例"
         } else {
             "启动 Codex 实例"
@@ -248,11 +348,26 @@ impl App {
             .tasks
             .push(a.id.clone(), Job::Verify)
             .context("此账号正在校验")?;
+        diagnostic!(
+            "instance.begin",
+            unit = u.number,
+            task = ticket,
+            action = title,
+            launch = run,
+            proxy = u.launch_proxy().is_some(),
+            account_proxy = a.proxy.is_some(),
+            same_node = a.proxy.is_some() && a.proxy == u.launch_proxy(),
+            previous_client = u.profile.last_pid.unwrap_or_default()
+        );
         self.progress.remove(&u.profile.id);
         self.operations.insert(
             u.profile.id.clone(),
             Operation {
                 target: Some(a.id.clone()),
+                release: false,
+                force,
+                binding_retries: 0,
+                retry_after: None,
                 previous: u.profile.bind_account_id.clone(),
                 restore,
                 title,
@@ -265,20 +380,43 @@ impl App {
         self.pump();
         Ok(())
     }
-    pub(super) fn stop_unit(&mut self, i: usize) -> Result<()> {
+    pub(super) fn stop_unit(&mut self, i: usize, release: bool, force: bool) -> Result<()> {
         self.check_unit(i)?;
         let u = &self.data.units[i];
+        if release {
+            let account = u.bound().context("此实例已经解绑")?;
+            ensure!(!self.reserved(account), "解绑失败，账号正在被其他实例使用");
+            ensure!(
+                !self.tasks.contains(Kind::Login, account),
+                "解绑失败，请先取消该账号正在进行的授权后重试"
+            );
+        }
+        diagnostic!(
+            "instance.stop",
+            unit = u.number,
+            release = release,
+            force = force,
+            client = u.profile.last_pid.unwrap_or_default()
+        );
         self.progress.remove(&u.profile.id);
         self.operations.insert(
             u.profile.id.clone(),
             Operation {
                 target: None,
+                release,
+                force,
+                binding_retries: 0,
+                retry_after: None,
                 previous: u.profile.bind_account_id.clone(),
                 restore: None,
-                title: "停止实例",
+                title: if release {
+                    "解除账号绑定"
+                } else {
+                    "停止实例"
+                },
                 run: false,
                 requested_close: true,
-                phase: Operation::close(self, i),
+                phase: Operation::close(self, i, force),
             },
         );
         Ok(())
@@ -290,17 +428,25 @@ impl App {
             .find(|(_, op)| matches!(op.phase, Phase::Verifying(t) if t == ticket))
         {
             if let Some(message) = failure {
+                diagnostic!(
+                    "instance.verify_failed",
+                    task = ticket,
+                    error = crate::diagnostics::category(&message)
+                );
                 op.phase = Phase::Failed(op.step(), message);
                 if let Some(unit) = self.data.units.iter().find(|u| u.profile.id == *id) {
                     self.operation_failed(unit.number);
                 }
             } else {
+                diagnostic!("instance.verified", task = ticket);
                 op.phase = Phase::Verified;
             }
         }
     }
     fn operation_failed(&mut self, number: i32) {
-        self.toast(format!("实例 {number:02} 操作未完成，可在工作台查看原因"));
+        self.toast(format!(
+            "实例 {number:02} 账号核验失败，可点击查看原因并重试"
+        ));
     }
     pub(super) fn poll_operations(&mut self) -> bool {
         let mut changed = false;
@@ -317,8 +463,16 @@ impl App {
             let number = self.data.units[i].number;
             match op.advance(self, i) {
                 Ok(true) => {
+                    diagnostic!(
+                        "instance.complete",
+                        unit = number,
+                        action = op.title,
+                        client = self.data.units[i].profile.last_pid.unwrap_or_default()
+                    );
                     self.progress.remove(id);
-                    let action = if op.run {
+                    let action = if op.release {
+                        "已解绑，原账号保留在账号库中"
+                    } else if op.run {
                         "已启动"
                     } else if op.target.is_some() {
                         "已切换账号"
@@ -329,10 +483,49 @@ impl App {
                     changed = true;
                     return false;
                 }
-                Ok(false) => changed |= step != op.step(),
+                Ok(false) if step != op.step() => {
+                    diagnostic!(
+                        "instance.phase",
+                        unit = number,
+                        step = op.step(),
+                        status = op.status()
+                    );
+                    changed = true;
+                }
+                Ok(false) => {}
+                Err(err) if step == 4 && op.binding_retries < 2 && file_busy(&err) => {
+                    op.binding_retries += 1;
+                    diagnostic!(
+                        "instance.binding_retry",
+                        unit = number,
+                        retry = u32::from(op.binding_retries),
+                        error = crate::diagnostics::failure(&err)
+                    );
+                    op.retry_after = Some(
+                        std::time::Instant::now()
+                            + std::time::Duration::from_millis(350 * u64::from(op.binding_retries)),
+                    );
+                    changed = true;
+                }
                 Err(err) => {
-                    op.phase = Phase::Failed(step, err.to_string());
-                    self.operation_failed(number);
+                    diagnostic!(
+                        "instance.failed",
+                        unit = number,
+                        step = step,
+                        status = op.status(),
+                        error = crate::diagnostics::failure(&err)
+                    );
+                    let detail = if file_busy(&err) {
+                        "文件仍被占用。请退出正在使用此实例的窗口或程序，然后点「重试」。"
+                            .to_owned()
+                    } else {
+                        format!("{err:#}")
+                    };
+                    op.phase = Phase::Failed(step, detail);
+                    self.toast(format!(
+                        "实例 {number:02} {}，可点击查看原因并重试",
+                        op.status()
+                    ));
                     changed = true;
                 }
             }
@@ -341,4 +534,14 @@ impl App {
         self.operations = ops;
         changed
     }
+}
+
+// Windows sharing violation or lock violation. bind() rechecks its journal
+// and account ownership on each attempt.
+fn file_busy(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33)))
+    })
 }

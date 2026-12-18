@@ -191,6 +191,11 @@ impl App {
                 continue;
             }
             if u.profile.last_pid.is_some() && matches!(launch::running(u), Ok(false)) {
+                diagnostic!(
+                    "instance.exit",
+                    unit = u.number,
+                    client = u.profile.last_pid.unwrap_or_default()
+                );
                 changed = true;
                 u.stopped()
             } else if u.profile.last_pid.is_some() {
@@ -260,6 +265,19 @@ impl App {
                     continue;
                 }
             };
+            let source = if route.is_none() {
+                "default"
+            } else if a.proxy.is_some() {
+                "account"
+            } else {
+                "instance"
+            };
+            diagnostic!(
+                "task.start",
+                ticket = ticket,
+                kind = job.kind().title(),
+                route = source
+            );
             let login = if matches!(job, Job::Login) {
                 self.authorizations
                     .get_mut(&id)
@@ -270,19 +288,21 @@ impl App {
             let tx = self.tx.clone();
             let root = self.root.clone();
             let cli = self.cli.clone();
-            let worker = self.runtime.spawn(async move {
-                let exe = cli
-                    .filter(|p| p.is_file())
-                    .map(Ok)
-                    .unwrap_or_else(codex::cli);
-                match exe {
-                    Ok(exe) => {
-                        let r = codex::run(&exe, &root, a, &job, login, route).await;
-                        (ticket, Some(exe), r)
+            let worker = self
+                .runtime
+                .spawn(crate::diagnostics::TASK.scope(ticket, async move {
+                    let exe = cli
+                        .filter(|p| p.is_file())
+                        .map(Ok)
+                        .unwrap_or_else(codex::cli);
+                    match exe {
+                        Ok(exe) => {
+                            let r = codex::run(&exe, &root, a, &job, login, route).await;
+                            (ticket, Some(exe), r)
+                        }
+                        Err(e) => (ticket, None, Err(e)),
                     }
-                    Err(e) => (ticket, None, Err(e)),
-                }
-            });
+                }));
             self.runtime.spawn(async move {
                 let response = worker
                     .await
@@ -325,6 +345,16 @@ impl App {
             self.cli = exe;
         }
         let kind = task.job.kind();
+        if let Err(err) = &reply {
+            diagnostic!(
+                "task.error",
+                ticket = ticket,
+                kind = kind.title(),
+                error = crate::diagnostics::failure(err)
+            );
+        } else {
+            diagnostic!("task.response", ticket = ticket, kind = kind.title());
+        }
         let id = task.id.clone();
         if let Err(e) = self.apply_result(task, reply) {
             self.job_error(ticket, kind, &id, e.to_string());
@@ -454,6 +484,12 @@ impl App {
         self.tasks.idle() && !self.operating() && !self.proxy_ui.busy()
     }
     fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, message: String) {
+        diagnostic!(
+            "task.failed",
+            ticket = ticket,
+            kind = kind.title(),
+            error = crate::diagnostics::category(&message)
+        );
         match kind {
             Kind::Test => self.finish_test(ticket, Err(message)),
             Kind::Verify => self.verification(ticket, Some(message)),
@@ -744,8 +780,18 @@ impl App {
     pub fn act(&mut self, a: Action) {
         self.notice.clear();
         if let Err(e) = self.handle(a) {
+            diagnostic!(
+                "ui.failed",
+                action = a.0,
+                error = crate::diagnostics::failure(&e)
+            );
             if let Some(f) = &mut self.form {
-                f.error = e.to_string()
+                f.error = match f.key.0 {
+                    "restart" | "forceRestart" => format!("重启失败，{e}"),
+                    "stop" => format!("停止失败，{e}"),
+                    "assign" => format!("切号失败，{e}"),
+                    _ => e.to_string(),
+                }
             } else {
                 self.toast(e)
             }
@@ -785,6 +831,10 @@ impl App {
                 };
                 *flag = !*flag;
             }
+            return Ok(());
+        }
+        if key == "exportLog" {
+            crate::forms::export_log(self.hwnd, &self.root);
             return Ok(());
         }
         if key == "updateFile" {
@@ -1004,12 +1054,31 @@ impl App {
             }
             "run" => {
                 if let Some(id) = self.data.account(k) {
+                    self.check_unit(k)?;
+                    let unit = &self.data.units[k];
+                    if launch::running(unit)? || launch::profile_busy(&unit.home(&self.root))? {
+                        diagnostic!("instance.running_conflict", unit = unit.number);
+                        return self.form(
+                            ("forceRestart", k),
+                            &format!("实例 {:02} 仍在运行，要重新启动吗？", unit.number),
+                            "检测到这个实例的窗口或后台进程。请先保存工作，确认后将尝试正常退出，必要时强制关闭，再重新启动。未保存的内容可能丢失。",
+                            "强制关闭并重启",
+                            &[],
+                        );
+                    }
                     self.begin(k, id, true)?
                 } else {
                     self.picked = None;
                     self.popup = Some(Popup::Pick(k))
                 }
             }
+            "forceRestart" => self.form(
+                ("forceRestart", k),
+                &format!("强制关闭并重启实例 {:02}？", self.data.units[k].number),
+                "请先保存工作。将核验账号，关闭这个实例的窗口和后台进程，然后按当前设置重新启动。强制关闭可能丢失未保存的内容。",
+                "关闭并重启",
+                &[],
+            )?,
             "restart" => self.form(
                 ("restart", k),
                 "重启 Codex 实例",
@@ -1031,9 +1100,9 @@ impl App {
             )?,
             "release" => self.form(
                 ("release", k),
-                "解除账号绑定",
-                "仅解除已停止实例的关联。原账号保留在账号库中。",
-                "解除绑定",
+                &format!("解除实例 {:02} 的账号绑定？", self.data.units[k].number),
+                "将自动关闭此实例并解绑，保留账号、项目和会话。若窗口无法正常退出，将强制关闭，未保存的内容可能丢失。请先保存工作。",
+                "关闭并解绑",
                 &[],
             )?,
             "removeUnit" => self.form(
@@ -1448,7 +1517,11 @@ impl App {
                     u.launch_mode = mode
                 }
             }
-            "removeUnit" | "release" => {
+            "release" => {
+                self.stop_unit(k, true, true)?;
+                return self.show_progress(k);
+            }
+            "removeUnit" => {
                 self.check_unit(k)?;
                 ensure!(
                     self.data.units[k].profile.last_pid.is_none(),
@@ -1465,13 +1538,19 @@ impl App {
                 let id = &self.data.units[k].profile.id;
                 self.progress.remove(id);
                 self.operations.remove(id);
-                if key == "release" {
-                    return Ok(());
-                }
                 self.data.units.remove(k);
                 self.scope = None;
             }
-            "stop" => return self.stop_unit(k),
+            "stop" => return self.stop_unit(k, false, false),
+            "forceRestart" => {
+                self.begin_with_close(
+                    k,
+                    self.data.account(k).context("重启失败，请先绑定账号")?,
+                    true,
+                    true,
+                )?;
+                return self.show_progress(k);
+            }
             "restart" => self.begin(k, self.data.account(k).context("尚未绑定账号")?, true)?,
             "assign" => {
                 let i = k / 100000;

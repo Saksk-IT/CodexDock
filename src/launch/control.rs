@@ -223,8 +223,64 @@ fn exited(handle: HANDLE, timeout: u32) -> Result<bool> {
     }
 }
 
-// Called on a worker only after the user confirms stop, restart or switching.
+#[cfg(test)]
 pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
+    close_process(unit, root, false)
+}
+
+// Re-enumerate after each close. A stale receipt may point to a dead launcher
+// while a new PID still owns the same desktop. Never close by name alone.
+pub fn close_instance(unit: &Unit, root: &Path, force: bool) -> Result<()> {
+    let home = unit.home(root);
+    let mut last_error = None;
+    for (pass, delay) in [0, 250, 750].into_iter().enumerate() {
+        if delay != 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        let result = (|| -> Result<()> {
+            if running(unit)? {
+                close_process(unit, root, force)?;
+            }
+            for pid in profile_processes(&home)? {
+                let identity = identify(pid, false)?;
+                let mut recovered = unit.clone();
+                recovered.profile.launch_mode = InstanceLaunchMode::App;
+                recovered.profile.last_pid = Some(pid);
+                recovered.birth = identity.birth;
+                diagnostic!(
+                    "instance.recovered",
+                    unit = unit.number,
+                    client = pid,
+                    attempt = pass + 1
+                );
+                // close_process checks image, Store identity, directory and
+                // creation time again on the actual handle before closing it.
+                close_process(&recovered, root, force)?;
+            }
+            ensure_closed(&home)
+        })();
+        match result {
+            Ok(()) => {
+                diagnostic!("instance.closed", unit = unit.number, attempt = pass + 1);
+                return Ok(());
+            }
+            Err(e) => {
+                diagnostic!(
+                    "instance.close_error",
+                    unit = unit.number,
+                    attempt = pass + 1,
+                    error = crate::diagnostics::failure(&e)
+                );
+                last_error = Some(e);
+            }
+        }
+    }
+    Err(last_error
+        .unwrap()
+        .context("尝试关闭 3 次仍未成功，请完全退出该实例后重试"))
+}
+
+fn close_process(unit: &Unit, root: &Path, force: bool) -> Result<()> {
     if !running(unit)? {
         return Ok(());
     }
@@ -242,7 +298,7 @@ pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
     let outcome = (|| {
         verify(unit, root, h)?;
         let state = windows(unit)?;
-        ensure!(!state.dialog, "请先处理实例中的对话框，再重试");
+        ensure!(force || !state.dialog, "请先处理实例中的对话框，再重试");
         let mut requested = false;
         for hwnd in state.main.into_iter().filter(|&w| visible(w)) {
             if owner_pid(hwnd) == pid {
@@ -252,16 +308,21 @@ pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
                 requested = true;
             }
         }
-        if requested && exited(h, 1800)? {
+        if requested && exited(h, if force { 1200 } else { 1800 })? {
             return Ok(());
         }
-        // With close-to-tray, WM_CLOSE hides the window but the app never
-        // exits. Do not force past a visible save or confirmation dialog.
+        // A visible window needs explicit permission to discard unsaved work.
         verify(unit, root, h)?;
         let remaining = windows(unit)?;
         ensure!(
-            !remaining.dialog && !remaining.main.into_iter().any(visible),
+            force || (!remaining.dialog && !remaining.main.into_iter().any(visible)),
             "实例窗口仍在前台，请先处理未保存的工作或确认提示"
+        );
+        diagnostic!(
+            "instance.terminate",
+            unit = unit.number,
+            client = pid,
+            force = force
         );
         unsafe {
             TerminateProcess(h, 0).context("无法结束该实例的后台进程")?;

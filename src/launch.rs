@@ -45,7 +45,9 @@ pub fn running(u: &Unit) -> Result<bool> {
 }
 mod control;
 mod state;
-pub use control::{background, focus, stop};
+#[cfg(test)]
+use control::stop;
+pub use control::{background, close_instance, focus};
 pub use state::old_profiles;
 fn clean_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
     let mut cmd = Command::new(exe);
@@ -139,6 +141,12 @@ pub struct Started {
     pub pid: u32,
     pub birth: u64,
 }
+fn child_identity(child: &std::process::Child) -> Result<Started> {
+    Ok(Started {
+        pid: child.id(),
+        birth: birth(HANDLE(child.as_raw_handle()))?,
+    })
+}
 fn identify(pid: u32, packaged: bool) -> Result<Started> {
     unsafe {
         let handle = OpenProcess(
@@ -210,9 +218,20 @@ fn main_directory(args: &[std::ffi::OsString]) -> Option<PathBuf> {
 }
 
 fn same_directory(path: &Path, data: &Path) -> bool {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .eq_ignore_ascii_case(&data.to_string_lossy().replace('/', "\\"))
+    // QueryFullProcessImageName and Store registration can disagree on
+    // the Win32 extended drive prefix. Never strip arbitrary device prefixes.
+    fn normalized(path: &Path) -> String {
+        let path = path.to_string_lossy().replace('/', "\\");
+        if let Some(drive) = path.strip_prefix(r"\\?\") {
+            if drive.as_bytes().get(1..3) == Some(b":\\")
+                && drive.as_bytes()[0].is_ascii_alphabetic()
+            {
+                return drive.to_owned();
+            }
+        }
+        path
+    }
+    normalized(path).eq_ignore_ascii_case(&normalized(data))
 }
 
 fn main_profile(args: &[std::ffi::OsString], data: &Path) -> bool {
@@ -222,6 +241,30 @@ fn main_profile(args: &[std::ffi::OsString], data: &Path) -> bool {
 struct Snapshot {
     pids: Vec<u32>,
     matches: Vec<Started>,
+    scan: Scan,
+}
+
+// Record the outcome of comparisons, never paths or raw process arguments.
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+struct Scan {
+    unreadable: usize,
+    matching_dir: usize,
+    receipt_image: &'static str,
+    receipt_args: &'static str,
+    proxy_arg: &'static str,
+}
+
+fn proxy_arg(args: &[std::ffi::OsString], proxy: Option<Endpoint>) -> &'static str {
+    let Some(proxy) = proxy else { return "default" };
+    let expected = proxy.browser_args();
+    let mut flags = args
+        .iter()
+        .filter(|arg| arg.to_string_lossy().starts_with("--proxy-server="));
+    match flags.next() {
+        None => "missing",
+        Some(flag) if flag == expected[0].as_str() && flags.next().is_none() => "match",
+        _ => "different",
+    }
 }
 
 impl Snapshot {
@@ -247,6 +290,15 @@ impl Snapshot {
 // Query arguments only for matching executables. A recycled PID, another
 // user's profile, a renderer and the default Codex window must all be ignored.
 fn snapshot(exe: &Path, data: &Path, packaged: bool) -> Result<Snapshot> {
+    inspect_desktops(exe, data, packaged, None, None)
+}
+fn inspect_desktops(
+    exe: &Path,
+    data: &Path,
+    packaged: bool,
+    receipt: Option<Started>,
+    proxy: Option<Endpoint>,
+) -> Result<Snapshot> {
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let name = exe.file_name().context("桌面程序路径无效")?;
@@ -258,30 +310,86 @@ fn snapshot(exe: &Path, data: &Path, packaged: bool) -> Result<Snapshot> {
     let ids = pids.iter().map(|p| p.as_u32()).collect();
     let system = desktop_details(&pids);
     let mut found = vec![];
+    let mut scan = Scan {
+        receipt_image: "absent",
+        receipt_args: "absent",
+        proxy_arg: "unknown",
+        ..Default::default()
+    };
     for pid in pids {
         let Some(p) = system.process(pid) else {
             continue;
         };
-        if p.exe().is_some_and(|path| {
-            path.to_string_lossy()
-                .eq_ignore_ascii_case(&exe.to_string_lossy())
-        }) && main_profile(p.cmd(), data)
-        {
-            found.push(identify(pid.as_u32(), packaged)?);
+        let launched = receipt.filter(|r| r.pid == pid.as_u32());
+        let image = p.exe().map(|path| same_directory(path, exe));
+        let profile = main_profile(p.cmd(), data);
+        scan.unreadable += usize::from(p.cmd().is_empty() || image.is_none());
+        scan.matching_dir += usize::from(profile);
+        if launched.is_some() {
+            scan.receipt_image = match image {
+                Some(true) => "match",
+                Some(false) => "different",
+                None => "unreadable",
+            };
+            scan.receipt_args = if p.cmd().is_empty() {
+                "unreadable"
+            } else if profile {
+                "match"
+            } else if main_directory(p.cmd()).is_some() {
+                "different_profile"
+            } else {
+                "no_main_profile"
+            };
+        }
+        if launched.is_some() && found.is_empty() || profile && image == Some(true) {
+            scan.proxy_arg = proxy_arg(p.cmd(), proxy);
+        }
+        if profile && image == Some(true) {
+            let identity = identify(pid.as_u32(), packaged)?;
+            ensure!(launched.is_none_or(|r| r == identity), "桌面进程身份已变化");
+            found.push(identity);
         }
     }
     Ok(Snapshot {
         pids: ids,
         matches: found,
+        scan,
     })
 }
 
-async fn start_desktop(
-    home: &Path,
-    dir: &Path,
-    cli: &Path,
-    proxy: Option<Endpoint>,
-) -> Result<Started> {
+// Even if Windows cannot expose the command line, the receipt identifies
+// the process we started. Retaining its proxy grants no permission to kill it
+// or overwrite its profile.
+#[derive(Debug)]
+pub(super) struct UnconfirmedDesktop(pub Started, &'static str);
+impl std::fmt::Display for UnconfirmedDesktop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+impl std::error::Error for UnconfirmedDesktop {}
+
+#[derive(Default)]
+struct Stability(Option<(Started, Instant)>);
+
+impl Stability {
+    fn observed(&mut self, process: Started, now: Instant) -> bool {
+        // A missing snapshot is not proof of exit. Still require two complete
+        // matches for the exact same PID and process creation time.
+        if let Some((last, since)) = self.0 {
+            if last == process {
+                return now.duration_since(since) >= Duration::from_millis(950);
+            }
+        }
+        self.0 = Some((process, now));
+        false
+    }
+}
+
+async fn start_desktop(home: &Path, dir: &Path, cli: &Path, lease: Lease) -> Result<Started> {
+    let proxy = lease.endpoint();
+    let port = proxy.map_or(0, Endpoint::port);
+    let start = Instant::now();
     let data = home.join("desktop");
     std::fs::create_dir_all(&data)?;
     let mut refreshed = false;
@@ -292,6 +400,14 @@ async fn start_desktop(
             Desktop::Store(gui) => (gui.exe.clone(), true),
         };
         let before = snapshot(&exe, &data, packaged)?;
+        diagnostic!(
+            "desktop.before",
+            port = port,
+            store = packaged,
+            processes = before.pids.len(),
+            existing = before.matches.len(),
+            unreadable = before.scan.unreadable
+        );
         ensure!(
             before.matches.is_empty(),
             "此实例的独立桌面已打开，请先退出该窗口"
@@ -306,37 +422,90 @@ async fn start_desktop(
                 Some(package::Reply::Failed) => {
                     bail!("商店包未能创建桌面进程，请检查应用注册和项目目录")
                 }
-                Some(package::Reply::Started(pid)) => Some(pid),
+                Some(package::Reply::Started(created)) => Some(created),
                 None => None,
             },
-            Desktop::Direct(_) => Some(
-                desktop_command(&exe, home, dir, proxy)
+            Desktop::Direct(_) => Some(child_identity(
+                &desktop_command(&exe, home, dir, proxy)
                     .spawn()
-                    .context("无法启动 Codex 桌面版")?
-                    .id(),
-            ),
+                    .context("无法启动 Codex 桌面版")?,
+            )?),
         };
         break (exe, packaged, receipt, before.pids);
     };
+    let pid = receipt.map(|p| p.pid);
+    diagnostic!(
+        "desktop.receipt",
+        port = port,
+        client = pid.unwrap_or_default(),
+        ms = start.elapsed().as_millis()
+    );
     let until = Instant::now() + Duration::from_secs(15);
-    let mut stable = None;
+    let mut stable = Stability::default();
+    let mut last = None;
+    let mut attempts = 0u32;
     while Instant::now() < until {
-        let current = snapshot(&exe, &data, packaged)?;
-        match current.candidate(&before, receipt)? {
-            Some(p) => match stable {
-                Some((previous, since)) if p == previous => {
-                    if Instant::now().duration_since(since) >= Duration::from_millis(950) {
-                        return Ok(p);
-                    }
+        let current = inspect_desktops(&exe, &data, packaged, receipt, proxy)?;
+        attempts += 1;
+        let scan = current.scan;
+        let state = (scan, current.matches.len());
+        if last != Some(state) {
+            diagnostic!(
+                "desktop.scan",
+                port = port,
+                client = pid.unwrap_or_default(),
+                attempt = attempts,
+                image = scan.receipt_image,
+                args = scan.receipt_args,
+                proxy_arg = scan.proxy_arg,
+                unreadable = scan.unreadable,
+                matching_dir = scan.matching_dir,
+                matches = current.matches.len()
+            );
+            last = Some(state);
+        }
+        if let Some(p) = current.candidate(&before, pid)? {
+            if stable.observed(p, Instant::now()) {
+                diagnostic!(
+                    "desktop.confirmed",
+                    client = p.pid,
+                    port = port,
+                    proxy_arg = scan.proxy_arg,
+                    attempts = attempts,
+                    ms = start.elapsed().as_millis()
+                );
+                lease.attach(p).await?;
+                if proxy.is_some() && scan.proxy_arg != "match" {
+                    diagnostic!(
+                        "desktop.proxy_mismatch",
+                        client = p.pid,
+                        port = port,
+                        proxy_arg = scan.proxy_arg
+                    );
+                    return Err(UnconfirmedDesktop(p, "窗口已打开，但代理设置与所选节点不一致。请先保存工作，再点「强制关闭并重启」。").into());
                 }
-                _ => stable = Some((p, Instant::now())),
-            },
-            None => stable = None,
+                return Ok(p);
+            }
         }
         tokio::time::sleep(Duration::from_millis(220)).await;
     }
-    if receipt.is_none() {
+    diagnostic!(
+        "desktop.timeout",
+        port = port,
+        client = pid.unwrap_or_default(),
+        attempts = attempts,
+        ms = start.elapsed().as_millis()
+    );
+    let Some(created) = receipt else {
         bail!("商店激活未返回回执，未找到独立桌面。请检查 Windows 商店应用注册。")
+    };
+    if proxy.is_some()
+        && !before.contains(&created.pid)
+        && identify(created.pid, packaged).ok() == Some(created)
+    {
+        lease.attach(created).await?;
+        diagnostic!("desktop.proxy_retained", client = created.pid, port = port);
+        return Err(UnconfirmedDesktop(created, "窗口进程仍在运行，已保留代理，但未能核对实例目录。请导出日志，或保存工作后点「强制关闭并重启」。").into());
     }
     bail!("未确认独立桌面主进程，请检查对应窗口是否正常打开。")
 }
@@ -344,9 +513,21 @@ async fn start_desktop(
 /// Reject a leftover Desktop even when the launch receipt/PID was never
 /// committed. A switch must not write to an open profile.
 pub(crate) fn ensure_closed(home: &Path) -> Result<()> {
+    ensure!(
+        !profile_busy(home)?,
+        "检测到此实例的 Codex 窗口或后台进程仍在运行，请关闭后重试。"
+    );
+    Ok(())
+}
+
+pub(crate) fn profile_busy(home: &Path) -> Result<bool> {
+    Ok(!profile_processes(home)?.is_empty())
+}
+
+fn profile_processes(home: &Path) -> Result<Vec<u32>> {
     let data = home.join("desktop");
     if !data.try_exists()? {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let custom = std::env::var_os("CODEXDOCK_DESKTOP").map(PathBuf::from);
     let mut system = System::new();
@@ -365,14 +546,15 @@ pub(crate) fn ensure_closed(home: &Path) -> Result<()> {
         })
         .collect::<Vec<_>>();
     let system = desktop_details(&pids);
-    ensure!(
-        !pids
-            .iter()
-            .filter_map(|pid| system.process(*pid))
-            .any(|p| main_profile(p.cmd(), &data)),
-        "此实例的独立桌面已打开，已保留其数据"
-    );
-    Ok(())
+    Ok(pids
+        .into_iter()
+        .filter(|pid| {
+            system
+                .process(*pid)
+                .is_some_and(|p| main_profile(p.cmd(), &data))
+        })
+        .map(|pid| pid.as_u32())
+        .collect())
 }
 
 pub async fn start(
@@ -400,13 +582,33 @@ pub async fn start(
         u.proxy == route.as_ref().map(|r| r.id),
         "实例代理配置已变化，请重新启动"
     );
-    let lease = Lease::open(route).await?;
+    let lease = match Lease::open_for(route.clone(), Some(u.number)).await {
+        Ok(lease) => lease,
+        Err(error) if route.is_some() && crate::proxy::installed() => {
+            // Retry only before creating a client. A fresh lease uses a
+            // different local listener but always the same selected node.
+            diagnostic!(
+                "proxy.retry",
+                unit = u.number,
+                error = crate::diagnostics::failure(&error)
+            );
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            Lease::open_for(route, Some(u.number)).await?
+        }
+        Err(error) => return Err(error),
+    };
     let proxy = lease.endpoint();
+    diagnostic!(
+        "instance.launch",
+        unit = u.number,
+        desktop = u.profile.launch_mode == InstanceLaunchMode::App,
+        port = proxy.map_or(0, Endpoint::port)
+    );
     let started = match u.profile.launch_mode {
         InstanceLaunchMode::App => {
             ensure_closed(&home)?;
             state::prepare(&home)?;
-            start_desktop(&home, &dir, cli, proxy).await?
+            return start_desktop(&home, &dir, cli, lease).await;
         }
         InstanceLaunchMode::Cli => {
             std::fs::create_dir_all(&home)?;
@@ -468,11 +670,43 @@ mod tests {
     }
 
     #[test]
+    fn desktop_proof_requires_the_same_identity_and_exact_proxy() {
+        let mut stable = Stability::default();
+        let now = Instant::now();
+        let a = Started {
+            pid: 123,
+            birth: 777,
+        };
+        let b = Started {
+            pid: 123,
+            birth: 778,
+        };
+        assert!(!stable.observed(a, now));
+        assert!(!stable.observed(a, now + Duration::from_millis(949)));
+        assert!(!stable.observed(b, now + Duration::from_secs(1)));
+        assert!(stable.observed(b, now + Duration::from_secs(3)));
+        let proxy = Endpoint::new(14871).unwrap();
+        let args: Vec<_> = proxy.browser_args().into_iter().map(Into::into).collect();
+        assert_eq!(proxy_arg(&args, Some(proxy)), "match");
+        assert_eq!(proxy_arg(&args, Endpoint::new(14872).ok()), "different");
+        assert_eq!(proxy_arg(&[], Some(proxy)), "missing");
+        assert!(same_directory(
+            Path::new(r"\\?\C:\实例\desktop"),
+            Path::new("c:/实例/desktop")
+        ));
+        assert!(!same_directory(
+            Path::new(r"\\.\C:\实例\desktop"),
+            Path::new("c:/实例/desktop")
+        ));
+    }
+
+    #[test]
     fn launch_handoff_excludes_previous_instances() {
         let candidate = Started { pid: 12, birth: 1 };
         let mut s = Snapshot {
             pids: vec![11, 12],
             matches: vec![candidate],
+            scan: Scan::default(),
         };
         assert_eq!(s.candidate(&[], Some(12)).unwrap(), Some(candidate));
         assert_eq!(s.candidate(&[12], None).unwrap(), None);
@@ -498,6 +732,9 @@ mod tests {
     }
 
     async fn run_store(proxied: bool) {
+        if std::env::var_os("CODEXDOCK_TEST_DIAGNOSTICS").is_some() {
+            crate::diagnostics::init();
+        }
         let root = crate::tests::Sandbox::new();
         let base = root.0.join("isolated 测试");
         let mut account = Account::new(crate::model::Contact {
@@ -586,9 +823,12 @@ mod tests {
                     // Refuse any speculative connections still queued at our
                     // dummy upstream before waiting for the Store app to exit.
                     drop(listener);
-                    let copy = unit.clone();
+                    let mut copy = unit.clone();
+                    // Reproduce a live window that the manager shows as stopped.
+                    copy.stopped();
                     let path = base.clone();
-                    tokio::task::spawn_blocking(move || stop(&copy, &path)).await??;
+                    tokio::task::spawn_blocking(move || close_instance(&copy, &path, true))
+                        .await??;
                     ensure!(!running(&unit)?, "test instance did not exit");
                     return Ok(());
                 }
@@ -602,7 +842,7 @@ mod tests {
                         ensure!(std::fs::read(marker)? == b"persist");
                     }
                 }
-                ensure!(start_desktop(&home, &base, &exe, None)
+                ensure!(start_desktop(&home, &base, &exe, Lease::open(None).await?)
                     .await
                     .is_err_and(|e| e.to_string().contains("已打开")));
                 let mut other = unit.clone();

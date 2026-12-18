@@ -592,7 +592,16 @@ fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: u
     }
 }
 pub fn progress_size(op: &Operation) -> (f32, f32) {
-    (580., if op.target.is_some() { 462. } else { 212. })
+    (
+        580.,
+        if op.release {
+            312.
+        } else if op.target.is_some() {
+            512.
+        } else {
+            262.
+        },
+    )
 }
 
 pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
@@ -603,7 +612,11 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
     let step = op.step();
     let stop_only = op.target.is_none();
     let progress = if stop_only {
-        50
+        if step == 4 {
+            80
+        } else {
+            40
+        }
     } else {
         [0, 14, 32, 52, 70, 84][step]
     };
@@ -629,8 +642,18 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
         ),
         ("检查账号占用", "确认未由其他实例占用"),
         ("核验账号与额度", email),
-        ("停止原实例", "核对独立目录并等待进程退出，保留账号绑定"),
-        ("写入实例配置", "保留实例目录，同步登录信息"),
+        (
+            "关闭此实例",
+            "检查窗口和后台进程，退出失败时自动重试，最多尝试 3 次",
+        ),
+        if op.release {
+            (
+                "解除账号绑定",
+                "等待账号任务结束，保存登录信息并将账号放回账号库",
+            )
+        } else {
+            ("写入实例配置", "保留实例目录，同步登录信息")
+        },
         (
             "启动并核对进程",
             if !op.run {
@@ -643,10 +666,10 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
         ),
     ];
     for (j, (label, desc)) in rows.into_iter().enumerate() {
-        if stop_only && j != 3 {
+        if stop_only && j != 3 && !(op.release && j == 4) {
             continue;
         }
-        let top = y + 84. + if stop_only { 0. } else { j as f32 * 50. };
+        let top = y + 84. + (if stop_only { j - 3 } else { j }) as f32 * 50.;
         let (color, status) = if j < step {
             if j == 3 && !op.requested_close {
                 (SUB, "已跳过")
@@ -655,7 +678,7 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
             }
         } else if j == step {
             if err.is_some() {
-                (RED, "未完成")
+                (RED, "失败")
             } else {
                 (BLUE, "进行中")
             }
@@ -677,14 +700,28 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
         c.right(452., top, 104., status, 13, color, false);
     }
     let bottom = y + height;
-    c.fill(Rect(24., bottom - 75., 532., 1.), LINE, 0.);
+    c.fill(Rect(24., bottom - 125., 532., 1.), LINE, 0.);
     if let Some(reason) = err {
-        c.wrap(Rect(24., bottom - 69., 410., 64.), reason, 13, RED);
+        c.wrap(Rect(24., bottom - 117., 532., 57.), reason, 13, RED);
+        if let Some(action) = op.force_action() {
+            c.button(
+                Rect(139., bottom - 52., 166., 36.),
+                action,
+                ("forceRetry", 0),
+                2,
+            );
+        }
+        c.button(
+            Rect(315., bottom - 52., 118., 36.),
+            if op.release { "重试解绑" } else { "重试" },
+            ("retry", 0),
+            1,
+        );
     } else {
         c.t(
             24.,
-            bottom - 51.,
-            398.,
+            bottom - 103.,
+            532.,
             "关闭窗口后任务会继续，可在实例卡片查看进度。",
             13,
             SUB,
@@ -692,7 +729,13 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
         );
     }
     c.button(
-        Rect(452., bottom - 56., 104., 36.),
+        Rect(24., bottom - 52., 105., 36.),
+        "导出日志",
+        ("exportLog", 0),
+        0,
+    );
+    c.button(
+        Rect(443., bottom - 52., 113., 36.),
         if err.is_some() { "关闭" } else { "收起" },
         ("back", 0),
         0,
@@ -934,6 +977,7 @@ impl App {
                         actions.push(("停止实例", "stop", 0))
                     }
                     if u.bound().is_some() {
+                        actions.push(("强制关闭并重启", "forceRestart", 2));
                         actions.push(("解除账号绑定", "release", 0))
                     }
                     actions.push(if u.restore_from.is_some() {

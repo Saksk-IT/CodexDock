@@ -260,7 +260,7 @@ impl App {
         }
     }
 
-    fn click_visible(&mut self, action: Action) {
+    pub(crate) fn click_visible(&mut self, action: Action) {
         let (r, _) = self
             .canvas
             .hits
@@ -1194,6 +1194,132 @@ fn parallel_authorizations_handle_wrong_stale_and_out_of_order_callbacks() {
 }
 
 #[test]
+fn recover_orphan_restart_and_release() {
+    use crate::tests;
+    use std::{
+        os::windows::fs::OpenOptionsExt,
+        process::{Command, Stdio},
+    };
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    // Give only this child test an explicit desktop entry. Other tests and
+    // the running application must never inherit the synthetic setting.
+    if std::env::var_os("CODEXDOCK_FIXTURE_DESKTOP").is_none() {
+        let mock = tests::Sandbox::new();
+        fs::create_dir_all(&mock.0).unwrap();
+        let exe = mock.0.join("ChatGPT.exe");
+        fs::copy(tests::fixture_cli(&mock.0), &exe).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .env("CODEXDOCK_DESKTOP", &exe)
+            .env("CODEXDOCK_FIXTURE_DESKTOP", "1")
+            .args([
+                "--exact",
+                "app::qa::recover_orphan_restart_and_release",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let mut a = App::open(hwnd, Canvas::create(hwnd, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        a.use_fixture_cli();
+        a.data.updates.automatic = false;
+        a.data.refresh = 0;
+        a.data.accounts = vec![tests::account(0)];
+        a.data.assign(0, Some(0)).unwrap();
+        a.commit().unwrap();
+        let home = a.data.units[0].home(&t.0);
+        let sibling = a.data.units[1].home(&t.0);
+        let login = br#"{"personal_access_token":"fixture"}"#;
+        for path in [&home, &sibling] {
+            fs::create_dir_all(path.join("desktop")).unwrap();
+            fs::write(path.join("mock-email"), &a.data.accounts[0].contact.email).unwrap();
+            fs::write(path.join("auth.json"), login).unwrap();
+            fs::write(path.join("mock-launch"), b"").unwrap();
+        }
+        let spawn = |p: &std::path::Path| {
+            Command::new(std::env::var_os("CODEXDOCK_DESKTOP").unwrap())
+                .arg("--user-data-dir")
+                .arg(p.join("desktop"))
+                .env("CODEX_HOME", p)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut first = spawn(&home);
+        let mut other = spawn(&sibling);
+        wait(&mut a, |_| {
+            launch::profile_busy(&home).unwrap() && launch::profile_busy(&sibling).unwrap()
+        });
+        assert!(a.data.units[0].profile.last_pid.is_none());
+        a.act(("run", 0));
+        assert_eq!(a.form.as_ref().unwrap().key, ("forceRestart", 0));
+        a.act(("back", 0));
+        assert!(first.try_wait().unwrap().is_none());
+        a.act(("run", 0));
+        a.act(("submit", 0));
+        wait(&mut a, |a| a.idle());
+        assert!(a.operations.is_empty(), "restart failed: {}", a.notice);
+        assert!(first.try_wait().unwrap().is_some());
+        assert!(launch::running(&a.data.units[0]).unwrap());
+        assert_eq!(a.data.account(0), Some(0));
+        // Lose the receipt again. A locked login file must postpone the
+        // unbind, then succeed without a second confirmation after release.
+        a.data.units[0].stopped();
+        a.commit().unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(home.join("auth.json"))
+            .unwrap();
+        a.act(("release", 0));
+        a.act(("submit", 0));
+        let id = a.data.units[0].profile.id.clone();
+        // Keeping the lock through all attempts should give an actionable
+        // failure, never a successful toast or a partially detached account.
+        wait(&mut a, |a| a.idle());
+        assert!(a.operations[&id].status().contains("解绑失败"));
+        assert!(a.operations[&id]
+            .failure()
+            .unwrap()
+            .contains("文件仍被占用"));
+        assert_eq!(a.db.read().unwrap().account(0), Some(0));
+        assert!(launch::ensure_closed(&home).is_ok());
+        assert!(other.try_wait().unwrap().is_none());
+        a.retry_operation(0, false).unwrap();
+        wait(&mut a, |a| {
+            a.operations
+                .get(&id)
+                .is_some_and(|op| op.status().contains("重试"))
+        });
+        assert_eq!(a.db.read().unwrap().account(0), Some(0));
+        drop(lock);
+        wait(&mut a, |a| a.idle());
+        let stored = a.db.read().unwrap();
+        assert!(a.notice.contains("已解绑"), "{}", a.notice);
+        assert_eq!(stored.account(0), None);
+        assert!(launch::ensure_closed(&home).is_ok());
+        assert!(!home.join("auth.json").exists());
+        assert!(stored.accounts[0].home(&t.0).join("auth.json").exists());
+        assert!(other.try_wait().unwrap().is_none());
+        assert_eq!(fs::read(sibling.join("auth.json")).unwrap(), login);
+        drop(other.stdin.take());
+        other.wait().unwrap();
+        drop(a);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+    }
+}
+
+#[test]
 fn independent_windows_and_out_of_order_launches() {
     use crate::{tests, APP};
     use windows::Win32::{
@@ -1353,6 +1479,18 @@ fn independent_windows_and_out_of_order_launches() {
         a.click_visible(("progress", 0));
         let failed = a.progress[&ids[1]].hwnd;
         a.paint_panel(failed);
+        for action in ["retry", "forceRetry"] {
+            assert!(a.progress[&ids[1]]
+                .canvas
+                .hits
+                .iter()
+                .any(|(_, k)| k.0 == action));
+        }
+        assert!(a.progress[&ids[1]]
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, k)| k.0 == "exportLog"));
         a.panel_action(failed, "back");
         assert!(a.operations.is_empty() && a.progress.is_empty());
         // A verification failure is routed by ticket, including when another

@@ -29,6 +29,9 @@ impl Endpoint {
     pub fn url(self) -> String {
         format!("http://127.0.0.1:{}", self.0)
     }
+    pub fn port(self) -> u16 {
+        self.0.get()
+    }
     pub fn environment(self, command: &mut std::process::Command) {
         // Windows environment variable names are case insensitive.
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
