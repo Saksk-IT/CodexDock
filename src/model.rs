@@ -377,9 +377,13 @@ impl Account {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Rule {
-    pub enabled: bool,
+    // The original "enabled" switch only controlled quota notifications.
+    #[serde(rename = "enabled")]
+    pub quota_alert: bool,
+    pub auto_resume: bool,
     pub hourly: i32,
     pub weekly: i32,
     pub prompt: String,
@@ -387,7 +391,8 @@ pub struct Rule {
 impl Default for Rule {
     fn default() -> Self {
         Self {
-            enabled: false,
+            quota_alert: false,
+            auto_resume: false,
             hourly: 5,
             weekly: 10,
             prompt: "请检查上次已完成的工作，从中断处继续，避免重复已完成的操作。".into(),
@@ -395,14 +400,69 @@ impl Default for Rule {
     }
 }
 impl Rule {
+    pub fn mode(&self) -> &'static str {
+        if self.auto_resume {
+            "自动恢复"
+        } else if self.quota_alert {
+            "仅提醒"
+        } else {
+            "已关闭"
+        }
+    }
     pub fn hit(&self, a: &Account) -> bool {
-        self.enabled
+        (self.quota_alert || self.auto_resume)
             && a.active()
             && [false, true].into_iter().any(|w| {
                 a.limit(w)
                     .is_some_and(|(v, _)| v <= if w { self.weekly } else { self.hourly })
             })
     }
+    pub fn should_switch(&self, a: &Account) -> bool {
+        self.auto_resume
+            && self.hit(a)
+            && !self.prompt.trim().is_empty()
+            && (0..=600).contains(&now().saturating_sub(a.updated))
+            && [false, true].into_iter().any(|w| {
+                a.limit(w).is_some_and(|(v, reset)| {
+                    v <= if w { self.weekly } else { self.hourly }
+                        && reset.is_none_or(|t| t > now())
+                })
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecoveryCheck {
+    #[default]
+    Idle,
+    Pending,
+    Waiting(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RecoveryResult {
+    Switched,
+    Unconfirmed,
+    Completed,
+    Failed,
+    Cancelled,
+}
+impl RecoveryResult {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Switched => "已换号，无需续跑",
+            Self::Unconfirmed => "续跑结果待确认",
+            Self::Completed => "已换号并续跑完成",
+            Self::Failed => "续跑未完成",
+            Self::Cancelled => "已停止续跑",
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecoveryRecord {
+    pub at: i64,
+    pub turn: Uuid,
+    pub result: RecoveryResult,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingProxy {
@@ -415,6 +475,10 @@ pub struct Unit {
     pub number: i32,
     pub profile: InstanceProfile,
     pub custom: Option<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recovery: Option<RecoveryRecord>,
+    #[serde(skip)]
+    pub recovery_check: RecoveryCheck,
     #[serde(default)]
     pub birth: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -438,6 +502,8 @@ impl Unit {
         Self {
             number,
             custom: None,
+            last_recovery: None,
+            recovery_check: RecoveryCheck::Idle,
             birth: 0,
             boot_id: None,
             background: false,
@@ -464,6 +530,13 @@ impl Unit {
     }
     pub fn home(&self, root: &Path) -> PathBuf {
         root.join(self.profile.user_data_dir.replace('/', "\\"))
+    }
+    pub fn project_dir(&self, root: &Path) -> PathBuf {
+        self.profile
+            .working_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("workspaces").join(&self.profile.id))
     }
     // Through 0.3.3 userDataDir was a placeholder equal to the instance ID.
     // Preserve paths in place: thread indexes and host IDs contain absolute paths.
@@ -493,6 +566,7 @@ impl Unit {
     }
 
     pub fn stopped(&mut self) {
+        self.recovery_check = RecoveryCheck::Idle;
         if let Some(change) = self.pending_proxy.take() {
             self.proxy = change.node;
         }
@@ -654,6 +728,20 @@ impl Model {
         scope
             .and_then(|i| self.units[i].custom.as_ref())
             .unwrap_or(&self.global)
+    }
+    pub fn edit_rule(&mut self, scope: Option<usize>) -> &mut Rule {
+        // A pending decision belongs to the settings at the time of refresh.
+        for (i, unit) in self.units.iter_mut().enumerate() {
+            if scope.map_or(unit.custom.is_none(), |target| target == i) {
+                unit.recovery_check = RecoveryCheck::Idle;
+            }
+        }
+        match scope {
+            Some(i) => self.units[i]
+                .custom
+                .get_or_insert_with(|| self.global.clone()),
+            None => &mut self.global,
+        }
     }
     pub fn available(&self, i: usize) -> Vec<usize> {
         self.candidates(self.rule(i))

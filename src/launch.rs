@@ -51,10 +51,12 @@ fn process_running(pid: u32, expected: u64) -> Result<bool> {
     }
 }
 mod control;
+mod session;
 mod state;
 #[cfg(test)]
 use control::stop;
 pub use control::{background, close_instance, focus};
+pub(crate) use session::{Session, SessionPreview};
 pub use state::old_profiles;
 fn clean_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
     let mut cmd = Command::new(exe);
@@ -643,12 +645,7 @@ pub async fn start(
     ensure!(!running(u)?, "实例已启动");
     let home = u.home(root);
     ensure!(a.home(root) == home, "登录目录与实例不一致");
-    let dir = u
-        .profile
-        .working_dir
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("workspaces").join(&u.profile.id));
+    let dir = u.project_dir(root);
     if u.profile.working_dir.is_none() {
         std::fs::create_dir_all(&dir)?;
     }

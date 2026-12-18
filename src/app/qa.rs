@@ -277,8 +277,9 @@ impl App {
     pub(crate) fn verify_rules(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let has = |a: &App, action: Action| a.canvas.hits.iter().any(|(_, k)| *k == action);
         for key in [
-            "switchAlert",
+            "recoveryMode",
             "changeRule",
+            "editResumePrompt",
             "copyRulePrompt",
             "viewCandidates",
             "refresh",
@@ -286,6 +287,26 @@ impl App {
             assert!(has(self, (key, 0)), "{key}");
         }
         assert_eq!(self.data.available(0), [3, 6, 7, 8]);
+        self.click_visible(("checkSession", 0));
+        wait(self, |a| a.session_check.is_none());
+        assert!(self.session_preview.is_none() && self.idle());
+        snapshot(self, "automation-no-session");
+        self.click_visible(("back", 0));
+        self.act(("recoveryMode", 2));
+        self.act(("submit", 0));
+        self.notice.clear();
+        let previous = self.data.units.clone();
+        self.data.units[0].profile.last_pid = Some(12000);
+        self.data.units[1].profile.last_pid = Some(12001);
+        self.data.units[1].last_recovery = Some(RecoveryRecord {
+            at: now() - 30,
+            turn: uuid::Uuid::new_v4(),
+            result: RecoveryResult::Completed,
+        });
+        snapshot(self, "automation-active");
+        self.data.units = previous;
+        self.click_visible(("recoveryMode", 0));
+        assert!(!self.data.global.auto_resume && !self.data.global.quota_alert);
         self.act(("viewCandidates", 0));
         let contents = self.form.as_ref().unwrap().values().unwrap();
         for (k, a) in self.data.accounts.iter().enumerate() {
@@ -298,21 +319,41 @@ impl App {
         self.act(("scope", 1));
         self.draw().unwrap();
         assert!(!has(self, ("inherit", 0)) && has(self, ("pick", 0)));
-        self.act(("switchAlert", 0));
-        assert!(self.data.rule(0).enabled && !self.data.global.enabled);
+        self.click_visible(("recoveryMode", 1));
+        assert!(self.data.rule(0).quota_alert && !self.data.global.quota_alert);
         self.act(("changeRule", 0));
         let mut values = self.form.as_ref().unwrap().values().unwrap();
         values[0] = "76".into();
         values[1] = "66".into(); // Every fixture has exactly 66% weekly quota.
-        values[2] = "继续检查上次的测试结果".into();
         self.submit(("changeRule", 0), values).unwrap();
         self.dismiss();
+        self.act(("editResumePrompt", 0));
+        assert!(self
+            .submit(("editResumePrompt", 0), vec![String::new()])
+            .is_err());
+        self.submit(
+            ("editResumePrompt", 0),
+            vec!["继续检查上次的测试结果".into()],
+        )
+        .unwrap();
+        self.dismiss();
+        self.draw().unwrap();
+        self.click_visible(("recoveryMode", 2));
+        assert!(!self.data.rule(0).auto_resume);
+        snapshot(self, "automation-confirm");
+        self.act(("back", 0));
+        assert!(!self.data.rule(0).auto_resume);
+        self.act(("recoveryMode", 2));
+        self.act(("submit", 0));
+        assert!(self.data.rule(0).auto_resume && !self.data.global.auto_resume);
+        self.notice.clear();
         snapshot(self, "automation-instance");
         assert!(has(self, ("inherit", 0)) && !has(self, ("pick", 1)));
         assert!(self.data.rule(0).hit(&self.data.accounts[0]));
         assert_eq!(self.data.global.hourly, 5);
         let saved = Store::open(&self.root).unwrap().read().unwrap();
         assert_eq!(saved.rule(0).prompt, "继续检查上次的测试结果");
+        assert!(saved.rule(0).auto_resume && !saved.global.auto_resume);
         assert!(saved.available(0).is_empty() && !saved.available(1).is_empty());
         assert!(!has(self, ("viewCandidates", 0)));
         self.act(("scope", 0));
@@ -323,7 +364,12 @@ impl App {
         self.dismiss();
         self.act(("scope", 1));
         self.act(("inherit", 0));
-        assert!(self.data.units[0].custom.is_none() && !self.data.rule(0).enabled);
+        self.act(("submit", 0));
+        assert!(
+            self.data.units[0].custom.is_none()
+                && !self.data.rule(0).quota_alert
+                && !self.data.rule(0).auto_resume
+        );
         assert_eq!(self.data.rule(0).prompt, self.data.global.prompt);
         assert!(self.idle());
     }
@@ -1337,6 +1383,233 @@ fn recover_orphan_restart_and_release() {
         assert_eq!(fs::read(sibling.join("auth.json")).unwrap(), login);
         drop(other.stdin.take());
         other.wait().unwrap();
+        drop(a);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+    }
+}
+
+#[test]
+fn automatic_switch_resumes_once_with_the_verified_account() {
+    use crate::tests;
+    use std::process::Command;
+    if std::env::var_os("CODEXDOCK_FIXTURE_RECOVERY").is_none() {
+        let mock = tests::Sandbox::new();
+        fs::create_dir_all(&mock.0).unwrap();
+        let cli = tests::fixture_cli(&mock.0);
+        let desktop = mock.0.join("ChatGPT.exe");
+        fs::copy(&cli, &desktop).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .env("CODEXDOCK_CLI", cli)
+            .env("CODEXDOCK_DESKTOP", desktop)
+            .env("CODEXDOCK_FIXTURE_RECOVERY", "1")
+            .args([
+                "--exact",
+                "app::qa::automatic_switch_resumes_once_with_the_verified_account",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    exercise_automatic_switch(InstanceLaunchMode::Cli, RecoveryResult::Completed);
+    exercise_automatic_switch(InstanceLaunchMode::App, RecoveryResult::Completed);
+    exercise_automatic_switch(InstanceLaunchMode::Cli, RecoveryResult::Cancelled);
+    exercise_automatic_switch(InstanceLaunchMode::Cli, RecoveryResult::Switched);
+}
+
+fn exercise_automatic_switch(mode: InstanceLaunchMode, expected: RecoveryResult) {
+    use crate::tests;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use rusqlite::{params, Connection};
+    use serde_json::json;
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let mut a = App::open(hwnd, Canvas::create(hwnd, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        a.data.updates.automatic = false;
+        a.data.accounts = (0..3).map(tests::account).collect();
+        a.data.units[0].profile.launch_mode = mode.clone();
+        a.data.assign(0, Some(0)).unwrap();
+        let login = |k| {
+            let claims = json!({"https://api.openai.com/auth":{
+                "user_id": format!("fixture-{k}"), "chatgpt_account_id": format!("team-{k}")
+            }});
+            let token = format!("test.{}.test", URL_SAFE_NO_PAD.encode(claims.to_string()));
+            json!({"tokens":{"access_token":token}}).to_string()
+        };
+        for (k, account) in a.data.accounts.iter().enumerate() {
+            let home = account.home(&t.0);
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+            fs::write(home.join("auth.json"), login(k)).unwrap();
+            if k < 2 {
+                fs::write(home.join("no-quota"), "").unwrap();
+            }
+        }
+        let id = a.data.units[0].profile.id.clone();
+        let home = a.data.units[0].home(&t.0);
+        let dir = a.data.units[0].project_dir(&t.0);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::write(home.join("mock-launch"), "").unwrap();
+        let thread = uuid::Uuid::new_v4();
+        let turn = uuid::Uuid::new_v4();
+        let file = home
+            .join("sessions")
+            .join(format!("rollout-test-{thread}.jsonl"));
+        let db = Connection::open(home.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER, cwd TEXT, rollout_path TEXT, updated_at INTEGER, source TEXT, title TEXT)").unwrap();
+        let source = if mode == InstanceLaunchMode::App {
+            "vscode"
+        } else {
+            "cli"
+        };
+        db.execute(
+            "INSERT INTO threads VALUES(?,0,?,?,?,?, '续跑测试')",
+            params![
+                thread.to_string(),
+                dir.to_string_lossy(),
+                file.to_string_lossy(),
+                now(),
+                source
+            ],
+        )
+        .unwrap();
+        let desktop = Connection::open(home.join(".codex-global-state.sqlite")).unwrap();
+        desktop.execute_batch("PRAGMA user_version=1; CREATE TABLE settings(scope TEXT,key TEXT,value TEXT, PRIMARY KEY(scope,key))").unwrap();
+        let owner = |k| transfer::renderer_owner(login(k).as_bytes()).unwrap();
+        let atoms = |k| format!("electron-owner-atoms:{}", owner(k));
+        let route = json!({"route":format!("/local/{thread}")}).to_string();
+        if mode == InstanceLaunchMode::App {
+            desktop
+                .execute(
+                    "INSERT INTO settings VALUES('global','electron-renderer-content-owner',?)",
+                    [json!(owner(0)).to_string()],
+                )
+                .unwrap();
+            desktop
+                .execute(
+                    "INSERT INTO settings VALUES(?,'desktop-last-route-v1',?)",
+                    params![atoms(0), route],
+                )
+                .unwrap();
+        }
+        a.commit().unwrap();
+        a.act(("run", 0));
+        wait(&mut a, |a| a.idle());
+        assert!(launch::running(&a.data.units[0]).unwrap(), "{}", a.notice);
+        let pid = a.data.units[0].profile.last_pid;
+        let interrupted = expected != RecoveryResult::Switched;
+        let record = |kind: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"event_msg","payload":{
+                    "type":kind,"turn_id":turn,"completed_at":now(),"error":interrupted.then(|| json!({"codex_error_info":"usage_limit_exceeded"}))
+                }})
+            )
+        };
+        fs::write(&file, record("task_started")).unwrap();
+        a.data.global.auto_resume = true;
+        a.commit().unwrap();
+        // A previously persisted low snapshot is not an instruction to close.
+        assert!(!a.schedule_recovery());
+        let refresh = |a: &mut App| {
+            a.enqueue(0, Job::AutoRefresh);
+            wait(a, |a| a.tasks.idle() || a.operating());
+            a.schedule_recovery();
+        };
+        refresh(&mut a);
+        // First candidate fails fresh verification. A live turn still protects
+        // the original window after a second candidate has been found.
+        wait(&mut a, |a| {
+            a.idle() && matches!(a.data.units[0].recovery_check, RecoveryCheck::Waiting(_))
+        });
+        assert_eq!(a.data.units[0].profile.last_pid, pid);
+        assert_eq!(a.data.account(0), Some(0));
+        assert!(!home.join("resume.proof").exists());
+        assert_eq!(a.data.accounts[1].allowed, Some(false));
+        fs::write(&file, record("task_complete")).unwrap();
+        a.act(("checkSession", 0));
+        wait(&mut a, |a| a.session_check.is_none());
+        let preview = a.session_preview.as_ref().unwrap();
+        assert_eq!(preview.title, "续跑测试");
+        assert!(preview.note.contains(if interrupted {
+            "因额度中断"
+        } else {
+            "上一轮已完成"
+        }));
+        refresh(&mut a);
+        assert_eq!(a.data.units[0].recovery_check, RecoveryCheck::Pending);
+        assert!(a.operations.is_empty());
+        a.dismiss();
+        assert!(a.session_preview.is_none() && !home.join("resume.proof").exists());
+        if interrupted {
+            fs::write(home.join("hold-resume"), "").unwrap();
+        }
+        a.popup = Some(Popup::TestHistory);
+        assert!(a.schedule_recovery());
+        a.dismiss();
+        if interrupted {
+            wait(&mut a, |a| {
+                fs::read_to_string(home.join("resume.proof"))
+                    .is_ok_and(|s| s.ends_with(&a.data.global.prompt))
+            });
+            assert!(a.operations[&id].resuming() && a.reserved(&a.data.accounts[2].id));
+            let saved = a.db.read().unwrap();
+            assert_eq!(saved.account(0), Some(2));
+            let claimed = saved.units[0].last_recovery.as_ref().unwrap();
+            assert_eq!(
+                (claimed.turn, claimed.result),
+                (turn, RecoveryResult::Unconfirmed)
+            );
+            assert!(!a.schedule_recovery());
+            if expected == RecoveryResult::Cancelled {
+                a.act(("progress", 0));
+                a.panel_action(a.progress[&id].hwnd, "cancelResume");
+            } else {
+                fs::remove_file(home.join("hold-resume")).unwrap();
+            }
+        }
+        wait(&mut a, |a| a.idle());
+        assert!(a.operations.is_empty(), "{}", a.notice);
+        assert_eq!(a.data.account(0), Some(2));
+        assert_eq!(
+            fs::read_to_string(home.join("resume.proof")).ok(),
+            interrupted.then(|| format!("{thread}\n{}\n{}", login(2), a.data.global.prompt))
+        );
+        if mode == InstanceLaunchMode::App {
+            let opened: String = desktop
+                .query_row(
+                    "SELECT value FROM settings WHERE scope=? AND key='desktop-last-route-v1'",
+                    [atoms(2)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(opened, route);
+        } else {
+            assert_eq!(
+                fs::read_to_string(home.join("reopened")).unwrap(),
+                thread.to_string()
+            );
+        }
+        let saved = a.db.read().unwrap();
+        assert_eq!(
+            saved.units[0].last_recovery.as_ref().unwrap().result,
+            expected
+        );
+        assert_ne!(saved.units[0].profile.last_pid, pid);
+        assert!(launch::running(&saved.units[0]).unwrap());
+        fs::remove_file(home.join("mock-launch")).unwrap();
+        wait(&mut a, |a| !launch::running(&a.data.units[0]).unwrap());
         drop(a);
         DestroyWindow(hwnd).unwrap();
         CoUninitialize();

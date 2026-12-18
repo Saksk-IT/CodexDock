@@ -38,7 +38,9 @@ fn metric(c: &Canvas, r: Rect, a: &Account, weekly: bool, rule: &Rule, color: u3
     let Rect(x, y, w, _) = r;
     let (_, time, value) = quota(Some(a), weekly);
     let bad = value.is_some_and(|n| {
-        n == 0 || rule.enabled && n <= if weekly { rule.weekly } else { rule.hourly }
+        n == 0
+            || (rule.quota_alert || rule.auto_resume)
+                && n <= if weekly { rule.weekly } else { rule.hourly }
     });
     let fg = if bad { RED } else { INK };
     c.t(
@@ -345,25 +347,25 @@ fn unit(
     let link = Rect(l, py, inner, 32.);
     c.hit(link, ("rule", i));
     c.fill(link, if c.over(link) { LIGHT } else { BG }, 7.);
-    c.glyph("auto", l + 9., py + 9.5, 13., color);
-    let custom = u.custom.is_some();
+    c.glyph("history", l + 9., py + 9.5, 13., color);
     c.t(
         l + 27.,
         py + 3.,
         79.,
-        if custom {
-            "独立规则"
-        } else {
-            "全局规则"
-        },
+        "会话恢复",
         12,
-        if custom { TAB } else { INK },
+        if rule.auto_resume { TAB } else { INK },
         true,
     );
-    let label = if rule.enabled {
-        format!("5h ≤ {}%　周 ≤ {}%", rule.hourly, rule.weekly)
+    let label = if rule.quota_alert || rule.auto_resume {
+        format!(
+            "{} · 5h ≤ {}%  周 ≤ {}%",
+            rule.mode(),
+            rule.hourly,
+            rule.weekly
+        )
     } else {
-        "阈值提醒关闭".into()
+        "已关闭".into()
     };
     c.right(l + 88., py + 3., inner - 116., &label, 12, SUB, false);
     c.glyph("right", end - 22., py + 9.5, 13., SUB);
@@ -538,32 +540,39 @@ pub fn draw(
             .is_some_and(|k| m.rule(*i).hit(&m.accounts[k]))
     });
     if let Some((i, u)) = needs {
-        c.t(
-            l + 64.,
-            y + 9.,
-            620.,
-            &format!("实例 {:02} 已达到提醒阈值", u.number),
-            13,
-            INK,
-            true,
-        );
+        let count = m.available(i).len();
+        let (title, icon, action, key) = if m.rule(i).auto_resume {
+            let (status, _) =
+                automation::readiness(m, i, count, operations.get(&u.profile.id), tasks);
+            (
+                format!("实例 {:02} 自动恢复 · {status}", u.number),
+                "history",
+                "查看状态",
+                "rule",
+            )
+        } else {
+            (
+                format!("实例 {:02} 已达到提醒阈值", u.number),
+                "swap",
+                "切换账号",
+                "pick",
+            )
+        };
+        c.t(l + 64., y + 9., 620., &title, 13, INK, true);
         c.t(
             l + 64.,
             y + 30.,
             680.,
-            &format!(
-                "有 {} 个额度充足的备用账号，已排除占用和降智账号",
-                m.available(i).len()
-            ),
+            &format!("有 {count} 个额度充足的备用账号，已排除占用和降智账号"),
             12,
             SUB,
             false,
         );
         c.action(
             Rect(end - 123., y + 16., 106., 34.),
-            "swap",
-            "切换账号",
-            ("pick", i),
+            icon,
+            action,
+            (key, i),
             false,
         )
     } else {
@@ -588,7 +597,7 @@ pub fn draw(
         c.action(
             Rect(end - 123., y + 16., 106., 34.),
             "settings",
-            "自动化设置",
+            "会话恢复",
             ("nav", 2),
             false,
         )

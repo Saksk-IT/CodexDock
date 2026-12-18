@@ -44,7 +44,7 @@ const SHARED: &[&str] = &[
     "thread-sort-key",
 ];
 
-fn history(home: &Path) -> Option<Connection> {
+pub(super) fn history(home: &Path) -> Option<Connection> {
     let (_, path) = fs::read_dir(home)
         .ok()?
         .flatten()
@@ -202,9 +202,41 @@ fn put(db: &Connection, scope: &str, key: &str, value: &Value) -> Result<()> {
 
 // Current Desktop builds store the last open view as a separate SQLite atom.
 // A cloud URL, missing thread or archived chat is never a restore candidate.
-fn local_route(home: &Path, route: &Value, projects: Option<&Value>) -> Option<Value> {
+fn route_id(route: &Value) -> Option<Uuid> {
     let path = route["route"].as_str()?;
-    let id = Uuid::parse_str(path.strip_prefix("/local/")?).ok()?;
+    Uuid::parse_str(path.strip_prefix("/local/")?).ok()
+}
+
+pub(super) fn desktop_thread(home: &Path) -> Option<Uuid> {
+    let db = Connection::open_with_flags(
+        home.join(".codex-global-state.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    if db
+        .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+        .ok()?
+        != 1
+    {
+        return None;
+    }
+    let get = |scope: &str, key: &str| -> Option<Value> {
+        let raw = db
+            .query_row(
+                "SELECT value FROM settings WHERE scope=? AND key=?",
+                params![scope, key],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()?;
+        serde_json::from_str(&raw).ok()
+    };
+    let owner = get("global", OWNER)?;
+    let scope = format!("electron-owner-atoms:{}", owner.as_str()?);
+    route_id(&get(&scope, "desktop-last-route-v1")?)
+}
+
+fn local_route(home: &Path, route: &Value, projects: Option<&Value>) -> Option<Value> {
+    let id = route_id(route)?;
     let db = history(home)?;
     let exists: bool = db
         .query_row(

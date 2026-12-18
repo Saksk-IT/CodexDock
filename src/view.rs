@@ -659,12 +659,16 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
             ("写入实例配置", "保留实例目录，同步登录信息")
         },
         (
-            if op.proxy_failed() && step == 5 {
+            if op.resuming() {
+                "在原会话中继续任务"
+            } else if op.proxy_failed() && step == 5 {
                 "连接实例代理"
             } else {
                 "启动并核对进程"
             },
-            if !op.run {
+            if op.resuming() {
+                "正在使用新账号。续跑结束后将重新打开实例窗口。"
+            } else if !op.run {
                 "本次只绑定，不启动窗口"
             } else if unit.profile.launch_mode == InstanceLaunchMode::App {
                 "核对桌面入口、独立目录和主进程"
@@ -724,6 +728,22 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
             if op.release { "重试解绑" } else { "重试" },
             ("retry", 0),
             1,
+        );
+    } else if op.resuming() {
+        c.t(
+            24.,
+            bottom - 103.,
+            532.,
+            "等待 Codex 完成本轮任务。停止后不会自动重发提示词。",
+            13,
+            SUB,
+            false,
+        );
+        c.button(
+            Rect(315., bottom - 52., 118., 36.),
+            "停止续跑",
+            ("cancelResume", 0),
+            2,
         );
     } else {
         c.t(
@@ -788,7 +808,7 @@ impl App {
                     tag: &self.tag_filter,
                 },
             ),
-            2 => automation::draw(c, m, top, self.scope),
+            2 => automation::draw(c, m, top, self.scope, &self.operations, &self.tasks),
             3 => activity::wake(c, m, top, &visible, &self.selected),
             4 => activity::tests(
                 c,
@@ -855,6 +875,15 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::CheckSession(i) => {
+                    automation::check_session(
+                        c,
+                        m,
+                        i,
+                        self.session_preview.as_ref(),
+                        self.session_check.is_some(),
+                    );
+                }
                 Popup::Proxy(target) => {
                     self.sheet_end = proxy_view::picker(
                         c,
@@ -978,7 +1007,7 @@ impl App {
                     let mut actions = vec![
                         ("编辑实例", "editUnit", 0),
                         ("实例代理", "proxy", 0),
-                        ("自动化设置", "rule", 0),
+                        ("会话恢复", "rule", 0),
                     ];
                     if u.profile.last_pid.is_some() {
                         actions.push(("重启实例", "restart", 0));

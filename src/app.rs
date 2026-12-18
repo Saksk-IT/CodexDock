@@ -35,6 +35,7 @@ pub enum Popup {
     Options(usize),
     Proxy(Target),
     Recover(usize),
+    CheckSession(usize),
     Pick(usize),
     More(usize),
     Tasks(Kind),
@@ -54,6 +55,8 @@ pub struct App {
     pub popup: Option<Popup>,
     pub picked: Option<usize>,
     pub old_profiles: Vec<(uuid::Uuid, String)>,
+    pub session_preview: Option<launch::SessionPreview>,
+    pub session_check: Option<Receiver<Option<launch::SessionPreview>>>,
     pub proxy_ui: ProxyPanel,
     pub sheet: f32,
     pub sheet_end: f32,
@@ -108,6 +111,8 @@ impl App {
             end: 0.,
             picked: None,
             old_profiles: Vec::new(),
+            session_preview: None,
+            session_check: None,
             proxy_ui: ProxyPanel::default(),
             sheet: 0.,
             sheet_end: 0.,
@@ -465,6 +470,19 @@ impl App {
                     self.db.record(&id, label, out)?;
                 }
                 self.commit()?;
+                // Arm only on an accepted fresh quota read, never from a saved
+                // low balance at startup, a failed refresh or an old alert.
+                if job.kind() == Kind::Refresh {
+                    if let Some(i) = self.data.owner(k) {
+                        let low = self.data.rule(i).should_switch(&self.data.accounts[k]);
+                        let unit = &mut self.data.units[i];
+                        unit.recovery_check = if low && unit.profile.last_pid.is_some() {
+                            RecoveryCheck::Pending
+                        } else {
+                            RecoveryCheck::Idle
+                        };
+                    }
+                }
                 if matches!(job, Job::Login) {
                     self.tasks.push(id, Job::Refresh);
                 }
@@ -576,6 +594,16 @@ impl App {
     pub fn tick(&mut self) -> bool {
         let t = now();
         let mut changed = self.poll_proxy();
+        if let Some(check) = &self.session_check {
+            match check.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                result => {
+                    self.session_preview = result.ok().flatten();
+                    self.session_check = None;
+                    changed = true;
+                }
+            }
+        }
         if self.previews.failed() {
             self.preview_unavailable();
             changed = true;
@@ -632,6 +660,7 @@ impl App {
                 changed = true
             }
             changed |= self.schedule_refresh(t);
+            changed |= self.schedule_recovery();
             if t % 3 == 0 {
                 changed = true
             }
@@ -749,6 +778,10 @@ impl App {
                     }
                 }
                 Some(Popup::TestHistory) => self.test_history = None,
+                Some(Popup::CheckSession(_)) => {
+                    self.session_check = None;
+                    self.session_preview = None;
+                }
                 _ => {}
             }
         }
@@ -1012,6 +1045,18 @@ impl App {
                 }
             }
             "progress" => self.show_progress(k)?,
+            "checkSession" => {
+                self.check_unit(k)?;
+                let unit = self.data.units[k].clone();
+                let root = self.root.clone();
+                let (tx, rx) = channel();
+                self.session_check = Some(rx);
+                self.session_preview = None;
+                self.popup = Some(Popup::CheckSession(k));
+                self.runtime.spawn_blocking(move || {
+                    let _ = tx.send(launch::Session::preview(&unit, &root));
+                });
+            }
             "tasks" => {
                 self.popup = self
                     .tasks
@@ -1331,18 +1376,29 @@ impl App {
                 self.scope = Some(k)
             }
             "inherit" => {
-                self.data.units[k].custom = None;
-                self.commit()?;
-            }
-            "switchAlert" => {
-                if let Some(i) = self.scope {
-                    let mut r = self.data.rule(i).clone();
-                    r.enabled = !r.enabled;
-                    self.data.units[i].custom = Some(r)
+                let info = if self.data.global.auto_resume {
+                    "此实例将改用全局阈值和提示词。额度不足时会自动换号并重启，续跑会向新账号发送原会话内容并消耗额度。"
                 } else {
-                    self.data.global.enabled = !self.data.global.enabled
+                    "此实例将改用全局处理方式、阈值和提示词。当前的独立设置将被移除。"
+                };
+                self.form(("inherit", k), "重新跟随全局设置？", info, "跟随全局", &[])?;
+            }
+            "recoveryMode" => {
+                let r = self.data.scoped_rule(self.scope);
+                if k == 2 && !r.auto_resume {
+                    ensure!(!r.prompt.trim().is_empty(), "请先填写续跑提示词");
+                    ensure!(r.hourly < 100 && r.weekly < 100, "请先将两项阈值设为 100% 以下，否则没有可用的备用账号");
+                    let who = self.scope.map_or_else(|| "所有跟随全局设置的实例".to_owned(),
+                        |i| format!("实例 {:02}", self.data.units[i].number));
+                    let info = format!("{who}在额度不足时会自动换号并重启。新账号可访问本地会话。续跑会发送提示词、执行任务并消耗额度。");
+                    return self.form(("enableRecovery", 0), "开启自动换号并续跑？", &info, "确认开启", &[]);
                 }
-                self.commit()?
+                if k < 2 && (r.auto_resume || r.quota_alert != (k == 1)) {
+                    let r = self.data.edit_rule(self.scope);
+                    r.quota_alert = k == 1;
+                    r.auto_resume = false;
+                    self.commit()?;
+                }
             }
             "copyRulePrompt" => {
                 let rule = self.data.scoped_rule(self.scope);
@@ -1351,7 +1407,8 @@ impl App {
             }
             "viewCandidates" => {
                 let rule = self.data.scoped_rule(self.scope);
-                let ids = self.data.candidates(rule);
+                let ids: Vec<_> = self.data.candidates(rule).into_iter()
+                    .filter(|&k| !self.reserved(&self.data.accounts[k].id)).collect();
                 let detail = ids
                     .iter()
                     .map(|&k| {
@@ -1367,36 +1424,25 @@ impl App {
                     .join("\r\n\r\n");
                 self.form(
                     ("view", 0),
-                    &format!("切号候选（{}）", ids.len()),
-                    "按两个窗口中较低的剩余比例排序。要切换账号，请在实例行点击「选择账号」。",
+                    &format!("可用备用账号（{}）", ids.len()),
+                    "按两项剩余额度中的较低值从高到低排列。换号前会再次核验，跳过被占用、过期或标记为降智的账号。",
                     "关闭",
                     &[("*符合当前规则的备用账号", detail)],
                 )?;
             }
-            "changeRule" => {
+            "changeRule" | "editResumePrompt" => {
                 let r = self.data.scoped_rule(self.scope);
-                let (title, help) = if let Some(i) = self.scope {
-                    (
-                        format!("编辑实例 {:02} 的规则", self.data.units[i].number),
-                        "保存后仅此实例使用独立规则。切换账号需本人确认，续跑提示词需手动发送。",
-                    )
+                let who = self.scope.map_or_else(|| "全局".to_owned(),
+                    |i| format!("实例 {:02}", self.data.units[i].number));
+                if key == "editResumePrompt" {
+                    self.form((key, 0), &format!("{who} · 续跑提示词"),
+                        "仅在自动恢复开启且任务因额度中断时，向原会话发送一次。请避免在提示词中填写账号或密钥。",
+                        "保存提示词", &[("*提示词", r.prompt.clone())])?;
                 } else {
-                    (
-                        "编辑全局规则".into(),
-                        "修改会应用到所有跟随全局规则的实例。切换账号需本人确认，续跑提示词需手动发送。",
-                    )
-                };
-                self.form(
-                    ("changeRule", 0),
-                    &title,
-                    help,
-                    "保存规则",
-                    &[
-                        ("5 小时剩余阈值（%）", r.hourly.to_string()),
-                        ("周额度剩余阈值（%）", r.weekly.to_string()),
-                        ("*会话续跑提示词", r.prompt.clone()),
-                    ],
-                )?;
+                    self.form((key, 0), &format!("{who} · 触发条件"),
+                        "任一项剩余额度达到或低于阈值时触发。填 0 表示用完才触发。备用账号的两项剩余额度都要高于阈值。",
+                        "保存阈值", &[("5 小时剩余（%）", r.hourly.to_string()), ("周额度剩余（%）", r.weekly.to_string())])?;
+                }
             }
             "interval" => self.form(
                 ("interval", 0),
@@ -1693,20 +1739,35 @@ impl App {
                 );
                 self.enqueue(k, Job::Redeem(new_id()))
             }
+            "inherit" => {
+                self.data.units[k].custom = None;
+                self.data.units[k].recovery_check = RecoveryCheck::Idle;
+            }
+            "enableRecovery" => {
+                let rule = self.data.edit_rule(self.scope);
+                rule.auto_resume = true;
+                rule.quota_alert = false;
+                self.toast("已开启自动恢复，下次刷新额度时检查");
+            }
+            "editResumePrompt" => {
+                ensure!(!v[0].trim().is_empty(), "续跑提示词不能为空");
+                self.data.edit_rule(self.scope).prompt = v[0].clone();
+            }
             "changeRule" => {
-                let mut rule = self.data.scoped_rule(self.scope).clone();
-                rule.hourly = v[0].parse().context("5 小时阈值应为整数")?;
-                rule.weekly = v[1].parse().context("周阈值应为整数")?;
-                ensure!(
-                    (0..=100).contains(&rule.hourly) && (0..=100).contains(&rule.weekly),
-                    "阈值应在 0 到 100 之间"
-                );
-                rule.prompt = v[2].clone();
-                if let Some(i) = self.scope {
-                    self.data.units[i].custom = Some(rule)
+                let hourly = v[0].parse().context("5 小时阈值应为整数")?;
+                let weekly = v[1].parse().context("周阈值应为整数")?;
+                let max = if self.data.scoped_rule(self.scope).auto_resume {
+                    99
                 } else {
-                    self.data.global = rule
-                }
+                    100
+                };
+                ensure!(
+                    (0..=max).contains(&hourly) && (0..=max).contains(&weekly),
+                    "阈值应在 0 到 {max} 之间"
+                );
+                let rule = self.data.edit_rule(self.scope);
+                rule.hourly = hourly;
+                rule.weekly = weekly;
             }
             "interval" => {
                 let n = v[0].parse::<i64>().context("请输入秒数")?;

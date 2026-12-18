@@ -30,7 +30,7 @@ pub fn title(c: &mut Canvas, page: usize, zoomed: bool, update_ready: bool) {
     for (j, (glyph, title)) in [
         ("grid", "工作台"),
         ("users", "账号库"),
-        ("auto", "自动化"),
+        ("history", "会话恢复"),
         ("alarm", "唤醒任务"),
         ("lab", "账号测智"),
         ("chart", "用量统计"),
@@ -39,7 +39,7 @@ pub fn title(c: &mut Canvas, page: usize, zoomed: bool, update_ready: bool) {
     .iter()
     .enumerate()
     {
-        let w = if j < 3 { 63. } else { 76. };
+        let w = if j < 2 { 63. } else { 76. };
         let r = Rect(x, 1., w, 56.);
         let fg = if j == page || c.over(r) { TAB } else { SUB };
         c.hit(r, ("nav", j));

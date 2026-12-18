@@ -54,6 +54,21 @@ fn main() {
             let mut prompt = String::new();
             io::stdin().read_to_string(&mut prompt).unwrap();
             assert!(!prompt.is_empty());
+            if std::env::args().nth(2).as_deref() == Some("resume") {
+                let args: Vec<_> = std::env::args().skip(3).collect();
+                assert_eq!(args.len(), 4);
+                assert_eq!((&*args[0], &*args[1], &*args[3]), ("--json", "--skip-git-repo-check", "-"));
+                let id = &args[2];
+                let mut proof = fs::File::create_new(home.join("resume.proof")).unwrap();
+                writeln!(proof, "{id}").unwrap();
+                writeln!(proof, "{}", fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+                write!(proof, "{prompt}").unwrap();
+                drop(proof);
+                println!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
+                hold(&home.join("hold-resume"));
+                println!(r#"{{"type":"turn.completed"}}"#);
+                return;
+            }
             fs::write(home.join("exec.args"), std::env::args().skip(2).collect::<Vec<_>>().join("\n")).unwrap();
             fs::write(home.join("exec.prompt"), prompt).unwrap();
             fs::write(home.join("exec.pid"), &pid).unwrap();
@@ -64,6 +79,13 @@ fn main() {
             return;
         }
         Some("app-server") => {}
+        Some("resume") if home.join("mock-launch").exists() => {
+            assert_eq!(std::env::args().count(), 3);
+            fs::write(home.join("reopened"), std::env::args().nth(2).unwrap()).unwrap();
+            fs::write(home.join("launch.pid"), &pid).unwrap();
+            hold(&home.join("mock-launch"));
+            return;
+        }
         None if home.join("mock-launch").exists() => {
             fs::write(home.join("launch.pid"), &pid).unwrap();
             hold(&home.join("mock-launch"));

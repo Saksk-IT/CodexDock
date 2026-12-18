@@ -289,6 +289,12 @@ impl App {
             }
         } else if key == "exportLog" {
             crate::forms::export_log(hwnd, &self.root);
+        } else if key == "cancelResume" {
+            if let Some((id, _)) = self.progress.iter().find(|(_, p)| p.hwnd == hwnd) {
+                if let Some(op) = self.operations.get_mut(id) {
+                    op.cancel_resume();
+                }
+            }
         } else if matches!(key, "retry" | "forceRetry") {
             let Some((id, _)) = self.progress.iter().find(|(_, p)| p.hwnd == hwnd) else {
                 return;

@@ -469,6 +469,83 @@ async fn run_test(
     Ok(text)
 }
 
+// Run one turn in the original project while the desktop/interactive CLI is
+// closed. Never put user prompts on a command line or in diagnostic output.
+pub(crate) async fn resume(
+    exe: &Path,
+    root: &Path,
+    unit: &crate::model::Unit,
+    session: &crate::launch::Session,
+    route: Option<Route>,
+    prompt: &str,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+) -> Result<crate::model::RecoveryResult> {
+    use crate::model::RecoveryResult;
+    let home = unit.home(root);
+    let lease = Lease::open_for(route, Some(unit.number)).await?;
+    let id = session.thread.to_string();
+    ensure!(
+        session.interrupted && !prompt.trim().is_empty(),
+        "没有待续跑的任务"
+    );
+    crate::launch::ensure_closed(&home)?;
+    ensure!(
+        crate::launch::Session::inspect(unit, root).as_ref() == Ok(session),
+        "会话已变化，未发送提示词"
+    );
+    if cancel.try_recv().is_ok() {
+        return Ok(RecoveryResult::Cancelled);
+    }
+    let mut cmd = command(exe, &home, lease.endpoint())?;
+    cmd.env_remove("CODEX_APP_TOOLS_PIPE_PATH")
+        .env_remove("CODEX_ELECTRON_USER_DATA_PATH")
+        .current_dir(&session.dir)
+        .args(["exec", "resume", "--json"]);
+    // The instance's own workspace can be an empty, non-Git directory.
+    // Keep the CLI's directory check for any other Desktop project.
+    if let Ok(project) = unit.project_dir(root).canonicalize() {
+        if session.dir.canonicalize()? == project {
+            cmd.arg("--skip-git-repo-check");
+        }
+    }
+    let mut child = cmd.arg(&id).arg("-").spawn()?;
+    let mut output = BufReader::new(child.stdout.take().context("无法读取续跑结果")?).lines();
+    let mut input = child.stdin.take().context("无法写入续跑请求")?;
+    let result = async {
+        input.write_all(prompt.as_bytes()).await?;
+        drop(input);
+        let mut matched = false;
+        let mut complete = false;
+        while let Some(line) = output.next_line().await? {
+            let event: Value = serde_json::from_str(&line)?;
+            match event["type"].as_str() {
+                Some("thread.started") => {
+                    ensure!(event["thread_id"] == id, "续跑会话不匹配");
+                    matched = true;
+                }
+                Some("turn.completed") => complete = matched,
+                Some("turn.failed") => return Ok(RecoveryResult::Failed),
+                _ => {}
+            }
+        }
+        Ok(if child.wait().await?.success() && complete {
+            RecoveryResult::Completed
+        } else {
+            RecoveryResult::Failed
+        })
+    };
+    let outcome = tokio::select! {
+        biased;
+        _ = &mut cancel => Ok(RecoveryResult::Cancelled),
+        result = result => result,
+    };
+    // Wait for the writer to exit before letting the interactive client reopen.
+    if child.try_wait()?.is_none() {
+        child.kill().await?;
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

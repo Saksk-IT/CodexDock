@@ -43,6 +43,30 @@ pub(crate) fn account(i: usize) -> Account {
     a
 }
 #[test]
+fn old_quota_alerts_never_authorize_recovery_and_stale_windows_do_not_switch() {
+    let mut rule: Rule = serde_json::from_value(json!({
+        "enabled":true, "hourly":5, "weekly":10, "prompt":"原有提示词"
+    }))
+    .unwrap();
+    let mut a = account(0);
+    a.quota.as_mut().unwrap().weekly_percentage = 10;
+    assert!(rule.hit(&a));
+    assert_eq!(rule.prompt, "原有提示词");
+    assert!(!rule.should_switch(&a) && !Rule::default().auto_resume);
+    rule.auto_resume = true;
+    assert!(rule.should_switch(&a));
+    a.updated = now() - 601;
+    assert!(!rule.should_switch(&a));
+    a.updated = now();
+    a.quota.as_mut().unwrap().weekly_reset_time = Some(now() - 10);
+    assert!(!rule.should_switch(&a));
+    a.quota.as_mut().unwrap().hourly_percentage = 5;
+    assert!(rule.should_switch(&a));
+    rule.prompt.clear();
+    assert!(!rule.should_switch(&a));
+}
+
+#[test]
 fn automatic_verification_respects_access_settings_and_backoff() {
     let mut m = Model::fresh();
     let mut a = account(0);
