@@ -222,6 +222,19 @@ fn unit(
         c.glyph("alert", l + 50., y + 46., 13., RED);
         c.t(l + 68., y + 40., inner - 68., folder, 12, RED, true);
         c.hit(Rect(l + 46., y + 40., inner - 46., 28.), ("progress", i));
+    } else if let Some(pending) = &u.pending_proxy {
+        c.glyph("globe", l + 50., y + 46., 13., tint);
+        let name = pending.node.map_or("默认网络", |id| m.proxy_name(id));
+        c.t(
+            l + 68.,
+            y + 40.,
+            inner - 68.,
+            &format!("下次启动 · {name}"),
+            12,
+            tint,
+            true,
+        );
+        c.hit(Rect(l + 47., y + 39., inner - 47., 29.), ("proxy", i));
     } else if let Some(binding) = u.proxy.as_ref().filter(|_| u.restore_from.is_none()) {
         c.glyph("globe", l + 50., y + 46., 13., tint);
         c.t(

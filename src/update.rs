@@ -76,11 +76,8 @@ impl Feed {
         let mut bytes = Vec::new();
         match self {
             Self::Folder(dir) => {
-                let f = fs::File::open(dir.join(file))
-                    .with_context(|| format!("无法读取 {file}，请检查发布目录和访问权限"))?;
-                let info = f.metadata()?;
-                ensure!(info.is_file() && info.len() <= limit, "更新文件大小异常");
-                f.take(limit + 1).read_to_end(&mut bytes)?;
+                return manifest::read_file(&dir.join(file), limit)
+                    .with_context(|| format!("无法读取 {file}，请检查更新目录和读取权限"));
             }
             Self::Https(base) => {
                 let tls = TlsConfig::builder()
@@ -131,7 +128,7 @@ enum Check {
 }
 
 fn check(feed: Feed, key: &str, current: &str) -> Result<Check> {
-    let bytes = feed.read("latest.json", 16 * 1024)?;
+    let bytes = feed.read("latest.json", manifest::MAX_MANIFEST)?;
     let manifest: Manifest = serde_json::from_slice(&bytes).context("无法解析更新清单")?;
     let version = manifest.verify(key)?;
     if version <= Version::parse(current)? {
@@ -160,6 +157,15 @@ fn install(exe: &Path, release: &Release, key: &str, current: &str) -> Result<Pa
         "不允许降级或重复安装"
     );
     release.manifest.verify_exe(&release.bytes)?;
+    // Running a versioned EXE directly from a writable share must not
+    // replace the published artifact for every other computer.
+    let artifact = format!("{}-{current}.exe", manifest::TARGET);
+    ensure!(
+        !exe.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(artifact.as_str()))
+            || !exe.with_file_name("latest.json").try_exists()?,
+        "正在从发布目录运行，请将程序复制到本机单独的文件夹再更新"
+    );
     let id = uuid::Uuid::new_v4();
     let tmp = exe.with_file_name(format!(".codexdock-{id}.new"));
     let backup = exe.with_file_name(format!("CodexDock-{current}-{id}.bak"));

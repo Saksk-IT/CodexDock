@@ -27,7 +27,7 @@ impl ProxyPanel {
 
     pub fn selection(&self, m: &Model, target: Target) -> Option<Uuid> {
         match target {
-            Target::Unit(i) => m.units[i].proxy,
+            Target::Unit(i) => m.units[i].launch_proxy(),
             Target::Account(k) => m.accounts[k].proxy,
             Target::NewAccount => self.mail.as_ref()?.mail_proxy.as_ref().map(|(id, _)| *id),
         }
@@ -66,7 +66,13 @@ impl App {
                 ensure!(k < self.data.proxies.len(), "请选择代理节点");
                 self.picked = Some(k);
             }
-            "proxyClear" | "proxySave" => {
+            "proxyClear" | "proxySave" | "proxyRevert" => {
+                if key == "proxyRevert" {
+                    ensure!(
+                        matches!(target, Target::Unit(i) if self.data.units[i].pending_proxy.is_some()),
+                        "此实例没有预设的代理更改"
+                    );
+                }
                 let node = if key == "proxySave" {
                     Some(
                         self.picked
@@ -90,13 +96,14 @@ impl App {
                     Target::Unit(i) => {
                         self.check_unit(i)?;
                         let unit = &self.data.units[i];
-                        ensure!(unit.profile.last_pid.is_none(), "请先停止实例，再修改代理");
                         ensure!(
                             !unit.bound().is_some_and(|id| self.tasks.busy(id)),
                             "请等待关联账号的后台任务结束"
                         );
-                        launch::ensure_closed(&unit.home(&self.root))?;
-                        self.data.units[i].proxy = id;
+                        // This is a settings-only write. Directory ownership
+                        // is checked at login handoff and client launch.
+                        let node = if key == "proxyRevert" { unit.proxy } else { id };
+                        self.data.units[i].configure_proxy(node);
                     }
                     Target::Account(k) => {
                         ensure!(
@@ -111,7 +118,14 @@ impl App {
                 self.commit()?;
                 self.dismiss();
                 self.toast(match (target, id) {
-                    (Target::Unit(_), None) => "实例已恢复默认网络",
+                    (Target::Unit(i), _) if self.data.units[i].pending_proxy.is_some() => {
+                        "已保存，实例重启后生效。当前窗口继续使用原网络。"
+                    }
+                    (Target::Unit(i), _) if self.data.units[i].profile.last_pid.is_some() => {
+                        "已保留当前实例的网络设置"
+                    }
+                    (Target::Unit(_), None) => "已取消实例代理，下次启动使用默认网络",
+                    (Target::Unit(_), Some(_)) => "已保存实例代理，下次启动时生效",
                     (Target::Account(_), None) => {
                         "已取消账号专用代理，将跟随绑定实例或使用默认网络"
                     }

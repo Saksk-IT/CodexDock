@@ -1,4 +1,4 @@
-# CodexDock 0.4.7
+# CodexDock 0.4.8
 
 Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理账号资料和导入、导出 JSON 可离线完成。验证登录、查询额度、唤醒和测试需要本机 Codex 客户端以及可用的网络。桌面模式还需要安装 Codex 桌面版。
 
@@ -6,8 +6,10 @@ Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理�
 
 1. 打开 **代理管理**，点击 **下载并安装**，或用 **本地 ZIP 安装** 选择 [Mihomo 1.19.33 官方 Windows x64 v1 压缩包](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-amd64-v1-v1.19.33.zip)。程序校验 ZIP 和内核的 SHA-256 后写入 `%LOCALAPPDATA%\CodexDock\proxy-engine\mihomo.exe`，启动时再次校验。也可以用 `CODEXDOCK_MIHOMO` 指定同一版本、同一构建的 EXE 绝对路径。没有分配代理时无需安装。
 2. 点击 **导入 YAML**，选择包含 `proxies` 的 Mihomo / Clash 文件。节点库按名称展示。导入时跳过库内已有名称，保留原有绑定。单个文件中出现重名会提示修改。**检测出口** 会通过该节点访问 `https://api.ipify.org`，显示出口 IP 和请求耗时，不传递账号资料。
-3. 在 **实例代理** 里找到已停止的实例，点击 **设置代理**，按名称搜索或从列表选中节点并保存。下次启动该实例时生效，换号后实例仍使用这个节点。工作台的实例菜单也能进入设置。
+3. 在 **实例代理** 或工作台的实例菜单中点击 **设置代理**，按名称搜索或从列表选中节点。实例已停止时点击 **保存节点**，跟随该实例的账号立即使用新设置，桌面版和 CLI 下次启动时生效。保存只写入设置，不会打开或关闭客户端，也不会改动登录文件。
 4. 在 **账号代理** 中可查看每个账号当前生效的节点及来源，或给账号单独指定节点。账号卡片上的地球图标也能打开设置。新建账号时可先选节点再打开内置浏览器。删除节点前需解除全部分配。
+
+实例运行中可点击 **下次启动使用** 或 **下次使用默认网络**。当前窗口和跟随该实例的账号在进程退出前继续使用原网络。点击 **撤销预设** 可取消这次更改。切号时，目标账号未单独设置代理的情况下，切号前的验证会使用下次启动的节点。换号后实例仍保留节点。启动和切换账号时仍会检查独立桌面目录是否被占用。
 
 **同时运行 Clash Verge 时**　节点库默认使用 **自动选路**，旧节点升级后也会生效，无需重新导入。若 Windows 让连接公网 IP 节点的流量先经过 Clash 的 Meta Tunnel，CodexDock 会为这一段连接选择可用的物理网卡，避免重复代理。节点服务端会看到该网卡的公网出口。出口检测、账号任务和实例发往目标网站的请求仍经过分配的节点。程序不调整系统路由，也不会替你关闭 Clash。
 
@@ -118,6 +120,15 @@ another@example.com----示例密码----示例2FA密钥
 - 0.2.0 及更早版本首次升级需替换 EXE。之后在发布电脑提高 `Cargo.toml` 中的版本并执行 `.\release.ps1` 即可发布到本机目录。可用 `.\release.ps1 -Directory '\\server\software\CodexDock'` 指向共享目录，或把生成的两个文件部署到 HTTPS 服务，清单最后上传。
 - 客户端只内置 `assets/update.pub` 公钥。发布密钥在发布电脑的 `%LOCALAPPDATA%\CodexDockPublisher\signing-key.dpapi`，由原 Windows 用户保管，请勿随软件分发。只有创建独立发行渠道时才应在没有既有密钥和公钥的新副本中执行 `.\dev.ps1 run --locked --example publish '--' init`。更换公钥后旧客户端无法验证新渠道。
 
+### 局域网内多台 Windows 自动更新
+
+1. 在发布电脑上准备一个共享子目录，例如 `\\server\Share\CodexDockUpdates`。发布账号需要写入权限，接收更新的电脑只需读取。建议单独共享更新目录，保留账号库、代理配置和发布密钥在本机。
+2. 首次运行 `.\release.ps1 -ShareDirectory '\\server\Share\CodexDockUpdates' -RememberShare`。如果共享目录位于本机，也可以给脚本传入对应的本机绝对路径。发布器先更新本机目录，再将同一份程序写入共享目录，校验成功后更新签名清单。以后提高版本号后运行 `.\release.ps1` 即可同步发布。
+3. 在每台接收更新的电脑上运行本机目录中的 CodexDock。首次使用可把共享目录中的版本 EXE 单独复制到本机可写文件夹，改名为 `CodexDock.exe`。请勿直接从共享目录运行发布包。
+4. 打开右上角设置，把网络路径 `\\server\Share\CodexDockUpdates` 粘贴到 **更新源**，也可以点 **选择更新清单** 找到共享目录里的 `latest.json`。勾选 **自动更新**，点击 **保存并检查更新**。每台电脑只需设置一次。发布电脑关机或共享暂时不可用时，客户端继续运行当前版本，共享恢复后可手动检查或等待下次自动检查。
+
+共享路径只保存在发布电脑的 `%LOCALAPPDATA%\CodexDockPublisher\share.txt`。省略 `-RememberShare` 时，命令行指定的共享路径只用于本次发布。`-LocalOnly` 仅发布到本机，显式传入 `-Directory` 只发布到指定目录。清空 `share.txt` 可停止后续的自动同步。若共享发布失败，恢复连接后可对相同版本和相同内容重试。
+
 ## 从 Cockpit Tools 迁移
 
 1. 在原项目中选择自己的 Codex 账号，使用 **Cockpit Tools** 格式导出 JSON。需要迁移备注等附加信息时，导出时一并勾选。
@@ -155,7 +166,7 @@ another@example.com----示例密码----示例2FA密钥
 
 默认构建产物位于 `target\release\codexdock.exe`。安装 WebView2 运行时后，可运行 `.\dev.ps1 test --locked auth::browser '--' --include-ignored`，用本地模拟页面验证 Cookie 和本地存储隔离、回调校验及临时目录清理。运行 `.\dev.ps1 test --locked pelican_preview_renders '--' --ignored` 可用临时账号验证鹈鹕网页渲染、切换和历史回看，不发送真实测智请求。
 
-在本机发布后，可将 `CODEXDOCK_TEST_FROM_VERSION` 设为本机发布目录里已有的旧版号，运行 `.\dev.ps1 test --locked local_release_upgrades '--' --ignored`。测试会用临时副本验证默认更新源、签名、安装和备份，保留正在使用的程序。
+在本机发布后，可将 `CODEXDOCK_TEST_FROM_VERSION` 设为本机发布目录里已有的旧版号，运行 `.\dev.ps1 test --locked local_release_upgrades '--' --ignored`。测试会用临时副本验证默认更新源、签名、安装和备份，保留正在使用的程序。指定 `CODEXDOCK_TEST_UPDATE_SOURCE` 可改从共享目录读取新版。用 `.\dev.ps1 test --locked --example publish` 验证发布清单的切换和失败保护。
 
 代理集成测试需先运行 `.\dev.ps1 build --locked`，将 `CODEXDOCK_TEST_HELPER` 指向构建的 CodexDock EXE，`CODEXDOCK_TEST_ZIP` 和 `CODEXDOCK_MIHOMO` 分别指向上述官方 ZIP 和解压出的 EXE。三个路径均使用绝对路径。运行 `.\dev.ps1 test --locked proxy:: '--' --include-ignored --test-threads=1`，使用本机模拟节点核对分流、故障处理、账号任务和进程回收。
 

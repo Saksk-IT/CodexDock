@@ -405,6 +405,12 @@ impl Rule {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingProxy {
+    // A pending return to the default network must survive a JSON round trip.
+    pub node: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Unit {
     pub number: i32,
     pub profile: InstanceProfile,
@@ -416,6 +422,8 @@ pub struct Unit {
     /// Kept on the instance across account switches and directory restores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_proxy: Option<PendingProxy>,
     /// Explicitly selected old profile, applied only at the next launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<Uuid>,
@@ -429,6 +437,7 @@ impl Unit {
             birth: 0,
             background: false,
             proxy: None,
+            pending_proxy: None,
             restore_from: None,
             profile: InstanceProfile {
                 user_data_dir: format!("instances/{id}"),
@@ -460,7 +469,27 @@ impl Unit {
             };
         }
     }
+    pub fn launch_proxy(&self) -> Option<Uuid> {
+        self.pending_proxy
+            .as_ref()
+            .map_or(self.proxy, |change| change.node)
+    }
+
+    pub fn configure_proxy(&mut self, node: Option<Uuid>) {
+        // The running client and accounts following it keep their current
+        // route until the tracked process exits. No desktop files are touched.
+        if self.profile.last_pid.is_some() {
+            self.pending_proxy = (node != self.proxy).then_some(PendingProxy { node });
+        } else {
+            self.proxy = node;
+            self.pending_proxy = None;
+        }
+    }
+
     pub fn stopped(&mut self) {
+        if let Some(change) = self.pending_proxy.take() {
+            self.proxy = change.node;
+        }
         self.profile.last_pid = None;
         self.background = false;
         self.birth = 0

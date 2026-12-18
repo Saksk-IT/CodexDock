@@ -123,7 +123,7 @@ impl Operation {
                 ensure!(!launch::running(unit)?, "请先退出原实例");
                 let cli = app.cli.clone().context("未找到 Codex")?;
                 let route = if self.run {
-                    app.data.route(unit.proxy)?
+                    app.data.route(unit.launch_proxy())?
                 } else {
                     None
                 };

@@ -7,7 +7,7 @@ mod protected;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signer, SigningKey};
-use manifest::{Manifest, TARGET};
+use manifest::{read_file, Manifest, MAX_MANIFEST, TARGET};
 use protected::Protected;
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,41 +47,64 @@ fn init(private: &Path) -> Result<()> {
     Ok(())
 }
 
-fn publish(private: &Path, directory: &Path) -> Result<()> {
-    let key: Protected =
-        serde_json::from_slice(&fs::read(private).context("请使用生成发布密钥的 Windows 用户")?)?;
-    let seed = Zeroizing::new(key.open::<[u8; 32]>(TARGET)?);
-    let signing = SigningKey::from_bytes(&seed);
-    let exe = fs::read("target/release/codexdock.exe")?;
+fn signed_manifest(signing: &SigningKey, version: &str, exe: &[u8]) -> Manifest {
     let mut m = Manifest {
         target: TARGET.into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: version.into(),
         size: exe.len() as u64,
-        sha256: format!("{:x}", Sha256::digest(&exe)),
+        sha256: format!("{:x}", Sha256::digest(exe)),
         signature: String::new(),
     };
     m.signature = STANDARD.encode(signing.sign(m.message().as_bytes()).to_bytes());
+    m
+}
+
+fn publish(private: &Path, directories: &[PathBuf]) -> Result<()> {
+    let exe = fs::read("target/release/codexdock.exe")?;
+    let m = {
+        let key: Protected = serde_json::from_slice(
+            &fs::read(private).context("请使用生成发布密钥的 Windows 用户")?,
+        )?;
+        let seed = Zeroizing::new(key.open::<[u8; 32]>(TARGET)?);
+        signed_manifest(
+            &SigningKey::from_bytes(&seed),
+            env!("CARGO_PKG_VERSION"),
+            &exe,
+        )
+    };
     let public = fs::read_to_string(PUBLIC)?;
-    let version = m.verify(&public)?;
-    m.verify_exe(&exe)?;
+    for directory in directories {
+        deploy(directory, &m, &exe, &public)
+            .with_context(|| format!("发布失败，目标目录为 {}", directory.display()))?;
+    }
+    Ok(())
+}
+
+fn deploy(directory: &Path, m: &Manifest, exe: &[u8], public: &str) -> Result<()> {
+    let version = m.verify(public)?;
+    m.verify_exe(exe)?;
     fs::create_dir_all(directory)?;
     let latest = directory.join("latest.json");
     if latest.try_exists()? {
-        let old: Manifest = serde_json::from_slice(&fs::read(&latest)?)?;
-        let published = old.verify(&public)?;
+        let old: Manifest = serde_json::from_slice(&read_file(&latest, MAX_MANIFEST)?)?;
+        let published = old.verify(public)?;
         ensure!(
             version > published || (version == published && m.sha256 == old.sha256),
             "此版本已发布，请先增加 Cargo.toml 版本号"
         );
     }
     let dest = directory.join(m.file_name());
-    if dest.try_exists()? {
-        m.verify_exe(&fs::read(&dest)?)?;
-    } else {
-        atomic(&dest, &exe)?;
+    if !dest.try_exists()? {
+        atomic(&dest, exe)?;
     }
-    m.verify_exe(&fs::read(&dest)?)?;
-    atomic(&latest, &serde_json::to_vec_pretty(&m)?)?;
+    m.verify_exe(&read_file(&dest, m.size)?)?;
+    // Publish the pointer last, only once the binary is readable in this folder.
+    let json = serde_json::to_vec_pretty(m)?;
+    atomic(&latest, &json)?;
+    ensure!(
+        read_file(&latest, MAX_MANIFEST)? == json,
+        "更新清单回读不一致"
+    );
     println!("已签名并发布 {} 至 {}", version, directory.display());
     Ok(())
 }
@@ -105,13 +128,40 @@ fn main() -> Result<()> {
         .as_deref()
     {
         Some("init") => init(&key),
-        Some("publish") => publish(
-            &key,
-            &args
-                .next()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join("CodexDock/releases")),
-        ),
-        _ => bail!("用法：publish init 或 publish publish [发布目录]"),
+        Some("publish") => {
+            let mut dirs: Vec<_> = args.map(PathBuf::from).collect();
+            if dirs.is_empty() {
+                dirs.push(root.join("CodexDock/releases"));
+            }
+            publish(&key, &dirs)
+        }
+        _ => bail!("用法：publish init 或 publish publish [发布目录] [共享目录]"),
     }
+}
+
+#[test]
+fn shared_feed_advances_only_after_the_binary_verifies() -> Result<()> {
+    let temp = env::temp_dir().join(format!("codexdock-publish-{}", uuid::Uuid::new_v4()));
+    let local = temp.join("local");
+    let shared = temp.join("共享目录");
+    let signing = SigningKey::from_bytes(&[7; 32]);
+    let public = STANDARD.encode(signing.verifying_key().as_bytes());
+    let a = signed_manifest(&signing, "1.0.0", b"MZ-old");
+    let b = signed_manifest(&signing, "1.0.1", b"MZ-new");
+    deploy(&shared, &a, b"MZ-old", &public)?;
+    deploy(&local, &b, b"MZ-new", &public)?;
+    let latest = shared.join("latest.json");
+    let prior = fs::read(&latest)?;
+    let staged = shared.join(b.file_name());
+    fs::write(&staged, b"MZ-bad")?;
+    assert!(deploy(&shared, &b, b"MZ-new", &public).is_err());
+    assert_eq!(fs::read(&latest)?, prior);
+    fs::remove_file(&staged)?;
+    deploy(&shared, &b, b"MZ-new", &public)?;
+    deploy(&shared, &b, b"MZ-new", &public)?;
+    assert!(deploy(&shared, &a, b"MZ-old", &public).is_err());
+    assert_eq!(fs::read(&latest)?, fs::read(local.join("latest.json"))?);
+    assert_eq!(fs::read(&staged)?, fs::read(local.join(b.file_name()))?);
+    fs::remove_dir_all(temp)?;
+    Ok(())
 }

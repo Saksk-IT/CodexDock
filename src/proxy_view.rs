@@ -25,13 +25,15 @@ fn description(m: &Model, target: Target) -> (String, Option<uuid::Uuid>) {
         Target::Unit(i) => {
             let unit = &m.units[i];
             (
-                if unit.profile.last_pid.is_some() {
+                if unit.pending_proxy.is_some() {
+                    "运行中 · 待重启"
+                } else if unit.profile.last_pid.is_some() {
                     "运行中"
                 } else {
                     "已停止"
                 }
                 .into(),
-                unit.proxy,
+                unit.launch_proxy(),
             )
         }
         Target::NewAccount => ("首次授权".into(), None),
@@ -142,7 +144,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
     );
     let (heads, note) = match ui.tab {
         1 => (["账号","生效方式","管理器使用的节点"], "授权、刷新、验证、唤醒和测智优先使用账号代理，其次跟随绑定实例，最后使用默认网络。"),
-        2 => (["实例","运行状态","客户端使用的节点"], "桌面版和 CLI 只使用实例代理，切号后保留。修改前请先停止实例。"),
+        2 => (["实例","运行状态","下次启动使用的节点"], "实例代理随实例保留。运行中可预设下次启动的节点，当前窗口继续使用原网络。"),
         _ => (["节点名称","分配与选路","最近检测结果"], "自动选路可避免 Clash TUN 重复代理。点击「检测出口」会通过该节点访问 api.ipify.org，不发送账号资料。"),
     };
     c.t(l + 3., y + 45., width - 6., note, 13, SUB, false);
@@ -156,7 +158,12 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
         for id in m.accounts.iter().filter_map(|a| a.proxy) {
             usage.entry(id).or_insert((0, 0)).0 += 1;
         }
-        for id in m.units.iter().filter_map(|u| u.proxy) {
+        for id in m
+            .units
+            .iter()
+            .flat_map(|u| [u.proxy, u.pending_proxy.as_ref().and_then(|p| p.node)])
+            .flatten()
+        {
             usage.entry(id).or_insert((0, 0)).1 += 1;
         }
     }
@@ -346,9 +353,19 @@ pub(super) fn picker(
     let (x, y) = box_head(c, 640., h, &title);
     let l = x + 24.;
     let bottom = y + h;
-    let running = matches!(target, Target::Unit(i) if m.units[i].profile.last_pid.is_some());
+    let running_unit = match target {
+        Target::Unit(i) if m.units[i].profile.last_pid.is_some() => Some(&m.units[i]),
+        _ => None,
+    };
+    let running = running_unit.is_some();
+    let pending = running_unit.is_some_and(|u| u.pending_proxy.is_some());
     let current = ui.selection(m, target);
-    let selected = if let Some(id) = current {
+    let selected = if let Some(unit) = running_unit {
+        format!(
+            "当前窗口  ·  {}",
+            unit.proxy.map_or("默认网络", |id| m.proxy_name(id))
+        )
+    } else if let Some(id) = current {
         format!("当前节点  ·  {}", m.proxy_name(id))
     } else if let Target::Account(_) = target {
         let (via, id) = description(m, target);
@@ -385,8 +402,17 @@ pub(super) fn picker(
         ("proxyFile", 0),
         false,
     );
-    let (status, color) = if running {
-        ("请先停止实例，再更改代理。", AMBER)
+    let next = format!(
+        "下次启动  ·  {}。已打开的窗口保持原网络。",
+        current.map_or("默认网络", |id| m.proxy_name(id))
+    );
+    let (status, color) = if pending {
+        (next.as_str(), AMBER)
+    } else if running {
+        (
+            "实例正在运行。保存后下次启动生效，当前窗口和跟随该实例的账号保持原网络。",
+            AMBER,
+        )
     } else if !proxy::installed() {
         (
             "使用代理前请在「代理管理」安装内核。缺少内核时，已分配代理的请求会失败。",
@@ -394,7 +420,7 @@ pub(super) fn picker(
         )
     } else if matches!(target, Target::Unit(_)) {
         (
-            "桌面版与 CLI 使用该节点。账号未单独设置代理时，也会跟随此实例。",
+            "下次启动桌面版或 CLI 时生效。未设置专用代理的账号会跟随此实例。",
             SUB,
         )
     } else {
@@ -509,16 +535,31 @@ pub(super) fn picker(
         false,
     );
     c.t(l, bottom - 105., 592., footnote, 12, AMBER, false);
-    if !running && current.is_some() {
+    if current.is_some() {
         c.button(
             Rect(l, bottom - 61., 133., 36.),
-            if matches!(target, Target::Unit(_)) {
+            if running {
+                "下次使用默认网络"
+            } else if matches!(target, Target::Unit(_)) {
                 "关闭实例代理"
             } else {
                 "取消专用代理"
             },
             ("proxyClear", 0),
             2,
+        );
+    }
+    if pending {
+        c.button(
+            Rect(
+                l + if current.is_some() { 146. } else { 0. },
+                bottom - 61.,
+                124.,
+                36.,
+            ),
+            "撤销预设",
+            ("proxyRevert", 0),
+            0,
         );
     }
     c.button(
@@ -528,11 +569,16 @@ pub(super) fn picker(
         0,
     );
     let save = Rect(l + 464., bottom - 61., 128., 36.);
-    if !running && picked.is_some() {
-        c.button(save, "保存节点", ("proxySave", 0), 1);
+    let label = if running {
+        "下次启动使用"
+    } else {
+        "保存节点"
+    };
+    if picked.is_some() {
+        c.button(save, label, ("proxySave", 0), 1);
     } else {
         c.fill(save, BG, 8.);
-        c.center(save, "保存节点", 14, SUB, true);
+        c.center(save, label, 14, SUB, true);
     }
     limit
 }

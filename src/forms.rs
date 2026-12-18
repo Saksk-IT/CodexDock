@@ -3,8 +3,12 @@ use crate::{
     paint::*,
     upstream::{TEST_EFFORTS, TEST_MODELS},
 };
-use anyhow::{ensure, Result};
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+use anyhow::{ensure, Context, Result};
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+};
 use windows::{
     core::{w, HSTRING, PWSTR},
     Win32::{
@@ -42,6 +46,14 @@ pub fn proxy_file(owner: HWND, core: bool) -> Result<Option<PathBuf>> {
     } else {
         (w!("Mihomo / Clash 配置\0*.yaml;*.yml\0\0"), w!("yaml"))
     };
+    Ok(files(owner, false, Some(filter))?.pop())
+}
+
+pub fn update_manifest(owner: HWND) -> Result<Option<PathBuf>> {
+    let filter = (
+        w!("CodexDock 更新清单 (latest.json)\0latest.json\0\0"),
+        w!("json"),
+    );
     Ok(files(owner, false, Some(filter))?.pop())
 }
 
@@ -216,7 +228,8 @@ impl Form {
             y += 46.;
         }
         for (label, value) in items {
-            if key.0 == "interval" && f.fields.len() == 1 {
+            let update_source = key.0 == "interval" && f.fields.len() == 1;
+            if update_source {
                 y += QUOTA_OPTIONS_HEIGHT;
             }
             let multi = label.starts_with('*');
@@ -271,7 +284,7 @@ impl Form {
             f.fields.push(Entry {
                 label: label.trim_start_matches('*').to_owned(),
                 hwnd,
-                rect: Rect(26., y + 28., 532., h),
+                rect: Rect(26., y + 28., if update_source { 408. } else { 532. }, h),
             });
             y += h + 41.;
         }
@@ -472,6 +485,23 @@ impl Form {
                 let _ = SetWindowTextW(e.hwnd, w!(""));
             }
         }
+    }
+    pub fn set_update_file(&mut self, file: &Path) -> Result<()> {
+        ensure!(self.key.0 == "interval", "请先打开设置");
+        ensure!(
+            file.is_absolute()
+                && file
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("latest.json")),
+            "请选择更新目录中的 latest.json"
+        );
+        let source = file
+            .parent()
+            .and_then(Path::to_str)
+            .context("无法识别更新目录")?;
+        unsafe { SetWindowTextW(self.fields[1].hwnd, &HSTRING::from(source))? };
+        self.error.clear();
+        Ok(())
     }
     pub fn values(&self) -> Result<Vec<String>> {
         let mut values = Vec::new();
@@ -751,11 +781,17 @@ impl Form {
             }
             let update_y = y + QUOTA_OPTIONS_HEIGHT;
             let opt = ("autoUpdate", 0);
+            c.button(
+                Rect(x + 444., update_y + 211., 114., 34.),
+                "选择更新清单",
+                ("updateFile", 0),
+                0,
+            );
             c.t(
                 x + 26.,
                 update_y + 256.,
                 532.,
-                "留空时只检查本机数据目录下的 releases\\latest.json",
+                "局域网可粘贴共享路径，或选择共享目录中的 latest.json。留空只检查本机。",
                 12,
                 SUB,
                 false,

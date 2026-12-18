@@ -351,11 +351,22 @@ fn native_window_and_controls() {
         a.act(imported);
         snapshot(&mut a, "update-settings");
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
+        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "updateFile"));
+        let form = a.form.as_mut().unwrap();
+        let source = std::path::Path::new(r"\\server\共享\CodexDockUpdates");
+        assert!(form.set_update_file(&source.join("accounts.json")).is_err());
+        form.set_update_file(&source.join("latest.json")).unwrap();
+        assert_eq!(form.values().unwrap()[1], source.to_str().unwrap());
+        assert!(a.data.updates.source.is_empty());
         a.act(quota);
         a.act(("autoUpdate", 0));
         a.act(("submit", 0));
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert!(!saved.taskbar_quota && saved.updates.automatic);
+        assert_eq!(saved.updates.source, source.to_str().unwrap());
+        // Restore the offline test source before any background checks run.
+        a.data.updates.source.clear();
+        Store::open(&t.0).unwrap().save(&a.data).unwrap();
         a.act(("add", 0));
         snapshot(&mut a, "add");
         a.act(("files", 0));

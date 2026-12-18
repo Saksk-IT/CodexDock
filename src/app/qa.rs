@@ -45,12 +45,84 @@ impl App {
         self.draw().unwrap();
         self.click_visible(("proxyTab", 2));
         self.draw().unwrap();
+        // Reproduce an independent desktop with the same directory, but no
+        // launch receipt in CodexDock. Saving settings must not touch its files.
+        let home = self.data.units[0].home(&self.root);
+        let data = home.join("desktop");
+        fs::create_dir_all(&data).unwrap();
+        let login = home.join("auth.json");
+        fs::write(&login, b"offline test login").unwrap();
+        let mock = crate::tests::Sandbox::new();
+        fs::create_dir_all(&mock.0).unwrap();
+        fs::write(mock.0.join("mock-email"), "desktop@example.com").unwrap();
+        let exe = mock.0.join("ChatGPT.exe");
+        fs::copy(crate::tests::fixture_cli(&mock.0), &exe).unwrap();
+        let mut desktop = std::process::Command::new(exe)
+            .arg("--user-data-dir")
+            .arg(&data)
+            .env("CODEX_HOME", &mock.0)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(self.data.units[0].profile.last_pid.is_none());
+        wait(self, |_| launch::ensure_closed(&home).is_err());
         self.click_visible(("proxy", 0));
         self.draw().unwrap();
         self.click_visible(("proxyPick", 0));
         snapshot(self, "proxy-instance");
         self.click_visible(("proxySave", 0));
+        assert!(
+            self.popup.is_none(),
+            "stopped instance rejected proxy: {}",
+            self.notice
+        );
         assert_eq!(self.data.units[0].proxy, Some(shared));
+        assert_eq!(self.data.account_proxy(0), Some(shared));
+        assert_eq!(self.db.read().unwrap().units[0].proxy, Some(shared));
+        assert!(launch::ensure_closed(&home).is_err());
+        assert!(desktop.try_wait().unwrap().is_none());
+
+        // Track the same child and verify that the active route is stable
+        // until exit, including a persisted change back to the default route.
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        self.data.units[0].profile.last_pid = Some(desktop.id());
+        self.data.units[0].birth = launch::birth(HANDLE(desktop.as_raw_handle())).unwrap();
+        self.commit().unwrap();
+        self.draw().unwrap();
+        self.click_visible(("proxy", 0));
+        self.draw().unwrap();
+        self.click_visible(("proxyPick", 1));
+        self.draw().unwrap();
+        self.click_visible(("proxySave", 0));
+        let stored = self.db.read().unwrap();
+        assert_eq!(stored.units[0].launch_proxy(), Some(dedicated));
+        assert_eq!(stored.units[0].proxy, Some(shared));
+        assert_eq!(stored.account_proxy(0), Some(shared));
+        assert!(stored.proxy_used(shared) && stored.proxy_used(dedicated));
+        assert!(self.delete_proxy(1).is_err());
+        self.draw().unwrap();
+        self.click_visible(("proxy", 0));
+        snapshot(self, "proxy-pending");
+        self.click_visible(("proxyRevert", 0));
+        assert!(self.db.read().unwrap().units[0].pending_proxy.is_none());
+        self.act(("proxy", 0));
+        self.act(("proxyClear", 0));
+        let stored = self.db.read().unwrap();
+        assert_eq!(stored.units[0].launch_proxy(), None);
+        assert_eq!(stored.account_proxy(0), Some(shared));
+        assert!(desktop.try_wait().unwrap().is_none());
+        assert_eq!(fs::read(&login).unwrap(), b"offline test login");
+        fs::remove_file(login).unwrap();
+        drop(desktop.stdin.take());
+        assert!(desktop.wait().unwrap().success());
+        self.check_processes();
+        let stored = self.db.read().unwrap();
+        assert!(stored.units[0].pending_proxy.is_none());
+        assert_eq!(stored.account_proxy(0), None);
+        self.act(("proxy", 0));
+        self.act(("proxyPick", 0));
+        self.act(("proxySave", 0));
         assert_eq!(self.data.account_proxy(0), Some(shared));
         self.draw().unwrap();
         self.click_visible(("proxyTab", 1));
@@ -100,6 +172,10 @@ impl App {
         self.begin(1, 6, true).unwrap();
         assert_eq!(lookup(self, 3, Job::Verify), Some(shared));
         assert_eq!(lookup(self, 6, Job::Verify), Some(dedicated));
+        let next = self.data.proxies[2].id;
+        self.data.units[0].pending_proxy = Some(crate::model::PendingProxy { node: Some(next) });
+        assert_eq!(lookup(self, 3, Job::Verify), Some(next));
+        assert_eq!(lookup(self, 0, Job::Refresh), Some(dedicated));
         assert!(self.proxy_action(Target::Unit(0), "proxyClear", 0).is_err());
         assert!(self
             .proxy_action(Target::Account(3), "proxyClear", 0)
@@ -111,6 +187,7 @@ impl App {
             .task_route(&self.data.accounts[3], &Job::Verify)
             .is_err());
         self.data.accounts[3].proxy = None;
+        self.data.units[0].pending_proxy = None;
         self.data.units[1].proxy = None;
         self.operations.clear();
         self.tasks = Tasks::default();

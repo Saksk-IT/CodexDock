@@ -296,25 +296,25 @@ impl App {
             return Ok(None);
         }
         // On a switch the destination is known before the binding transaction.
-        let unit = if matches!(job, Job::Verify) {
+        if matches!(job, Job::Verify) {
             let (id, _) = self
                 .operations
                 .iter()
                 .find(|(_, op)| op.verifying(&a.id))
                 .context("未找到验证任务的目标实例")?;
-            Some(
-                self.data
-                    .units
-                    .iter()
-                    .find(|unit| unit.profile.id == *id)
-                    .context("目标实例已移除")?,
-            )
-        } else {
-            self.data
+            let target = self
+                .data
                 .units
                 .iter()
-                .find(|unit| unit.bound() == Some(&a.id))
-        };
+                .find(|unit| unit.profile.id == *id)
+                .context("目标实例已移除")?;
+            return self.data.route(a.proxy.or_else(|| target.launch_proxy()));
+        }
+        let unit = self
+            .data
+            .units
+            .iter()
+            .find(|unit| unit.bound() == Some(&a.id));
         self.data.route(a.effective_proxy(unit))
     }
     fn response(&mut self, (ticket, exe, reply): Response) {
@@ -784,6 +784,17 @@ impl App {
                     _ => &mut f.auto_update,
                 };
                 *flag = !*flag;
+            }
+            return Ok(());
+        }
+        if key == "updateFile" {
+            let form = self
+                .form
+                .as_mut()
+                .filter(|f| f.key.0 == "interval")
+                .context("请先打开设置")?;
+            if let Some(file) = crate::forms::update_manifest(self.hwnd)? {
+                form.set_update_file(&file)?;
             }
             return Ok(());
         }

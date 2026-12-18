@@ -40,6 +40,11 @@ fn main() {
         fs::write(home.join(format!("{task}.proxy")), url).unwrap();
     }
     match std::env::args().nth(1).as_deref() {
+        Some("--user-data-dir") => {
+            // An untracked desktop holds the profile until the test closes stdin.
+            io::stdin().read_to_end(&mut Vec::new()).unwrap();
+            return;
+        }
         Some("exec") => {
             let mut prompt = String::new();
             io::stdin().read_to_string(&mut prompt).unwrap();

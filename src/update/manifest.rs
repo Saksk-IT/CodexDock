@@ -4,9 +4,23 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read, path::Path};
 
 pub const TARGET: &str = "CodexDock-windows-x86_64";
 pub const MAX_EXE: u64 = 64 * 1024 * 1024;
+pub const MAX_MANIFEST: u64 = 16 * 1024;
+
+// A shared directory can change between the metadata check and the read.
+// Bound both the client's downloads and the publisher's read-back checks.
+pub fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let f = File::open(path)?;
+    let info = f.metadata()?;
+    ensure!(info.is_file() && info.len() <= limit, "更新文件大小异常");
+    let mut bytes = Vec::new();
+    f.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "更新文件过大");
+    Ok(bytes)
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -96,7 +96,9 @@ impl Model {
     }
 
     pub fn proxy_used(&self, id: Uuid) -> bool {
-        self.units.iter().any(|u| u.proxy == Some(id))
+        self.units
+            .iter()
+            .any(|u| u.proxy == Some(id) || u.launch_proxy() == Some(id))
             || self.accounts.iter().any(|a| a.proxy == Some(id))
     }
 }
