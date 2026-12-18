@@ -139,6 +139,22 @@ impl App {
                 "应用搜索",
                 &[("搜索内容", self.proxy_ui.filter.clone())],
             )?,
+            "proxyPath" => {
+                ensure!(!self.proxy_ui.busy(), "请等待代理管理任务结束");
+                let route = self.data.proxies.get(k).context("找不到节点")?;
+                let (help, label) = if route.follow_system {
+                    ("若 Clash TUN 接管此节点的公网 IP，改用可用的物理网卡连接节点。目标请求仍走此节点，已启动实例重启后生效。","启用自动选路")
+                } else {
+                    ("由 Windows 决定如何连接此节点，包括通过 Clash TUN。需要串联代理时可选此项。已启动实例重启后生效。","改为跟随系统")
+                };
+                self.form(
+                    ("proxyPath", k),
+                    &format!("节点选路 · {}", route.name),
+                    help,
+                    label,
+                    &[],
+                )?;
+            }
             "proxyDelete" => {
                 let route = self.data.proxies.get(k).context("找不到节点")?;
                 ensure!(
@@ -201,6 +217,19 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    pub(super) fn change_proxy_path(&mut self, k: usize) -> Result<()> {
+        ensure!(!self.proxy_ui.busy(), "请等待代理管理任务结束");
+        let mut nodes = self.data.proxies.clone();
+        let node = nodes.get_mut(k).context("找不到节点")?;
+        node.follow_system = !node.follow_system;
+        let id = node.id;
+        self.db.save_proxies(&nodes)?;
+        self.data.proxies = nodes;
+        self.proxy_ui.results.remove(&id);
+        self.proxy_ui.status = "选路方式已保存。新任务立即生效，运行中的实例需重启。".into();
         Ok(())
     }
 

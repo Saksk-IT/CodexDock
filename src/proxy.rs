@@ -14,6 +14,7 @@ mod engine;
 mod maintenance;
 #[cfg(test)]
 pub(crate) mod tests;
+mod uplink;
 pub use engine::{helper, installed, Lease, HELPER};
 pub use maintenance::{install, probe};
 
@@ -51,6 +52,9 @@ pub struct Route {
     pub id: Uuid,
     pub name: String,
     pub kind: String,
+    /// Opt out of Clash TUN detection for this node, including when chaining proxies.
+    #[serde(default)]
+    pub follow_system: bool,
     sealed: Protected,
 }
 
@@ -244,6 +248,7 @@ impl Node {
             id,
             name: self.name,
             kind: self.kind,
+            follow_system: false,
             sealed: Protected::seal(&format!("proxy/{id}"), &self.value)
                 .context("无法加密代理节点")?,
         })

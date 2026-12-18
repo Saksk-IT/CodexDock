@@ -74,6 +74,39 @@ fn install_verified(root: &Path, bytes: &[u8]) -> Result<()> {
         .context("内核写入失败，请先停止使用代理的实例和任务")
 }
 
+// Only retry this read-only check. Both attempts use the very same proxy,
+// TLS verification and lease, without retrying login or account operations.
+fn probe_ip(mut get: impl FnMut() -> Result<String, ureq::Error>) -> Result<IpAddr> {
+    use ureq::Error;
+    let text = get()
+        .or_else(|err| match err {
+            Error::Io(_) | Error::Timeout(_) | Error::ConnectionFailed | Error::BodyStalled => {
+                get()
+            }
+            Error::NativeTls(ref cause)
+                if cause
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("unexpected eof") =>
+            {
+                get()
+            }
+            other => Err(other),
+        })
+        .map_err(|err| match err {
+            Error::Timeout(_) | Error::BodyStalled => {
+                anyhow::anyhow!("出口检测超时，请检查节点连接和选路方式")
+            }
+            Error::NativeTls(_) | Error::Tls(_) => {
+                anyhow::anyhow!("出口检测的 TLS 握手失败，请检查节点连接和选路方式")
+            }
+            Error::StatusCode(status) => anyhow::anyhow!("出口检测服务返回 HTTP {status}"),
+            Error::BodyExceedsLimit(_) => anyhow::anyhow!("检测服务未返回有效 IP"),
+            _ => anyhow::anyhow!("无法通过所选节点连接检测服务，请检查节点和选路方式"),
+        })?;
+    text.trim().parse().context("检测服务未返回有效 IP")
+}
+
 pub async fn probe(route: Route) -> Result<String> {
     let lease = Lease::open(Some(route)).await?;
     let proxy = ureq::Proxy::new(&lease.endpoint().context("未启动代理")?.url())?;
@@ -88,16 +121,15 @@ pub async fn probe(route: Route) -> Result<String> {
             .build()
             .new_agent();
         let start = Instant::now();
-        let mut text = String::new();
-        agent
-            .get("https://api.ipify.org")
-            .call()
-            .context("出口检测失败，请检查节点或稍后重试")?
-            .into_body()
-            .into_reader()
-            .take(65)
-            .read_to_string(&mut text)?;
-        let ip: IpAddr = text.trim().parse().context("检测服务未返回有效 IP")?;
+        let ip = probe_ip(|| {
+            agent
+                .get("https://api.ipify.org")
+                .call()?
+                .body_mut()
+                .with_config()
+                .limit(64)
+                .read_to_string()
+        })?;
         Ok(format!("{}  ·  {} ms", ip, start.elapsed().as_millis()))
     })
     .await?
@@ -106,6 +138,34 @@ pub async fn probe(route: Route) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_retries_only_transport_errors_once() {
+        let mut replies = [
+            Err(ureq::Error::ConnectionFailed),
+            Ok(" 203.0.113.1\n".into()),
+        ]
+        .into_iter();
+        assert_eq!(
+            probe_ip(|| replies.next().unwrap()).unwrap().to_string(),
+            "203.0.113.1"
+        );
+        for (transient, expected, message) in [(true, 2, "连接"), (false, 1, "HTTP 403")] {
+            let mut calls = 0;
+            let error = probe_ip(|| {
+                calls += 1;
+                Err(if transient {
+                    ureq::Error::ConnectionFailed
+                } else {
+                    ureq::Error::StatusCode(403)
+                })
+            })
+            .unwrap_err();
+            assert_eq!(calls, expected);
+            assert!(error.to_string().contains(message));
+        }
+        assert!(probe_ip(|| Ok("not-an-ip".to_owned())).is_err());
+    }
+
     #[test]
     fn invalid_archive_cannot_replace_existing_engine() {
         let dir = crate::tests::Sandbox::new();

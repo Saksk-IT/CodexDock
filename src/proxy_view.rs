@@ -143,7 +143,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
     let (heads, note) = match ui.tab {
         1 => (["账号","生效方式","管理器使用的节点"], "授权、刷新、验证、唤醒和测智优先使用账号代理，其次跟随绑定实例，最后使用默认网络。"),
         2 => (["实例","运行状态","客户端使用的节点"], "桌面版和 CLI 只使用实例代理，切号后保留。修改前请先停止实例。"),
-        _ => (["节点名称","分配情况","最近检测结果"], "仅导入 proxies 列表，跳过同名节点。点击「检测出口」会通过该节点访问 api.ipify.org，不发送账号资料。"),
+        _ => (["节点名称","分配与选路","最近检测结果"], "自动选路可避免 Clash TUN 重复代理。点击「检测出口」会通过该节点访问 api.ipify.org，不发送账号资料。"),
     };
     c.t(l + 3., y + 45., width - 6., note, 13, SUB, false);
     let y = y + 83.;
@@ -234,12 +234,30 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
                 let (a, u) = usage.get(&node.id).copied().unwrap_or_default();
                 c.t(
                     x2,
-                    label_y,
+                    yy + 5.,
                     x3 - x2 - 10.,
                     &format!("{a} 个账号  ·  {u} 个实例"),
                     13,
                     SUB,
                     false,
+                );
+                let path = Rect(x2 - 3., yy + 30., 90., 25.);
+                if c.over(path) {
+                    c.fill(path, LIGHT, 5.);
+                }
+                c.hit(path, ("proxyPath", k));
+                c.t(
+                    x2,
+                    yy + 29.,
+                    82.,
+                    if node.follow_system {
+                        "跟随系统 ›"
+                    } else {
+                        "自动选路 ›"
+                    },
+                    12,
+                    BLUE,
+                    true,
                 );
                 let result = ui.results.get(&node.id).map_or("未检测", String::as_str);
                 c.t(

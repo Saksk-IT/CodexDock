@@ -508,6 +508,52 @@ mod tests {
         }
     }
     #[tokio::test]
+    #[ignore = "requires installed Codex CLI, a built helper and verified Mihomo"]
+    async fn installed_cli_quota_uses_local_proxy() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use tokio::io::AsyncBufReadExt;
+        let root = crate::tests::Sandbox::new();
+        std::fs::create_dir_all(&root.0).unwrap();
+        // The endpoint is a reserved test hostname and the local upstream
+        // never acknowledges CONNECT. No tokens can leave the test profile.
+        std::fs::write(root.0.join("config.toml"),
+            "cli_auth_credentials_store = \"file\"\nchatgpt_base_url = \"https://quota-check.invalid/backend-api\"\n").unwrap();
+        let claims = json!({"email":"mock@example.com","exp":now()+3600,
+            "https://api.openai.com/auth":{"chatgpt_account_id":"demo","chatgpt_plan_type":"plus","chatgpt_user_id":"demo"}});
+        let fixture = format!(
+            "fixture.{}.test",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let auth = json!({"auth_mode":"chatgpt","tokens":{"id_token":fixture,"access_token":fixture,"refresh_token":"mock","account_id":"demo"},
+           "last_refresh":chrono::Utc::now().to_rfc3339()});
+        std::fs::write(root.0.join("auth.json"), auth.to_string()).unwrap();
+        let (route, listener) = crate::proxy::tests::local_node().await;
+        let lease = Lease::open(Some(route)).await.unwrap();
+        let mut client = Client::open(&cli().unwrap(), &root.0, lease.endpoint())
+            .await
+            .unwrap();
+        let request = client.call("account/rateLimits/read", Value::Null);
+        let seen = async {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut first = String::new();
+                BufReader::new(stream).read_line(&mut first).await.unwrap();
+                if first.starts_with("CONNECT quota-check.invalid:443 ") {
+                    break;
+                }
+            }
+        };
+        let reached = tokio::select! {
+            _ = request => false,
+            result = timeout(Duration::from_secs(12),seen) => result.is_ok(),
+        };
+        let _ = client.child.kill().await;
+        assert!(
+            reached,
+            "the quota request never reached the assigned mock node"
+        );
+    }
+    #[tokio::test]
     #[ignore = "requires installed Codex CLI"]
     async fn isolated_cli() {
         let tmp = env::temp_dir().join(crate::model::new_id());

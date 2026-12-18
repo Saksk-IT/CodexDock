@@ -940,7 +940,7 @@ impl App {
                 self.proxy_ui.mail = Some(form);
                 self.open_proxy(Target::NewAccount);
             }
-            "proxyFile" | "proxyTab" | "proxyDelete" | "proxyTest" | "proxyDownload" | "proxyInstall" | "proxySearch" | "proxyResetSearch" => return self.proxy_manager(key, k),
+            "proxyFile" | "proxyTab" | "proxyDelete" | "proxyPath" | "proxyTest" | "proxyDownload" | "proxyInstall" | "proxySearch" | "proxyResetSearch" => return self.proxy_manager(key, k),
             "recover" => {
                 self.old_profiles = launch::old_profiles(&self.root, &self.data)?;
                 ensure!(!self.old_profiles.is_empty(), "未找到尚未使用的旧实例数据");
@@ -1381,6 +1381,7 @@ impl App {
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
             "proxyDelete" => return self.delete_proxy(k),
+            "proxyPath" => return self.change_proxy_path(k),
             "proxyFind" => {
                 self.proxy_ui.node_filter = v[0].trim().to_lowercase();
                 self.sheet = 0.;

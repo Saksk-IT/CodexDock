@@ -181,7 +181,14 @@ impl Drop for Engine {
 
 impl Engine {
     fn start(route: &Route) -> Result<Self> {
-        let node = route.node()?;
+        let mut node = route.node()?;
+        // Never allow YAML to select a NIC. Apply only a locally verified
+        // interface after validation, to the upstream node alone.
+        if !route.follow_system {
+            if let Some(alias) = super::uplink::for_server(&node) {
+                node["interface-name"] = alias.into();
+            }
+        }
         let exe = binary()?;
         let mut file = fs::File::options()
             .read(true)

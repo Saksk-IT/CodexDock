@@ -1,6 +1,6 @@
 [package]
 name = "codexdock"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 license = "CC-BY-NC-SA-4.0"
 description = "Native Windows workspace for Codex instances"
@@ -35,6 +35,7 @@ windows = { version = "0.58", features = [
   "Win32_Storage_Packaging_Appx", "Win32_Storage_FileSystem", "Win32_Storage_EnhancedStorage",
   "Win32_System_Threading", "Win32_System_Console", "Win32_Security", "Win32_Security_Cryptography",
   "Win32_System_JobObjects", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
+  "Win32_NetworkManagement_Ndis",
   "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi",
   "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_SystemServices",

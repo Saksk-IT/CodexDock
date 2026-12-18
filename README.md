@@ -1,4 +1,4 @@
-# CodexDock 0.4.4
+# CodexDock 0.4.7
 
 Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理账号资料和导入、导出 JSON 可离线完成。验证登录、查询额度、唤醒和测试需要本机 Codex 客户端以及可用的网络。桌面模式还需要安装 Codex 桌面版。
 
@@ -8,6 +8,10 @@ Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理�
 2. 点击 **导入 YAML**，选择包含 `proxies` 的 Mihomo / Clash 文件。节点库按名称展示。导入时跳过库内已有名称，保留原有绑定。单个文件中出现重名会提示修改。**检测出口** 会通过该节点访问 `https://api.ipify.org`，显示出口 IP 和请求耗时，不传递账号资料。
 3. 在 **实例代理** 里找到已停止的实例，点击 **设置代理**，按名称搜索或从列表选中节点并保存。下次启动该实例时生效，换号后实例仍使用这个节点。工作台的实例菜单也能进入设置。
 4. 在 **账号代理** 中可查看每个账号当前生效的节点及来源，或给账号单独指定节点。账号卡片上的地球图标也能打开设置。新建账号时可先选节点再打开内置浏览器。删除节点前需解除全部分配。
+
+**同时运行 Clash Verge 时**　节点库默认使用 **自动选路**，旧节点升级后也会生效，无需重新导入。若 Windows 让连接公网 IP 节点的流量先经过 Clash 的 Meta Tunnel，CodexDock 会为这一段连接选择可用的物理网卡，避免重复代理。节点服务端会看到该网卡的公网出口。出口检测、账号任务和实例发往目标网站的请求仍经过分配的节点。程序不调整系统路由，也不会替你关闭 Clash。
+
+如需经 Clash 串联代理，点击该节点的 **自动选路**，确认 **改为跟随系统**。域名、内网和回环地址，或无法安全确定物理网卡时，保留 Windows 选路。各节点独立保存选择。新任务立即生效，正在运行的实例需重启。**检测出口** 遇到超时或临时断线会通过同一节点再试一次。
 
 | 操作 | 如何选择节点 |
 | --- | --- |
@@ -155,7 +159,9 @@ another@example.com----示例密码----示例2FA密钥
 
 代理集成测试需先运行 `.\dev.ps1 build --locked`，将 `CODEXDOCK_TEST_HELPER` 指向构建的 CodexDock EXE，`CODEXDOCK_TEST_ZIP` 和 `CODEXDOCK_MIHOMO` 分别指向上述官方 ZIP 和解压出的 EXE。三个路径均使用绝对路径。运行 `.\dev.ps1 test --locked proxy:: '--' --include-ignored --test-threads=1`，使用本机模拟节点核对分流、故障处理、账号任务和进程回收。
 
-在已安装商店版 Codex 的电脑上，可用同样的测试环境运行 `.\dev.ps1 test --locked isolated_store_with_proxy '--' --ignored`。测试会打开临时空白实例，检查本机模拟节点收到的 HTTPS 隧道请求，随后关闭该实例。
+在已安装商店版 Codex 的电脑上，可用同样的测试环境运行 `.\dev.ps1 test --locked isolated_store_with_proxy '--' --ignored`。测试会打开临时空白实例，检查本机模拟节点收到的 HTTPS 隧道请求，随后关闭该实例。用 `installed_cli_quota_uses_local_proxy` 测试时，官方 CLI 在虚构账号目录中查询额度，本机模拟节点只检查建立隧道的请求。
+
+可选的联网检查需要显式将 `CODEXDOCK_TEST_PROXY_YAML` 指向专用测试 YAML 文件，运行 `.\dev.ps1 test --locked live_yaml_probe_and_unauthenticated_quota '--' --ignored --nocapture`。该测试会逐一通过文件中的节点访问出口检测和 ChatGPT 额度接口，期望获得有效 IP 和未登录时的 HTTP 401 响应。请勿把配置提交到仓库，测试完成后清除此变量。未指定此变量时，测试不会发起这些外部请求。
 
 如需运行完整兼容性测试，除代理测试所需文件外，还需准备本机 Codex CLI、空闲的本机 OAuth 回调端口、可直接导入 TypeScript 的 Node.js 和 [NOTICE.md](NOTICE.md) 所列版本的源码目录 `.reference\cockpit-tools`，再运行 `.\dev.ps1 test --locked '--' --include-ignored --test-threads=1`。测试使用临时账号目录和虚构数据。授权实测仅生成链接并取消，不登录账号。
 

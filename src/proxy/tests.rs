@@ -29,6 +29,12 @@ fn catalog_only_keeps_encrypted_single_nodes_and_fixed_rules() {
     let catalog = Catalog::parse(SAMPLE.as_bytes()).unwrap();
     assert_eq!((catalog.nodes.len(), catalog.skipped), (2, 3));
     let mut route = catalog.nodes[0].clone();
+    let mut legacy = serde_json::to_value(&route).unwrap();
+    legacy.as_object_mut().unwrap().remove("follow_system");
+    let upgraded = serde_json::from_value::<Route>(legacy).unwrap();
+    assert!(!upgraded.follow_system);
+    assert_eq!(upgraded.id, route.id);
+    assert!(upgraded.node().is_ok());
     assert!(!format!("{route:?}").contains("private-value"));
     let raw = serde_json::to_string(&route).unwrap();
     assert!(!raw.contains("private-value") && !raw.contains("example.invalid"));
@@ -94,6 +100,50 @@ fn assignments_survive_switch_detach_and_restart_and_never_export() {
         for needle in ["private-value", "Tokyo", &dedicated.to_string()] {
             assert!(!text.contains(needle));
         }
+    }
+}
+
+#[tokio::test]
+#[ignore = "opt-in external requests via CODEXDOCK_TEST_PROXY_YAML and built helper"]
+async fn live_yaml_probe_and_unauthenticated_quota() {
+    let Some(file) = std::env::var_os("CODEXDOCK_TEST_PROXY_YAML") else {
+        return;
+    };
+    let catalog = Catalog::load(Path::new(&file)).unwrap();
+    assert_eq!(catalog.skipped, 0);
+    for (i, route) in catalog.nodes.into_iter().enumerate() {
+        let bound = uplink::for_server(&route.node().unwrap()).is_some();
+        println!("node {}: physical uplink selected={bound}", i + 1);
+        probe(route.clone()).await.unwrap();
+        // Same per-child environment as Codex. Do not read curlrc, cookies,
+        // tokens or account data. The quota API should reject an anonymous GET.
+        let lease = Lease::open(Some(route)).await.unwrap();
+        let mut cmd = tokio::process::Command::new(
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/curl.exe"),
+        );
+        lease.endpoint().unwrap().environment(cmd.as_std_mut());
+        let result = cmd
+            .args([
+                "-q",
+                "--silent",
+                "--output",
+                "NUL",
+                "--write-out",
+                "%{http_code}",
+                "--max-time",
+                "20",
+                "https://chatgpt.com/backend-api/wham/usage",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(&result.stdout, b"401");
+        println!(
+            "node {}: public IP valid, quota endpoint returned 401 without credentials",
+            i + 1
+        );
     }
 }
 
