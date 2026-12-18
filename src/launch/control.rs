@@ -1,5 +1,6 @@
 //! Window visibility and process lifetime are independent on Windows.
 use super::*;
+use std::ffi::OsString;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
 #[derive(Default)]
@@ -126,6 +127,40 @@ pub fn focus(unit: &Unit) -> Result<()> {
     Ok(())
 }
 
+fn identity(id: Pid) -> Option<(PathBuf, Vec<OsString>)> {
+    let system = process_details(&[id]);
+    let process = system.process(id)?;
+    Some((process.exe()?.to_owned(), process.cmd().to_vec()))
+}
+
+// Only retry missing metadata. Wait on the original handle so a process that
+// exits while closing is never replaced by a fresh lookup of a recycled PID.
+fn read_identity(
+    mut read: impl FnMut() -> Option<(PathBuf, Vec<OsString>)>,
+    mut exited: impl FnMut(u32) -> Result<bool>,
+) -> Result<(PathBuf, Vec<OsString>)> {
+    let mut attempt = || {
+        let (exe, args) = read().context("无法读取实例进程信息，请稍后重试")?;
+        ensure!(exe.is_absolute(), "无法读取实例程序路径，请稍后重试");
+        ensure!(!args.is_empty(), "无法读取实例启动参数，请稍后重试");
+        Ok((exe, args))
+    };
+    let mut result = attempt();
+    for delay in [50, 150] {
+        if result.is_ok() || exited(delay)? {
+            break;
+        }
+        result = attempt();
+    }
+    result
+}
+
+fn check_directory(args: &[OsString], data: &Path) -> Result<()> {
+    let path = main_directory(args).context("无法确认桌面主进程的独立目录，已取消停止")?;
+    ensure!(same_directory(&path, data), "实例目录不匹配，已取消停止");
+    Ok(())
+}
+
 // A PID and creation timestamp alone are insufficient for force termination.
 // Re-read only that PID's image, launch arguments and Store identity and keep
 // a handle to that exact process throughout the close/wait sequence.
@@ -135,23 +170,13 @@ fn verify(unit: &Unit, root: &Path, handle: HANDLE) -> Result<()> {
         pid != std::process::id() && birth(handle)? == unit.birth,
         "实例进程已变化，已取消停止"
     );
-    let id = sysinfo::Pid::from_u32(pid);
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[id]),
-        true,
-        ProcessRefreshKind::nothing()
-            .with_exe(UpdateKind::Always)
-            .with_cmd(UpdateKind::Always),
-    );
-    let process = system.process(id).context("找不到目标实例进程")?;
-    let exe = process.exe().context("无法核对实例程序路径")?;
-    let args = process.cmd();
+    let id = Pid::from_u32(pid);
+    let (exe, args) = read_identity(|| identity(id), |wait| exited(handle, wait))?;
     match unit.profile.launch_mode {
         InstanceLaunchMode::App => {
             let data = unit.home(root).join("desktop");
-            ensure!(main_profile(args, &data), "实例目录不匹配，已取消停止");
-            if store_path(exe) {
+            check_directory(&args, &data)?;
+            if store_path(&exe) {
                 package::check_family(handle)?;
                 ensure!(
                     exe.ends_with("app/ChatGPT.exe") || exe.ends_with("app/Codex.exe"),
@@ -250,5 +275,80 @@ pub fn stop(unit: &Unit, root: &Path) -> Result<()> {
         Ok(())
     } else {
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desktop(args: &[&str]) -> (PathBuf, Vec<OsString>) {
+        (
+            PathBuf::from(r"C:\app\ChatGPT.exe"),
+            args.iter().map(Into::into).collect(),
+        )
+    }
+
+    #[test]
+    fn transient_empty_command_line_is_retried_before_checking_the_profile() {
+        let mut samples = [
+            Some(desktop(&[])),
+            None,
+            Some(desktop(&[
+                "ChatGPT",
+                r"--user-data-dir=C:\profiles\02\desktop",
+            ])),
+        ]
+        .into_iter();
+        let mut waits = vec![];
+        let (_, args) = read_identity(
+            || samples.next().unwrap(),
+            |ms| {
+                waits.push(ms);
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(waits, [50, 150]);
+        check_directory(&args, Path::new("c:/profiles/02/desktop")).unwrap();
+    }
+
+    #[test]
+    fn unreadable_command_line_is_not_a_directory_mismatch_and_exit_ends_retry() {
+        for (exited, expected) in [(false, 3), (true, 1)] {
+            let mut reads = 0;
+            let err = read_identity(
+                || {
+                    reads += 1;
+                    Some(desktop(&[]))
+                },
+                |_| Ok(exited),
+            )
+            .unwrap_err();
+            assert_eq!(reads, expected);
+            assert!(err.to_string().contains("无法读取实例启动参数"));
+        }
+    }
+
+    #[test]
+    fn wrong_or_ambiguous_profile_never_retries_or_authorizes_a_stop() {
+        let data = Path::new(r"C:\profiles\02\desktop");
+        let expected = r"--user-data-dir=C:\profiles\02\desktop";
+        for (args, mismatch) in [
+            (
+                vec!["ChatGPT", r"--user-data-dir=C:\profiles\01\desktop"],
+                true,
+            ),
+            (vec!["ChatGPT", "--type=renderer", expected], false),
+            (vec!["ChatGPT", "app-server", expected], false),
+            (vec!["ChatGPT", expected, "--user-data-dir"], false),
+            (vec!["ChatGPT", expected, expected], false),
+            (vec!["ChatGPT"], false),
+        ] {
+            let (_, args) =
+                read_identity(|| Some(desktop(&args)), |_| panic!("unexpected retry")).unwrap();
+            let err = check_directory(&args, data).unwrap_err();
+            assert_eq!(err.to_string().contains("目录不匹配"), mismatch);
+        }
     }
 }

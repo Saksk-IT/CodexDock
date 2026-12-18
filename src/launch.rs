@@ -11,7 +11,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*};
 
 pub(crate) fn birth(h: HANDLE) -> Result<u64> {
@@ -162,30 +162,61 @@ fn identify(pid: u32, packaged: bool) -> Result<Started> {
     }
 }
 
-fn main_profile(args: &[std::ffi::OsString], data: &Path) -> bool {
+// sysinfo reports an unreadable Windows command line as an empty slice. Reopen
+// the processes on a fresh snapshot instead of reusing a failed query handle.
+fn process_details(ids: &[Pid]) -> System {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(ids),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::Always)
+            .with_cmd(UpdateKind::Always),
+    );
+    system
+}
+
+// The pre-launch check can run on the UI thread. Retry the batch once without
+// sleeping if a candidate was still initializing or disappearing during the scan.
+fn desktop_details(ids: &[Pid]) -> System {
+    let system = process_details(ids);
+    if system.processes().values().any(|p| p.cmd().is_empty()) {
+        process_details(ids)
+    } else {
+        system
+    }
+}
+
+fn main_directory(args: &[std::ffi::OsString]) -> Option<PathBuf> {
     let mut target = None;
     let mut args = args.iter().skip(1);
     while let Some(arg) = args.next() {
         let arg = arg.to_string_lossy();
         if arg.starts_with("--type=") || arg == "--type" || arg == "app-server" {
-            return false;
+            return None;
         }
         let value = if arg == "--user-data-dir" {
-            args.next().map(PathBuf::from)
+            Some(PathBuf::from(args.next()?))
         } else {
             arg.strip_prefix("--user-data-dir=").map(PathBuf::from)
         };
         if let Some(path) = value {
-            if target.replace(path).is_some() {
-                return false;
+            if path.as_os_str().is_empty() || target.replace(path).is_some() {
+                return None;
             }
         }
     }
-    target.is_some_and(|p| {
-        p.to_string_lossy()
-            .replace('/', "\\")
-            .eq_ignore_ascii_case(&data.to_string_lossy().replace('/', "\\"))
-    })
+    target
+}
+
+fn same_directory(path: &Path, data: &Path) -> bool {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .eq_ignore_ascii_case(&data.to_string_lossy().replace('/', "\\"))
+}
+
+fn main_profile(args: &[std::ffi::OsString], data: &Path) -> bool {
+    main_directory(args).is_some_and(|path| same_directory(&path, data))
 }
 
 struct Snapshot {
@@ -225,10 +256,7 @@ fn snapshot(exe: &Path, data: &Path, packaged: bool) -> Result<Snapshot> {
         .filter_map(|(id, p)| p.name().eq_ignore_ascii_case(name).then_some(*id))
         .collect();
     let ids = pids.iter().map(|p| p.as_u32()).collect();
-    let detail = ProcessRefreshKind::nothing()
-        .with_exe(UpdateKind::Always)
-        .with_cmd(UpdateKind::Always);
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, detail);
+    let system = desktop_details(&pids);
     let mut found = vec![];
     for pid in pids {
         let Some(p) = system.process(pid) else {
@@ -336,11 +364,7 @@ pub(crate) fn ensure_closed(home: &Path) -> Result<()> {
             .then_some(*pid)
         })
         .collect::<Vec<_>>();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&pids),
-        true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
+    let system = desktop_details(&pids);
     ensure!(
         !pids
             .iter()
@@ -505,8 +529,10 @@ mod tests {
             }
             false
         }
-        for round in 0..if proxied { 1 } else { 2 } {
-            if round != 0 {
+        // First launch, restart on the same account, then switch accounts
+        // without changing the profile directory.
+        for round in 0..if proxied { 1 } else { 3 } {
+            if round == 2 {
                 account.id = crate::model::new_id();
                 unit.profile.bind_account_id = Some(account.id.clone());
             }
@@ -523,6 +549,23 @@ mod tests {
             println!("verified pid {} and package identity", started.pid);
             let result: Result<()> = async {
                 ensure!(wait_for(&unit, true).await, "no visible main window");
+                // An empty Store profile can re-show the same HWND when the
+                // sign-in view replaces the startup view. Let that resize
+                // finish before exercising close-to-tray. Some builds open
+                // directly at their final size, so bound the wait.
+                if !proxied {
+                    let hwnd = control::visible_main(&unit).context("missing startup window")?;
+                    let mut initial = RECT::default();
+                    unsafe { GetWindowRect(hwnd, &mut initial)? };
+                    for _ in 0..80 {
+                        tokio::time::sleep(Duration::from_millis(125)).await;
+                        let mut rect = RECT::default();
+                        unsafe { GetWindowRect(hwnd, &mut rect)? };
+                        if rect.right - rect.left != initial.right - initial.left {
+                            break;
+                        }
+                    }
+                }
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 ensure!(snapshot(&gui.exe, &data, true)?.matches == vec![started]);
                 if let Some((_, listener)) = node {
@@ -568,16 +611,24 @@ mod tests {
                     stop(&other, &base).is_err() && running(&unit)?,
                     "accepted mismatched profile"
                 );
-                let window = control::visible_main(&unit).context("missing main HWND")?;
-                unsafe {
-                    PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                // A startup transition can also leave the fixture minimized.
+                // Verify that this same process can restore its own window.
+                if control::visible_main(&unit).is_none() {
+                    focus(&unit)?;
+                    ensure!(wait_for(&unit, true).await, "failed to restore test window");
                 }
-                ensure!(
-                    wait_for(&unit, false).await && background(&unit),
-                    "X did not hide the window"
-                );
-                println!("X hid instance, mismatched profile was rejected");
-                if round == 0 {
+                let window = control::visible_main(&unit).context("missing main HWND")?;
+                if round != 0 {
+                    unsafe {
+                        PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                    }
+                    ensure!(
+                        wait_for(&unit, false).await && background(&unit),
+                        "X did not hide the window"
+                    );
+                    println!("X hid instance, mismatched profile was rejected");
+                }
+                if round == 1 {
                     focus(&unit)?;
                     ensure!(wait_for(&unit, true).await, "failed to show hidden window");
                     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -621,9 +672,10 @@ mod tests {
                 tokio::task::spawn_blocking(move || stop(&copy, &path)).await??;
                 ensure!(!running(&unit)?, "instance did not exit");
                 ensure!(snapshot(&gui.exe, &data, true)?.matches.is_empty());
+                ensure_closed(&home)?;
                 println!(
                     "stopped verified {} instance in {:?}",
-                    if round == 0 { "visible" } else { "hidden" },
+                    ["new", "restored", "hidden"][round],
                     started_close.elapsed()
                 );
                 Ok(())
