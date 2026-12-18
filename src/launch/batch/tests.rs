@@ -159,6 +159,75 @@ fn queued(run: &Run, mock: &Mock) -> Plan {
 }
 
 #[test]
+fn matching_native_turn_resumes_before_its_reply_finishes() {
+    let (_tmp, run, mock) = fixture(1);
+    let mut plan = queued(&run, &mock);
+    let row = &mut plan.rows[0];
+    row.new_turn = Some(Uuid::new_v4());
+    let mut current = mock.current.borrow()[&row.id].clone();
+    assert_eq!(dispatch::result(row, &current), Submitted);
+    current.turn = row.new_turn;
+    current.state = Some("inProgress".into());
+    current.completed = None;
+    current.error = None;
+    assert_eq!(dispatch::result(row, &current), Submitted);
+    current.active = true;
+    row.stage = dispatch::result(row, &current);
+    assert_eq!(row.stage, Running);
+    let mut view = View {
+        dispatching: true,
+        active: true,
+        rows: vec![row.clone()],
+        ..Default::default()
+    };
+    assert_eq!(view.progress().label(), "已恢复 · 任务执行中");
+    assert_eq!(view.progress().done, 0);
+    current.waiting = true;
+    view.rows[0].stage = dispatch::result(row, &current);
+    assert_eq!(view.progress().label(), "已恢复 · 等待审批或输入");
+    assert_eq!(view.progress().running, 0);
+    current.waiting = false;
+    current.active = false;
+    current.state = Some("completed".into());
+    view.rows[0].stage = dispatch::result(row, &current);
+    assert_eq!(view.progress().done, 1);
+    assert!(!view.progress().tracking());
+    current.turn = Some(Uuid::new_v4());
+    assert_eq!(dispatch::result(row, &current), Unknown);
+}
+
+#[test]
+fn progress_does_not_count_unconfirmed_or_queued_turns_as_running() {
+    let mut v = View {
+        dispatching: true,
+        active: true,
+        ..Default::default()
+    };
+    let row = |stage| Row {
+        stage,
+        ..Default::default()
+    };
+    v.rows = vec![row(Submitted)];
+    assert_eq!(v.progress().label(), "已提交，等待确认");
+    assert_eq!(v.progress().running, 0);
+    v.rows = vec![row(Running), row(Queued), row(Done), row(Finished)];
+    let p = v.progress();
+    assert_eq!(p.label(), "部分会话已恢复");
+    assert_eq!((p.running, p.queued, p.done), (1, 1, 1));
+    assert!(!p.tracking());
+    v.paused = true;
+    assert_eq!(v.progress().label(), "已暂停派发");
+    for stage in [Sending, Submitted, Failed, Unknown, Interrupted] {
+        v.rows[1].stage = stage;
+        assert!(!v.progress().restored());
+    }
+    v.rows[1].stage = Done;
+    assert!(v.progress().restored());
+    v.cancel = true;
+    assert_eq!(v.progress().label(), "正在停止续跑");
+}
+
+#[test]
 fn parallel_seven_stay_in_their_projects_and_release_slots() {
     let (_tmp, run, mock) = fixture(7);
     let mut plan = queued(&run, &mock);

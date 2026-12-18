@@ -186,8 +186,11 @@ pub(in crate::view) fn batch_dialog(
 ) -> f32 {
     let h = (c.height - 54.).clamp(339., 624.);
     let unit = &m.units[i];
+    let progress = v.progress();
     let title = if v.history {
         "上次恢复"
+    } else if v.active && progress.tracking() {
+        "续跑进度"
     } else if v.active || v.batch > 0 {
         "恢复进度"
     } else {
@@ -203,7 +206,7 @@ pub(in crate::view) fn batch_dialog(
         ),
     );
     let l = x + 26.;
-    if v.active && v.dispatching && !v.cancel {
+    if v.active && v.dispatching && !v.cancel && progress.queued > 0 {
         c.button(
             Rect(x + 644., y + 17., 105., 34.),
             if v.paused {
@@ -254,13 +257,15 @@ pub(in crate::view) fn batch_dialog(
     let count = |s| v.rows.iter().filter(|r| r.stage == s).count();
     let detail = if v.active || v.history || v.batch > 0 {
         format!(
-            "{} 个项目  ·  {} 条会话     运行 {}    排队 {}    完成 {}    待核对 {}",
+            "{} 个项目 · {} 条会话    排队 {}    待确认 {}    执行中 {}    等待交互 {}    本轮完成 {}    待核对 {}",
             projects,
             v.rows.len(),
-            count(Stage::Running) + count(Stage::Waiting) + count(Stage::Submitted),
-            count(Stage::Queued),
-            count(Stage::Done),
-            count(Stage::Unknown)
+            progress.queued,
+            progress.sending + progress.submitted,
+            progress.running,
+            progress.waiting,
+            progress.done,
+            progress.unknown
         )
     } else {
         format!(
@@ -288,7 +293,7 @@ pub(in crate::view) fn batch_dialog(
             "{} 秒后中断运行中的任务，可点「取消换号」保留原窗口",
             v.countdown
         )
-    } else if v.paused && v.active {
+    } else if v.paused && v.active && progress.queued > 0 {
         "已暂停派发，运行中的任务将继续".into()
     } else {
         v.note.to_string()
@@ -391,10 +396,10 @@ pub(in crate::view) fn batch_dialog(
             );
             c.t(l + 62., yy + 8., 351., label, 13, INK, false);
             let color = match row.stage {
-                Stage::Done | Stage::Finished => GREEN,
+                Stage::Done | Stage::Finished | Stage::Running => GREEN,
                 Stage::Failed | Stage::Missing | Stage::Unknown | Stage::Policy => RED,
                 Stage::Approval | Stage::Waiting | Stage::Depleted => AMBER,
-                Stage::Quota | Stage::Running | Stage::Submitted | Stage::Queued => BLUE,
+                Stage::Quota | Stage::Submitted | Stage::Queued => BLUE,
                 _ => SUB,
             };
             c.dot(l + 429., yy + 21., 3., color);

@@ -375,8 +375,9 @@ fn unit(
         let r = Rect(l, by, inner, 35.);
         c.hit(r, ("progress", i));
         c.fill(r, if c.over(r) { 0xdce8ff } else { LIGHT }, 8.);
-        c.glyph("clock", l + 11., by + 10., 15., TAB);
-        c.t(l + 34., by + 4., inner - 130., op.status(), 13, TAB, true);
+        let ink = automation::operation_color(op);
+        c.glyph("clock", l + 11., by + 10., 15., ink);
+        c.t(l + 34., by + 4., inner - 130., op.status(), 13, ink, true);
         c.right(end - 96., by + 4., 65., "查看进度", 13, TAB, true);
         c.glyph("right", end - 24., by + 11., 13., TAB);
         return;

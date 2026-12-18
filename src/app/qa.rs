@@ -446,7 +446,7 @@ impl App {
             v.active = true;
             v.dispatching = true;
             v.batch = 13809;
-            v.note = "按项目轮流恢复";
+            v.note = launch::batch::PROGRESS_NOTE;
             for (j, (project, title, stage)) in [
                 ("商城前端", "修复购物车数量更新", Running),
                 ("商城前端", "补充下单测试", Waiting),
@@ -467,6 +467,10 @@ impl App {
                 v.rows.push(row);
             }
         }
+        let rest = self.batch_view.lock().unwrap().rows.split_off(1);
+        snapshot(self, "multi-restored");
+        assert!(has(self, ("stopRow", 0)) && !has(self, ("pauseBatch", 0)));
+        self.batch_view.lock().unwrap().rows.extend(rest);
         snapshot(self, "multi-progress");
         self.click_visible(("pauseBatch", 0));
         self.click_visible(("stopRow", 0));
@@ -1542,6 +1546,8 @@ fn automatic_switch_resumes_once_with_the_verified_account() {
     assert!(
         data.contains("recovery.trigger")
             && data.contains("recovery.reopened")
+            && data.contains("已恢复 · 任务执行中")
+            && data.contains("本轮完成")
             && data.contains("instance.begin")
     );
     for secret in [
@@ -1612,16 +1618,22 @@ fn exercise_multi_switch() {
                 "turn":turn,"cwd":dir,"state":if failed{"failed"}else{"completed"},"completed":stamp,
                 "error":failed.then_some("usageLimitExceeded"),"model":"test"})
             };
-            config += &format!(
-                "{id}|{old}|{new}|{}|{}\n",
-                state(&old, true),
-                state(&new, false)
-            );
+            let mut running = state(&new, false);
+            config += &format!("{id}|{old}|{new}|{}|{running}", state(&old, true));
+            // Leave one long-running task in native Codex after the others finish.
+            if j == 0 {
+                running["active"] = json!(true);
+                running["state"] = json!("inProgress");
+                running["completed"] = json!(null);
+                config += &format!("|{running}");
+            }
+            config.push('\n');
         }
         fs::write(home.join("mock-cdp"), &config).unwrap();
         a.data.global.auto_resume = true;
         a.data.global.multi = true;
         a.data.global.backup_ids.push(a.data.accounts[1].id.clone());
+        a.data.running_refresh = Some(60);
         a.commit().unwrap();
         a.act(("run", 0));
         wait(&mut a, |a| a.idle());
@@ -1632,7 +1644,34 @@ fn exercise_multi_switch() {
         a.enqueue(0, Job::Refresh);
         wait(&mut a, |a| a.tasks.idle() || a.operating());
         a.schedule_recovery();
+        let id = a.data.units[0].profile.id.clone();
+        wait(&mut a, |a| {
+            a.operations
+                .get(&id)
+                .and_then(Operation::batch_progress)
+                .is_some_and(|p| p.running == 1 && p.done == 4)
+        });
+        assert_eq!(a.operations[&id].status(), "已恢复 · 任务执行中");
+        assert!(a.data.units[0].last_recovery.is_none());
+        assert!(a.check_unit(0).is_err());
+        a.act(("progress", 0));
+        assert!(a.popup == Some(Popup::Batch(0)));
+        assert!(a.batch_view.lock().unwrap().active);
+        let account = a.data.accounts[1].id.clone();
+        assert!(a.reserved(&account));
+        assert!(a.refresh_blocked(&a.data.accounts[0].id));
+        a.schedule_refresh(a.last_running_sync + 60);
+        assert!(a.tasks.contains(Kind::Refresh, &account));
+        wait(&mut a, |a| a.tasks.idle());
+        assert_eq!(a.operations[&id].status(), "已恢复 · 任务执行中");
+        fs::write(home.join("complete-turns"), "").unwrap();
         wait(&mut a, |a| a.idle());
+        assert!(a.batch_view.lock().unwrap().done);
+        assert_eq!(
+            a.data.units[0].last_recovery.as_ref().unwrap().result,
+            RecoveryResult::Completed
+        );
+        assert!(!a.reserved(&account));
         assert_eq!(
             a.data.account(0),
             Some(1),

@@ -282,7 +282,7 @@ impl App {
         } else {
             self.data.accounts[k].id.clone()
         };
-        if job.kind() == Kind::Refresh && self.reserved(&id) {
+        if job.kind() == Kind::Refresh && self.refresh_blocked(&id) {
             return;
         }
         self.tasks.push(id, job);
@@ -298,7 +298,7 @@ impl App {
             } else if let Some(k) = self.data.accounts.iter().position(|a| a.id == id) {
                 // Settings or the binding can change while an automatic job is queued.
                 if let Job::AutoRefresh(group) = job {
-                    if self.reserved(&id)
+                    if self.refresh_blocked(&id)
                         || self.data.auto_refresh_group(&self.data.accounts[k]) != Some(group)
                     {
                         self.tasks.finish(ticket);
@@ -725,7 +725,8 @@ impl App {
                 RefreshGroup::Pool => pool_due,
                 RefreshGroup::Running => running_due,
             };
-            if a.refresh_due(periodic, t) && !self.reserved(&a.id) && !self.tasks.busy(&a.id) {
+            if a.refresh_due(periodic, t) && !self.refresh_blocked(&a.id) && !self.tasks.busy(&a.id)
+            {
                 self.tasks.push(a.id.clone(), Job::AutoRefresh(group));
                 queued = true;
             }

@@ -51,6 +51,8 @@ pub enum Stage {
     Deferred,
 }
 use Stage::*;
+pub const PROGRESS_NOTE: &str = "「已恢复」表示 Codex 已接手任务。「本轮完成」表示本次回复已结束。";
+
 impl Stage {
     pub fn label(self) -> &'static str {
         match self {
@@ -68,9 +70,9 @@ impl Stage {
             StoppedForSwitch => "换号中断",
             Queued => "排队中",
             Sending => "准备发送",
-            Submitted => "已提交",
-            Running => "正在续跑",
-            Waiting => "等待原生审批或输入",
+            Submitted => "已提交，等待确认",
+            Running => "已恢复 · 任务执行中",
+            Waiting => "已恢复 · 等待审批或输入",
             Done => "本轮完成",
             Failed => "续跑失败",
             Interrupted => "已停止",
@@ -165,6 +167,94 @@ pub struct View {
     pub history: bool,
     pub resumable: bool,
 }
+
+// A successful turn/start only acknowledges submission. Once the matching
+// turn is running, the worker stays attached for stops and the final result.
+#[derive(Default, Clone, Copy, Eq, PartialEq)]
+pub struct Progress {
+    dispatching: bool,
+    paused: bool,
+    stopping: bool,
+    pub queued: usize,
+    pub sending: usize,
+    pub submitted: usize,
+    pub running: usize,
+    pub waiting: usize,
+    pub done: usize,
+    pub unknown: usize,
+    pub failed: usize,
+    pub stopped: usize,
+}
+
+impl View {
+    pub fn progress(&self) -> Progress {
+        let mut p = Progress {
+            dispatching: self.dispatching,
+            paused: self.paused,
+            stopping: self.cancel,
+            ..Default::default()
+        };
+        for row in &self.rows {
+            match row.stage {
+                Queued => p.queued += 1,
+                Sending => p.sending += 1,
+                Submitted => p.submitted += 1,
+                Running => p.running += 1,
+                Waiting => p.waiting += 1,
+                Done => p.done += 1,
+                Unknown => p.unknown += 1,
+                Failed | Depleted | Policy | Missing | Changed => p.failed += 1,
+                Interrupted => p.stopped += 1,
+                _ => {}
+            }
+            if row.stage.stoppable() && self.stop.contains(&row.id) {
+                p.stopping = true;
+            }
+        }
+        p
+    }
+}
+
+impl Progress {
+    fn pending(self) -> usize {
+        self.queued + self.sending + self.submitted
+    }
+
+    pub fn tracking(self) -> bool {
+        self.dispatching && self.pending() == 0 && self.running + self.waiting > 0
+    }
+
+    pub fn restored(self) -> bool {
+        self.tracking() && !self.stopping && self.failed + self.unknown + self.stopped == 0
+    }
+
+    pub fn label(self) -> &'static str {
+        if self.stopping {
+            "正在停止续跑"
+        } else if !self.dispatching {
+            "正在复核原会话"
+        } else if self.paused && self.queued > 0 {
+            "已暂停派发"
+        } else if self.restored() {
+            if self.waiting > 0 {
+                Waiting.label()
+            } else {
+                Running.label()
+            }
+        } else if self.running + self.waiting > 0 || self.done > 0 && self.pending() > 0 {
+            "部分会话已恢复"
+        } else if self.sending > 0 {
+            "正在发送续跑指令"
+        } else if self.submitted > 0 {
+            Submitted.label()
+        } else if self.queued > 0 {
+            "等待派发"
+        } else {
+            "正在汇总结果"
+        }
+    }
+}
+
 pub type Live = Arc<Mutex<View>>;
 pub fn live() -> Live {
     Arc::new(Mutex::new(View {

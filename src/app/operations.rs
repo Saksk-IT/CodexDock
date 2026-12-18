@@ -11,7 +11,7 @@ enum CloseOutcome {
 }
 
 enum Phase {
-    Dispatch(Receiver<Result<batch::Summary>>),
+    Dispatch(Receiver<Result<batch::Summary>>, batch::Progress),
     Verifying(u64),
     Verified,
     Stopping(Receiver<Result<CloseOutcome>>),
@@ -79,6 +79,13 @@ pub struct Operation {
 }
 
 impl Operation {
+    pub fn batch_progress(&self) -> Option<batch::Progress> {
+        match self.phase {
+            Phase::Dispatch(_, p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub fn resuming(&self) -> bool {
         matches!(self.phase, Phase::Resuming(..))
     }
@@ -118,7 +125,7 @@ impl Operation {
             Phase::Verifying(_) => 2,
             Phase::Verified | Phase::Stopping(_) => 3,
             Phase::Binding | Phase::Releasing(_) => 4,
-            Phase::Resuming(..) | Phase::Starting(_) | Phase::Dispatch(_) => 5,
+            Phase::Resuming(..) | Phase::Starting(_) | Phase::Dispatch(..) => 5,
             Phase::Failed(step, ..) => step,
         }
     }
@@ -140,7 +147,7 @@ impl Operation {
             Phase::Verified => "正在检查实例进程",
             Phase::Stopping(_) if self.live.is_some() => "核对全部会话",
             Phase::Stopping(_) => "正在停止实例",
-            Phase::Dispatch(_) => "多会话恢复中",
+            Phase::Dispatch(_, p) => p.label(),
             Phase::Releasing(_) => "正在解除账号绑定",
             Phase::Binding => "正在同步登录信息",
             Phase::Resuming(_, Some(_)) => "正在续跑原会话",
@@ -610,7 +617,7 @@ impl Operation {
                 }
                 return Ok(true);
             }
-            Phase::Dispatch(rx) => {
+            Phase::Dispatch(rx, _) => {
                 let result = match rx.try_recv() {
                     Err(TryRecvError::Empty) => return Ok(false),
                     Ok(Ok(result)) => result,
@@ -657,7 +664,7 @@ impl Operation {
         app.runtime.spawn_blocking(move || {
             let _ = tx.send(run.dispatch(plan));
         });
-        Phase::Dispatch(rx)
+        Phase::Dispatch(rx, batch::Progress::default())
     }
 }
 
@@ -770,6 +777,15 @@ impl App {
     }
     pub(super) fn reserved(&self, id: &str) -> bool {
         self.operations.values().any(|op| op.reserves(id))
+    }
+    // Allow normal quota checks once the new account is running the turns.
+    // Keep the instance reserved for mutations and overlapping switches.
+    pub(super) fn refresh_blocked(&self, id: &str) -> bool {
+        self.operations.values().any(|op| {
+            op.reserves(id)
+                && !(op.target.as_deref() == Some(id)
+                    && op.batch_progress().is_some_and(batch::Progress::tracking))
+        })
     }
     pub(super) fn check_unit(&self, i: usize) -> Result<()> {
         let u = self.data.units.get(i).context("未找到实例")?;
@@ -1175,6 +1191,11 @@ impl App {
             };
             let step = op.step();
             let was_resuming = op.resuming();
+            if let (Phase::Dispatch(_, progress), Some(live)) = (&mut op.phase, &op.live) {
+                let next = live.lock().unwrap().progress();
+                changed |= *progress != next;
+                *progress = next;
+            }
             let number = self.data.units[i].number;
             match op.advance(self, i) {
                 Ok(true) => {
@@ -1190,7 +1211,7 @@ impl App {
                     }
                     if op.trace().is_some()
                         && op.session.is_none()
-                        && !matches!(op.phase, Phase::Dispatch(_))
+                        && !matches!(op.phase, Phase::Dispatch(..))
                     {
                         // Deferred or rejected candidates have not switched.
                         changed = true;

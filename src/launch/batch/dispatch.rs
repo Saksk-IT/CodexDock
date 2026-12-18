@@ -35,6 +35,9 @@ pub(super) fn result(row: &Row, t: &Current) -> Stage {
         };
     }
     match t.state.as_deref() {
+        // thread/read and thread/turns/list are separate native reads. An
+        // inactive thread with a stale inProgress turn needs another check.
+        Some("inProgress") if !t.active => Submitted,
         Some("inProgress") if t.waiting => Waiting,
         Some("inProgress") => Running,
         Some("completed") => Done,
@@ -146,7 +149,7 @@ impl Run {
         }
         plan.rows[index].stage = stage;
         self.record(plan, &plan.rows[index]);
-        self.publish(plan, "按项目轮流恢复")
+        self.publish(plan, PROGRESS_NOTE)
     }
 
     pub(super) fn run_queue(&self, plan: &mut Plan, client: &impl Native) -> Result<Summary> {
@@ -220,12 +223,17 @@ impl Run {
                     continue;
                 }
                 let mut next = result(row, t);
-                if next == Submitted
-                    && sent
+                if next == Submitted {
+                    // Allow a fresh confirmation window if an already running
+                    // turn briefly goes out of sync, even on a long task.
+                    if matches!(row.stage, Running | Waiting) {
+                        sent.insert(row.id, Instant::now());
+                    } else if sent
                         .get(&row.id)
                         .is_some_and(|s| s.elapsed() > Duration::from_secs(20))
-                {
-                    next = Unknown
+                    {
+                        next = Unknown
+                    }
                 }
                 let stop = {
                     let v = self.view.lock().unwrap();
@@ -234,7 +242,11 @@ impl Run {
                 if stop && next == Queued {
                     next = Interrupted
                 }
-                if stop && next.owned() && t.turn == row.new_turn && stops.insert(row.id) {
+                if stop
+                    && matches!(next, Running | Waiting)
+                    && t.turn == row.new_turn
+                    && stops.insert(row.id)
+                {
                     recovery!(
                         self.trace,
                         "cancel",
@@ -325,7 +337,7 @@ impl Run {
             thread::sleep(Duration::from_millis(850));
         }
         let summary = summarize(&plan.rows);
-        self.publish(plan, "本次检查已结束")?;
+        self.publish(plan, "本批续跑已结束，请查看各会话的结果。")?;
         recovery!(
             self.trace,
             "batch",

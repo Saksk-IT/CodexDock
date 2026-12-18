@@ -1,6 +1,6 @@
 //! Recovery settings and the current readiness of each affected instance.
 use super::*;
-use crate::launch::batch::{Stage, View};
+use crate::launch::batch::{Progress, Stage, View};
 use std::collections::HashMap;
 
 type Operations = HashMap<String, Operation>;
@@ -290,6 +290,42 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
     y + 307.
 }
 
+pub(super) fn operation_color(op: &Operation) -> u32 {
+    if op.failure().is_some() {
+        return RED;
+    }
+    match op.batch_progress() {
+        Some(p) if p.waiting + p.unknown + p.failed > 0 => AMBER,
+        Some(p) if p.restored() => GREEN,
+        _ => BLUE,
+    }
+}
+
+fn activity_counts(p: Progress) -> Option<String> {
+    let counts = [
+        ("运行", p.running),
+        ("待交互", p.waiting),
+        ("排队", p.queued),
+        ("待确认", p.submitted + p.sending),
+        ("待核对", p.unknown),
+        ("异常", p.failed),
+        ("停止", p.stopped),
+        ("完成", p.done),
+    ];
+    if counts.iter().map(|(_, n)| n).sum::<usize>() <= 1 {
+        return None;
+    }
+    Some(
+        counts
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .take(3)
+            .map(|(label, n)| format!("{label} {n}"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+    )
+}
+
 pub(super) fn readiness(
     m: &Model,
     i: usize,
@@ -300,7 +336,7 @@ pub(super) fn readiness(
     let unit = &m.units[i];
     let rule = m.rule(i);
     if let Some(op) = op {
-        return (op.status(), if op.failure().is_some() { RED } else { BLUE });
+        return (op.status(), operation_color(op));
     }
     let Some(k) = m.account(i) else {
         return ("请先绑定账号", SUB);
@@ -418,10 +454,19 @@ fn instances(
         }
         let (label, fg) = readiness(m, i, count, op, tasks);
         let last = unit.last_recovery.as_ref().filter(|_| op.is_none());
-        let dy = if last.is_some() { 2. } else { 11. };
+        let counts = op
+            .and_then(Operation::batch_progress)
+            .and_then(activity_counts);
+        let dy = if last.is_some() || counts.is_some() {
+            2.
+        } else {
+            11.
+        };
         c.dot(732., yy + dy + 13., 3., fg);
         c.t(743., yy + dy, 169., label, 12, fg, true);
-        if let Some(last) = last {
+        if let Some(text) = counts {
+            c.t(743., yy + 21., 234., &text, 11, SUB, false);
+        } else if let Some(last) = last {
             let color = if matches!(
                 last.result,
                 RecoveryResult::Failed | RecoveryResult::Unconfirmed

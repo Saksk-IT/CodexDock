@@ -186,7 +186,7 @@ fn serve_fixture_desktop(home: &Path) {
         .lines()
         .map(|line| line.split('|').collect::<Vec<_>>())
         .collect();
-    let mut finished = vec![false; rows.len()];
+    let mut submitted = vec![false; rows.len()];
     loop {
         let mut bytes = Vec::new();
         if input.read_until(0, &mut bytes).unwrap_or(0) == 0 {
@@ -212,20 +212,29 @@ fn serve_fixture_desktop(home: &Path) {
                 r#"{"quitting":true}"#.to_string()
             } else if msg.contains(r#"\"op\":\"start\""#) {
                 let j = rows.iter().position(|row| msg.contains(row[0])).unwrap();
-                assert!(!finished[j] && msg.contains(rows[j][1]));
+                assert!(!submitted[j] && msg.contains(rows[j][1]));
                 assert_eq!(
                     fs::read(home.join("auth.json")).unwrap(),
                     fs::read(home.join("expected-login")).unwrap()
                 );
                 fs::File::create_new(home.join(format!("submitted-{j}"))).unwrap();
-                finished[j] = true;
+                submitted[j] = true;
                 format!(r#"{{"started":"{}"}}"#, rows[j][2])
             } else {
+                let complete = home.join("complete-turns").exists();
                 let states = rows
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| msg.contains(r[0]))
-                    .map(|(i, r)| r[if finished[i] { 4 } else { 3 }])
+                    .map(|(i, r)| {
+                        if !submitted[i] {
+                            r[3]
+                        } else if !complete && r.len() > 5 {
+                            r[5]
+                        } else {
+                            r[4]
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(",");
                 format!(r#"{{"rows":[{states}]}}"#)
