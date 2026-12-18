@@ -668,6 +668,14 @@ impl App {
         for (k, page) in [(1, 3), (2, 4)] {
             fs::write(homes[k].join("hold"), "").unwrap();
             self.act(("nav", page));
+            if page == 4 {
+                self.draw().unwrap();
+                self.click_visible(("selectUnflagged", 0));
+                assert_eq!(self.selected, HashSet::from([0, 1, 2]));
+                self.click_visible(("selectFlagged", 0));
+                assert!(self.selected.is_empty());
+                self.click_visible(("mode", 0));
+            }
             self.act(("select", k));
             self.act(("send", 0));
             assert_eq!(self.form.as_ref().unwrap().key.0, "send");
@@ -1194,6 +1202,23 @@ impl App {
             .iter()
             .any(|(_, key)| *key == ("copyResult", 0)));
         self.dismiss();
+        self.dismiss();
+
+        // Keep the test queued until we can deliver a timeout without a real wait.
+        let id = self.data.accounts[0].id.clone();
+        self.tasks.push(id.clone(), Job::Refresh).unwrap();
+        let refresh = self.tasks.start().unwrap();
+        self.send_messages(vec![0], Some(default), PELICAN_LABEL, PELICAN.into())
+            .unwrap();
+        self.tasks.finish(refresh.ticket);
+        let test = self.tasks.start().unwrap();
+        let timeout = codex::ReplyTimeout(Duration::from_secs(15 * 60));
+        self.response((test.ticket, None, Err(anyhow::anyhow!(timeout))));
+        let saved = self.db.last_test(&id).unwrap();
+        assert!(matches!(&saved.rows[0].outcome, Some(Err(e)) if e.contains("等待回复超时")));
+        let account = &self.data.accounts[0];
+        assert!(account.active() && account.issue.is_empty() && !account.low_quality());
+        assert!(self.idle() && self.show_test_results());
         self.dismiss();
     }
 }

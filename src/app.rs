@@ -78,7 +78,7 @@ pub struct App {
     pub filter: usize,
     pub tag_filter: String,
     pub week: bool,
-    pub tests: bool,
+    pub custom_test: bool,
     pub test_batches: Vec<TestBatch>,
     pub test_history: Option<TestHistory>,
     pub previews: crate::preview::Previews,
@@ -159,7 +159,7 @@ impl App {
             filter: 0,
             tag_filter: String::new(),
             week: false,
-            tests: false,
+            custom_test: true,
             test_batches: Vec::new(),
             test_history: None,
             previews: Default::default(),
@@ -681,6 +681,11 @@ impl App {
                 {
                     self.toast(update.note)
                 }
+            }
+            // A local deadline says nothing about login or account health.
+            // job_error still records this result against the test ticket.
+            Err(err) if job.kind() == Kind::Test && err.is::<codex::ReplyTimeout>() => {
+                return Err(err);
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -1733,6 +1738,14 @@ impl App {
                     ),
                 ],
             )?,
+            "selectFlagged" | "selectUnflagged" if self.page == 4 => {
+                let flagged = key == "selectFlagged";
+                self.selected = self
+                    .visible_accounts()
+                    .into_iter()
+                    .filter(|&i| self.data.accounts[i].low_quality() == flagged)
+                    .collect();
+            }
             "reserve" => {
                 let owner = self.data.identity_owners();
                 self.selected = self
@@ -1772,7 +1785,7 @@ impl App {
                     &[("*当前账号的每日用量", days)],
                 )?;
             }
-            "mode" => self.tests = k == 1,
+            "mode" => self.custom_test = k == 1,
             "week" => self.week = k == 1,
             "libraryTest" => self.open_test(true)?,
             "send" if self.page == 4 => self.open_test(false)?,
@@ -1797,7 +1810,7 @@ impl App {
             "reply" => {
                 let a = &self.data.accounts[k];
                 let batch = self.db.last_test(&a.id)?;
-                if batch.label == "鹈鹕测试" {
+                if batch.label == PELICAN_LABEL {
                     self.test_batches.push(batch);
                     self.open_results(self.test_batches.len() - 1);
                 } else {
@@ -2114,7 +2127,7 @@ impl App {
                         "可测试账号已变化，请关闭窗口重新核对"
                     );
                     (
-                        if library { k == 1 } else { self.tests },
+                        if library { k == 1 } else { self.custom_test },
                         Some(form.test_settings()?),
                     )
                 };
@@ -2123,7 +2136,7 @@ impl App {
                 } else if custom {
                     "自定义测试"
                 } else {
-                    "鹈鹕测试"
+                    PELICAN_LABEL
                 };
                 let kind = if wake { Kind::Wake } else { Kind::Test };
                 ensure!(

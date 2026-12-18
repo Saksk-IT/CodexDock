@@ -1,5 +1,5 @@
 use crate::{
-    model::{AutoVerify, TestSettings, DEFAULT_TEST_MODEL},
+    model::{AutoVerify, TestSettings, DEFAULT_TEST_MODEL, PELICAN_LABEL},
     paint::*,
     upstream::{TEST_EFFORTS, TEST_MODELS},
 };
@@ -718,9 +718,10 @@ impl Form {
         );
         c.wrap(Rect(x + 26., y + 57., w - 52., 51.), &self.help, 14, SUB);
         if self.key.0 == "libraryTest" {
-            for (mode, dx, icon, label) in
-                [(1, 0., "pen", "自定义提示词"), (0, 270., "lab", "鹈鹕测试")]
-            {
+            for (mode, dx, icon, label) in [
+                (1, 0., "pen", "自定义提示词"),
+                (0, 270., "lab", PELICAN_LABEL),
+            ] {
                 let r = Rect(x + 26. + dx, y + 106., 262., 36.);
                 let selected = self.key.1 == mode;
                 let ink = if selected { BLUE } else { INK };

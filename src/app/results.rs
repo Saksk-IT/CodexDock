@@ -30,10 +30,10 @@ impl App {
         }
         let (action, title, prompt) = if library {
             (("libraryTest", 1), "账号测智", DEFAULT_TEST_PROMPT)
-        } else if self.tests {
+        } else if self.custom_test {
             (("send", 0), "自定义提示词", DEFAULT_TEST_PROMPT)
         } else {
-            (("send", 0), "鹈鹕测试", PELICAN)
+            (("send", 0), PELICAN_LABEL, PELICAN)
         };
         let mut form = Form::new(
             self.hwnd,

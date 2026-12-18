@@ -1,6 +1,6 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
 use crate::auth;
-use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings};
+use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings, PELICAN_LABEL};
 use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
 use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
     time::timeout,
 };
@@ -389,7 +389,16 @@ async fn sync(
                     .all(|&w| account.limit(w).is_none_or(|s| s.0 > 0)),
             "额度暂不可用"
         );
-        let output = run_test(exe, home, root, prompt, test.as_ref(), cli.proxy).await?;
+        let output = run_test(
+            exe,
+            home,
+            root,
+            prompt,
+            test.as_ref(),
+            cli.proxy,
+            reply_limit(label),
+        )
+        .await?;
         reply = Some((label.clone(), output));
         note = format!("{label}已完成");
         if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
@@ -424,6 +433,26 @@ async fn sync(
     })
 }
 
+// A complete animated page can take several minutes at high reasoning effort.
+// Use the selected mode even when the user edits the built-in prompt.
+fn reply_limit(label: &str) -> Duration {
+    let minutes = if label == PELICAN_LABEL { 15 } else { 3 };
+    Duration::from_secs(minutes * 60)
+}
+
+#[derive(Debug)]
+pub(crate) struct ReplyTimeout(pub Duration);
+
+impl std::fmt::Display for ReplyTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "等待回复超时（{} 分钟），未收到完整结果。请稍后重试。",
+            self.0.as_secs() / 60
+        )
+    }
+}
+
 async fn run_test(
     exe: &Path,
     home: &Path,
@@ -431,11 +460,10 @@ async fn run_test(
     prompt: &str,
     test: Option<&TestSettings>,
     proxy: Option<Endpoint>,
+    limit: Duration,
 ) -> Result<String> {
-    let dir = root.join("tasks").join(crate::model::new_id());
-    std::fs::create_dir_all(&dir)?;
     let mut cmd = command(exe, home, proxy)?;
-    cmd.current_dir(&dir).args([
+    cmd.args([
         "exec",
         "--ephemeral",
         "--skip-git-repo-check",
@@ -448,19 +476,32 @@ async fn run_test(
             .arg("-c")
             .arg(format!(r#"model_reasoning_effort="{}""#, test.effort));
     }
-    let mut child = cmd.arg("-").spawn()?;
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(prompt.as_bytes()).await?;
-    }
-    let out = timeout(Duration::from_secs(180), child.wait_with_output())
-        .await
-        .context("任务超时，请检查账号状态")??;
+    let dir = root.join("tasks").join(crate::model::new_id());
+    std::fs::create_dir_all(&dir)?;
+    let result = execute_prompt(cmd.current_dir(&dir).arg("-"), prompt, limit).await;
     let _ = std::fs::remove_dir(&dir);
-    ensure!(
-        out.status.success(),
-        "任务未完成，请检查 Codex 登录及模型设置"
-    );
-    let text = String::from_utf8_lossy(&out.stdout)
+    result
+}
+
+async fn execute_prompt(cmd: &mut Command, prompt: &str, limit: Duration) -> Result<String> {
+    let mut child = cmd.spawn()?;
+    let mut input = child.stdin.take().context("无法写入提示词")?;
+    let mut output = child.stdout.take().context("无法读取 Codex 回复")?;
+    let mut bytes = Vec::new();
+    let result = timeout(limit, async {
+        input.write_all(prompt.as_bytes()).await?;
+        drop(input);
+        output.read_to_end(&mut bytes).await?;
+        child.wait().await
+    })
+    .await;
+    // On Windows the CLI can hold its working directory open until it exits.
+    if !matches!(result, Ok(Ok(_))) {
+        let _ = child.kill().await;
+    }
+    let status = result.context(ReplyTimeout(limit))??;
+    ensure!(status.success(), "任务未完成，请检查 Codex 登录及模型设置");
+    let text = String::from_utf8_lossy(&bytes)
         .trim()
         .chars()
         .take(120000)
@@ -610,6 +651,41 @@ pub(crate) async fn resume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pelican_has_an_extended_reply_limit() {
+        let limit = reply_limit("鹈鹕测试");
+        assert_eq!(limit, Duration::from_secs(15 * 60));
+        for label in ["自定义测试", "提前唤醒"] {
+            assert_eq!(reply_limit(label), Duration::from_secs(180));
+        }
+        let message = ReplyTimeout(limit).to_string();
+        assert!(message.contains("15 分钟") && !message.contains("账号"));
+    }
+
+    #[tokio::test]
+    async fn timed_out_cli_leaves_no_task_directory_and_can_run_again() -> Result<()> {
+        let root = crate::tests::Sandbox::new();
+        let home = root.0.join("home");
+        std::fs::create_dir_all(&home)?;
+        std::fs::write(home.join("mock-email"), "local@example.com")?;
+        std::fs::write(home.join("hold"), "")?;
+        let exe = crate::tests::fixture_cli(&root.0);
+        let settings = TestSettings::new("test", "max")?;
+        let run = |limit| run_test(&exe, &home, &root.0, "edited", Some(&settings), None, limit);
+        let err = run(Duration::from_millis(250)).await.unwrap_err();
+        assert!(err.is::<ReplyTimeout>());
+        assert_eq!(crate::diagnostics::failure(&err).to_string(), "timeout");
+        let tasks = root.0.join("tasks");
+        assert_eq!(std::fs::read_dir(&tasks)?.count(), 0);
+        std::fs::remove_file(home.join("hold"))?;
+        let reply = "<html><body>完整回复</body></html>";
+        std::fs::write(home.join("exec.reply"), reply)?;
+        assert_eq!(run(Duration::from_secs(5)).await?, reply);
+        assert_eq!(std::fs::read_dir(tasks)?.count(), 0);
+        Ok(())
+    }
+
     #[test]
     fn proxy_outages_are_distinct_from_auth_and_do_not_expose_rpc_data() {
         let method = "account/rateLimits/read";

@@ -310,6 +310,8 @@ fn store_history_and_deletion() {
 }
 #[test]
 fn native_window_and_controls() {
+    use std::collections::HashSet;
+
     let t = Sandbox::new();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
@@ -688,7 +690,26 @@ fn native_window_and_controls() {
             }
             snapshot(&mut a, &format!("page{i}"));
             if i == 4 {
+                assert!(a.selected.is_empty());
+                // Include both a bound account and a legacy mark without a date.
+                a.click_visible(("selectFlagged", 0));
+                assert_eq!(a.selected, HashSet::from([0, 5]));
+                a.click_visible(("selectUnflagged", 0));
+                assert_eq!(a.selected, HashSet::from([1, 2, 3, 6, 7, 8]));
+                snapshot(&mut a, "test-unflagged");
+                a.click_visible(("send", 0));
+                let form = a.form.as_ref().unwrap();
+                assert_eq!(form.values().unwrap(), [DEFAULT_TEST_PROMPT]);
+                assert_eq!(form.test_accounts.len(), 6);
+                a.dismiss();
                 a.act(("flag", 0));
+                a.draw().unwrap();
+                a.click_visible(("selectFlagged", 0));
+                assert_eq!(a.selected, HashSet::from([5]));
+                a.click_visible(("all", 0));
+                assert_eq!(a.selected.len(), 8);
+                a.click_visible(("all", 0));
+                assert!(a.selected.is_empty());
             }
             if i == 2 {
                 a.verify_rules(snapshot);

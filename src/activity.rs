@@ -50,7 +50,7 @@ pub(super) fn tests(
     c.panel(Rect(28., y, 1064., 189.));
     c.t(48., y + 14., 360., "测试内容", 14, INK, true);
     for (i, title, description) in [
-        (0, "鹈鹕测试", "对比骑行动画和动作"),
+        (0, PELICAN_LABEL, "对比骑行动画和动作"),
         (1, "自定义提示词", "发送同一段话，比较原始回复"),
     ] {
         let x = 48. + i as f32 * 519.;
@@ -91,20 +91,29 @@ pub(super) fn tests(
     let y = y + 205.;
     let h = 155. + ids.len().div_ceil(3).max(1) as f32 * 68.;
     c.panel(Rect(28., y, 1064., h));
-    c.t(48., y + 14., 302., "选择对比账号", 14, INK, true);
-    c.button(
-        Rect(856., y + 9., 108., 34.),
-        if !ids.is_empty() && sel.len() == ids.len() {
-            "取消全选"
-        } else {
-            "全选"
-        },
-        ("all", 0),
-        4,
+    c.t(48., y + 14., 97., "选择对比账号", 14, INK, true);
+    c.t(
+        146.,
+        y + 14.,
+        220.,
+        &format!("已选 {} / {}", sel.len(), ids.len()),
+        12,
+        SUB,
+        false,
     );
-    c.glyph("users", 977., y + 19., 15., BLUE);
-    c.t(997., y + 13., 77., "选中备用账号", 12, BLUE, false);
-    c.hit(Rect(968., y + 10., 109., 33.), ("reserve", 0));
+    let all = if !ids.is_empty() && sel.len() == ids.len() {
+        "取消全选"
+    } else {
+        "全选"
+    };
+    for (x, width, label, key) in [
+        (620., 84., all, "all"),
+        (710., 112., "全选降智账号", "selectFlagged"),
+        (828., 126., "全选非降智账号", "selectUnflagged"),
+        (960., 112., "选中备用账号", "reserve"),
+    ] {
+        c.button(Rect(x, y + 9., width, 34.), label, (key, 0), 4);
+    }
     if ids.is_empty() {
         empty(c, y + 65., "在账号库刷新验证后，即可选择测试账号。");
     }
@@ -286,7 +295,7 @@ pub(super) fn test_history(
         c.outline(r, if c.over(hit) { 0xb4c7fc } else { LINE }, 10.);
         let (icon, ink, bg) = if item.prompt.is_none() {
             ("history", SUB, BG)
-        } else if item.label == "鹈鹕测试" {
+        } else if item.label == PELICAN_LABEL {
             ("lab", TONES[1], PALES[1])
         } else {
             ("pen", BLUE, LIGHT)

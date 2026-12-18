@@ -799,7 +799,7 @@ impl App {
         let visible = self.visible_accounts();
         // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
-        if matches!(self.page, 1 | 3) && self.form.is_none() && !self.selected.is_empty() {
+        if matches!(self.page, 1 | 3 | 4) && self.form.is_none() && !self.selected.is_empty() {
             self.selected.retain(|k| {
                 visible.binary_search(k).is_ok()
                     && (self.page != 3 || self.data.accounts[*k].can_wake())
@@ -840,7 +840,7 @@ impl App {
                 top,
                 &visible,
                 &self.selected,
-                self.tests,
+                self.custom_test,
                 &self.tested,
             ),
             6 => proxy_view::draw(c, m, top, &self.proxy_ui),

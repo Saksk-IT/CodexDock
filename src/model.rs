@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
 pub const DEFAULT_TEST_PROMPT: &str = "ciallo";
 pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
+pub const PELICAN_LABEL: &str = "鹈鹕测试";
 const DEFAULT_RUNNING_REFRESH: i64 = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

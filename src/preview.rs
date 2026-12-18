@@ -2,7 +2,7 @@
 mod renderer;
 
 use crate::{
-    model::TestBatch,
+    model::{TestBatch, PELICAN_LABEL},
     paint::{Canvas, Rect},
 };
 use anyhow::{Context, Result};
@@ -20,7 +20,7 @@ pub struct Previews {
 
 impl Previews {
     pub fn for_batch(batch: &TestBatch) -> Self {
-        if batch.label != "鹈鹕测试" {
+        if batch.label != PELICAN_LABEL {
             return Self::default();
         }
         let pages = batch
