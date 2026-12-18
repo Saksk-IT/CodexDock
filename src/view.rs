@@ -733,6 +733,7 @@ impl App {
             );
         }
         if let Some(f) = &self.form {
+            self.previews.place(None, c);
             f.draw(c, &self.updater);
             if let (Some(Popup::TestResults(i)), ("view", k)) = (self.popup, f.key) {
                 let Rect(x, y, _, h) = f.rect;
@@ -767,6 +768,7 @@ impl App {
                         c,
                         m,
                         &self.test_batches[i],
+                        &self.previews,
                         &mut self.sheet,
                         &self.notice,
                         self.test_history.is_some(),

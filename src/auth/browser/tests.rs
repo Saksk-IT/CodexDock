@@ -9,8 +9,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use webview2_com::take_pwstr;
 use windows::{
-    core::{w, HSTRING},
+    core::{w, Interface, HSTRING, PWSTR},
     Win32::{System::Com::*, UI::WindowsAndMessaging::*},
 };
 

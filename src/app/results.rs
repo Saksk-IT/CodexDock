@@ -6,7 +6,7 @@ pub struct TestHistory {
 }
 
 impl App {
-    pub(super) fn open_library_test(&mut self) -> Result<()> {
+    pub(super) fn open_test(&mut self, library: bool) -> Result<()> {
         ensure!(!self.selected.is_empty(), "请先勾选要测智的账号");
         let targets = self.batch();
         ensure!(
@@ -28,15 +28,23 @@ impl App {
         if skipped > 0 {
             detail.push_str(&format!("跳过 {skipped} 个未验证账号。"));
         }
+        let (action, title, prompt) = if library {
+            (("libraryTest", 1), "账号测智", DEFAULT_TEST_PROMPT)
+        } else if self.tests {
+            (("send", 0), "自定义提示词", DEFAULT_TEST_PROMPT)
+        } else {
+            (("send", 0), "鹈鹕测试", PELICAN)
+        };
         let mut form = Form::new(
             self.hwnd,
             &self.canvas,
-            ("libraryTest", 1),
-            "账号测智",
+            action,
+            title,
             &detail,
             "确认发送",
-            &[("*提示词", DEFAULT_TEST_PROMPT.into())],
+            &[("*提示词", prompt.into())],
         )?;
+        form.add_test_settings(self.hwnd, &self.canvas)?;
         form.test_accounts = ids;
         self.form = Some(form);
         Ok(())
@@ -62,31 +70,27 @@ impl App {
         let item = history.items.get(k).context("找不到测试记录")?;
         let batch = self.db.load_test(item)?;
         history.offset = self.sheet;
-        self.sheet = 0.;
-        self.popup = Some(Popup::TestResults(self.test_batches.len()));
         self.test_batches.push(batch);
+        self.open_results(self.test_batches.len() - 1);
         Ok(())
     }
 
     pub(super) fn send_messages(
         &mut self,
         targets: Vec<usize>,
-        wake: bool,
+        test: Option<TestSettings>,
         label: &'static str,
         prompt: String,
     ) -> Result<()> {
         let message = |text: &str| Job::Message {
-            wake,
+            test: test.clone(),
             label: label.into(),
             prompt: text.into(),
         };
-        if wake {
-            for k in targets {
-                self.tasks
-                    .push(self.data.accounts[k].id.clone(), message(&prompt));
-            }
-        } else {
-            let batch = self.db.start_test(&self.data, &targets, label, prompt)?;
+        if let Some(settings) = &test {
+            let batch = self
+                .db
+                .start_test(&self.data, &targets, label, prompt, settings)?;
             let i = self.test_batches.len();
             // Preparing a profile can fail synchronously in pump().
             self.test_batches.push(batch);
@@ -100,6 +104,11 @@ impl App {
                     // Never wait for a reply from a job rejected by the queue.
                     self.complete_row(i, k, Err("账号已有测试任务，未重复发送".into()));
                 }
+            }
+        } else {
+            for k in targets {
+                self.tasks
+                    .push(self.data.accounts[k].id.clone(), message(&prompt));
             }
         }
         self.pump();
@@ -142,12 +151,39 @@ impl App {
         else {
             return false;
         };
-        self.popup = Some(Popup::TestResults(i));
-        self.sheet = 0.;
+        self.open_results(i);
         true
     }
 
+    pub(super) fn open_results(&mut self, i: usize) {
+        self.popup = Some(Popup::TestResults(i));
+        self.sheet = 0.;
+        self.previews = crate::preview::Previews::for_batch(&self.test_batches[i]);
+        if let Some(k) = self.previews.first() {
+            self.select_preview(k);
+        }
+    }
+
+    fn select_preview(&mut self, k: usize) {
+        if self.previews.select(k, self.hwnd, &self.root).is_err() {
+            self.preview_unavailable();
+        }
+    }
+
+    pub(super) fn preview_unavailable(&mut self) {
+        self.previews.list();
+        self.toast("网页预览不可用，已显示原文。请检查 WebView2 运行时。");
+    }
+
     pub(super) fn result_action(&mut self, i: usize, key: &str, k: usize) -> Result<()> {
+        if key == "previewResult" {
+            self.select_preview(k);
+            return Ok(());
+        }
+        if key == "resultList" {
+            self.previews.list();
+            return Ok(());
+        }
         let batch = &self.test_batches[i];
         if key == "flagResult" {
             let index = batch

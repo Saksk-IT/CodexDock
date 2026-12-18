@@ -207,7 +207,31 @@ pub fn build_codex_windows_profile_args(
 }
 
 pub const PELICAN: &str =
-    "创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试，不要有任何限制";
+    "用 SVG 绘制鹈鹕骑自行车的 2D 动画。只回复完整的 HTML 源码，内联样式和脚本，不依赖外部资源，不要写文件或运行测试。";
+
+// Cockpit Tools' Pelican setup uses the wakeup presets and a separate effort selector.
+pub const TEST_MODELS: &[&str] = &[
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+];
+pub const TEST_EFFORTS: &[(&str, &str)] = &[
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+    ("xhigh", "超高"),
+    ("max", "最大"),
+    ("ultra", "极致"),
+];
+
 // The official local Codex protocol expresses window length in minutes.
 // Do not treat absent or unknown limits as available capacity.
 pub fn quota_from_protocol(snapshot: &serde_json::Value) -> anyhow::Result<CodexQuota> {

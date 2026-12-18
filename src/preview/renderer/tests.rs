@@ -1,0 +1,194 @@
+use super::*;
+use crate::{
+    app::{App, Popup},
+    model::TestSettings,
+    store::Store,
+    tests::{account, Sandbox},
+};
+use std::{
+    io::Cursor,
+    thread,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    System::Com::*,
+    UI::{Shell::SHCreateMemStream, WindowsAndMessaging::*},
+};
+
+fn pump() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    thread::sleep(Duration::from_millis(12));
+}
+
+// Check pixels rendered by the actual engine, not just whether navigation started.
+fn expect_color(app: &App, color: [u8; 3]) -> Result<()> {
+    let view = &app.previews.renderer.as_ref().unwrap().0;
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        pump();
+        assert!(
+            start.elapsed().as_secs() < 18,
+            "expected {color:?}, last frame {last:?}"
+        );
+        assert!(!view.failed.get(), "WebView2 failed to initialize");
+        let Some(controller) = view.controller.get() else {
+            continue;
+        };
+        unsafe {
+            let stream = SHCreateMemStream(None).unwrap();
+            let done = Rc::new(Cell::new(None));
+            let finished = done.clone();
+            let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                finished.set(Some(result.is_ok()));
+                Ok(())
+            }));
+            if controller
+                .CoreWebView2()?
+                .CapturePreview(
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                    &stream,
+                    &handler,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            while done.get().is_none() && start.elapsed().as_secs() < 18 {
+                pump();
+            }
+            if done.get() != Some(true) {
+                continue;
+            }
+            let mut size = 0;
+            stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+            stream.Seek(0, STREAM_SEEK_SET, None)?;
+            let mut data = vec![0u8; size as usize];
+            stream
+                .Read(data.as_mut_ptr().cast(), size as u32, None)
+                .ok()?;
+            let mut reader = png::Decoder::new(Cursor::new(&data)).read_info()?;
+            let mut pixels = vec![0u8; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut pixels)?;
+            let pos = (info.width * (info.height / 2) + info.width / 2) as usize
+                * info.color_type.samples();
+            last = Some(<[u8; 3]>::try_from(&pixels[pos..pos + 3])?);
+            if last == Some(color) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an installed WebView2 runtime"]
+fn pelican_preview_renders_isolated_html_and_replays_svg() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut db = Store::open(&tmp.0)?;
+    let mut data = db.read()?;
+    data.accounts = (0..3).map(account).collect();
+    data.refresh = 0;
+    data.updates.automatic = false;
+    db.save(&data)?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let html = format!(
+        r#"请保存为 pelican.html
+```html
+<!doctype html><html><body style="background:red">鹈鹕
+<script>
+  document.body.style.background = 'blue';
+  fetch('http://{}/').catch(() => {{}});
+  let isolated = false;
+  try {{ void parent.document; }} catch {{ isolated = true; }}
+  if (isolated && !window.RTCPeerConnection) {{
+    setTimeout(() => document.body.style.background = 'rgb(23, 156, 101)', 70);
+  }}
+</script></body></html>
+```"#,
+        listener.local_addr()?
+    );
+    let svg = "<svg width='100%' height='100%'><rect width='100%' height='100%' fill='rgb(20,85,215)'/></svg>";
+    let mut batch = db.start_test(
+        &data,
+        &[0, 1, 2],
+        "鹈鹕测试",
+        "test".into(),
+        &TestSettings::new("test", "low")?,
+    )?;
+    for (row, result) in
+        batch
+            .rows
+            .iter_mut()
+            .zip([Err("未完成".into()), Ok(html.clone()), Ok(svg.into())])
+    {
+        row.outcome = Some(result);
+        db.record_test(batch.id, row)?;
+    }
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let hwnd = crate::create_window()?;
+        let mut app = App::open(hwnd, Canvas::create(hwnd, 1120, 768)?, tmp.0.clone())?;
+        app.test_batches.push(batch);
+        app.tick();
+        assert!(matches!(app.popup, Some(Popup::TestResults(0))));
+        assert_eq!(app.previews.current(), Some(2));
+        app.draw()?;
+        expect_color(&app, [23, 156, 101])?;
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        app.act(("readResult", 2));
+        app.draw()?;
+        assert_eq!(
+            app.form.as_ref().unwrap().values()?[0].replace("\r\n", "\n"),
+            html
+        );
+        app.dismiss();
+        app.act(("previewResult", 3));
+        app.act(("previewResult", 2));
+        app.act(("previewResult", 3));
+        app.draw()?;
+        expect_color(&app, [20, 85, 215])?;
+        assert_eq!(app.previews.current(), Some(3));
+        app.act(("flagResult", 3));
+        assert!(app.data.accounts[2].low_quality() && !app.data.accounts[1].low_quality());
+        app.act(("resultList", 0));
+        app.draw()?;
+        assert!(app.previews.renderer.is_none());
+        assert!(app
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, k)| *k == ("previewResult", 2)));
+        app.dismiss();
+        app.act(("nav", 4));
+        app.act(("history", 0));
+        app.act(("reopenTest", 0));
+        app.draw()?;
+        expect_color(&app, [23, 156, 101])?;
+        app.dismiss();
+        assert!(app.previews.renderer.is_none() && app.idle());
+        app.dismiss();
+        app.act(("reply", 2));
+        app.draw()?;
+        assert_eq!(app.test_batches[0].rows.len(), 1);
+        assert_eq!(app.test_batches[0].rows[0].account_id, data.accounts[2].id);
+        expect_color(&app, [20, 85, 215])?;
+        app.dismiss();
+        app.act(("reply", 0));
+        assert!(app.previews.renderer.is_none());
+        app.dismiss();
+        drop(app);
+        DestroyWindow(hwnd)?;
+        CoUninitialize();
+    }
+    Ok(())
+}

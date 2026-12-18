@@ -43,7 +43,7 @@ impl Job {
             Self::Verify => Kind::Verify,
             Self::Refresh => Kind::Refresh,
             Self::Redeem(_) => Kind::Redeem,
-            Self::Message { wake: true, .. } => Kind::Wake,
+            Self::Message { test: None, .. } => Kind::Wake,
             Self::Message { .. } => Kind::Test,
         }
     }
@@ -169,7 +169,7 @@ mod tests {
         Job::Message {
             label: String::new(),
             prompt: String::new(),
-            wake,
+            test: (!wake).then(|| crate::model::TestSettings::new("test", "high").unwrap()),
         }
     }
     #[test]

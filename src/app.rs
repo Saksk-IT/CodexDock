@@ -67,6 +67,7 @@ pub struct App {
     pub tests: bool,
     pub test_batches: Vec<TestBatch>,
     pub test_history: Option<TestHistory>,
+    pub previews: crate::preview::Previews,
     pub operations: HashMap<String, Operation>,
     progress: HashMap<String, Panel>,
     pub(crate) authorizations: HashMap<String, Authorization>,
@@ -121,6 +122,7 @@ impl App {
             tests: false,
             test_batches: Vec::new(),
             test_history: None,
+            previews: Default::default(),
             operations: HashMap::new(),
             progress: HashMap::new(),
             authorizations: HashMap::new(),
@@ -414,7 +416,7 @@ impl App {
                     a.card_until = None;
                 }
                 if let Job::Message {
-                    label, wake: true, ..
+                    label, test: None, ..
                 } = &job
                 {
                     self.db.record(&id, label, &format!("未完成 · {msg}"))?;
@@ -451,6 +453,10 @@ impl App {
     pub fn tick(&mut self) -> bool {
         let t = now();
         let mut changed = self.poll_proxy();
+        if self.previews.failed() {
+            self.preview_unavailable();
+            changed = true;
+        }
         if let Some(notify) = self.updater.tick(&self.root, &self.data.updates) {
             if notify && self.form.is_none() && self.popup.is_none() {
                 self.toast(self.updater.status.clone());
@@ -618,6 +624,7 @@ impl App {
                     }
                 }
                 Some(Popup::TestResults(i)) => {
+                    self.previews = Default::default();
                     self.test_batches.remove(i);
                     if let Some(history) = &self.test_history {
                         self.popup = Some(Popup::TestHistory);
@@ -712,9 +719,13 @@ impl App {
             }
             return Ok(());
         }
-        if key == "testMode" {
+        if matches!(key, "testMode" | "testEffort") {
             if let Some(f) = &mut self.form {
-                f.switch_test_prompt(k)?;
+                if key == "testMode" {
+                    f.switch_test_prompt(k)?;
+                } else {
+                    f.select_effort(k);
+                }
             }
             return Ok(());
         }
@@ -1275,50 +1286,41 @@ impl App {
             }
             "mode" => self.tests = k == 1,
             "week" => self.week = k == 1,
-            "libraryTest" => self.open_library_test()?,
-            "send" => {
+            "libraryTest" => self.open_test(true)?,
+            "send" if self.page == 4 => self.open_test(false)?,
+            "send" if self.page == 3 => {
                 let targets = self.batch();
                 ensure!(
                     !self.selected.is_empty() && !targets.is_empty(),
                     "请先勾选可用账号"
                 );
-                let wake = self.page == 3;
-                let prompt = if wake {
-                    DEFAULT_WAKE_PROMPT
-                } else if self.tests {
-                    DEFAULT_TEST_PROMPT
-                } else {
-                    PELICAN
-                };
-                let title = if wake {
-                    "提前唤醒"
-                } else if self.tests {
-                    "自定义提示词"
-                } else {
-                    "鹈鹕测试"
-                };
                 let detail = format!(
                     "向 {} 个所选账号各发送一次请求，会消耗额度。额度窗口以官方实际返回为准。",
                     targets.len()
                 );
                 self.form(
                     ("send", 0),
-                    title,
+                    "提前唤醒",
                     &detail,
                     "确认发送",
-                    &[("*提示词", prompt.into())],
+                    &[("*提示词", DEFAULT_WAKE_PROMPT.into())],
                 )?;
             }
             "reply" => {
                 let a = &self.data.accounts[k];
-                let (label, _, reply) = self.db.last(&a.id, false)?.context("该账号暂无测试结果")?;
-                self.form(
-                    ("view", k),
-                    &label,
-                    &a.contact.email.clone(),
-                    "关闭",
-                    &[("*原始回复（只读）", reply)],
-                )?;
+                let batch = self.db.last_test(&a.id)?;
+                if batch.label == "鹈鹕测试" {
+                    self.test_batches.push(batch);
+                    self.open_results(self.test_batches.len() - 1);
+                } else {
+                    self.form(
+                        ("view", k),
+                        &batch.label,
+                        &a.contact.email.clone(),
+                        "关闭",
+                        &[("*原始回复（只读）", batch.rows[0].text().to_owned())],
+                    )?;
+                }
             }
             _ => {}
         }
@@ -1559,11 +1561,16 @@ impl App {
                         && targets.len() == self.selected.len(),
                     "请核对所选账号"
                 );
-                let custom = if key == "libraryTest" {
+                let (custom, test) = if wake {
+                    ensure!(key == "send", "请从唤醒页面发起");
+                    (false, None)
+                } else {
                     let form = self.form.as_ref().context("请重新选择测试账号")?;
+                    let library = key == "libraryTest";
+                    let expected_page = if library { 1 } else { 4 };
                     targets.retain(|&i| self.data.accounts[i].active());
                     ensure!(
-                        self.page == 1
+                        self.page == expected_page
                             && !targets.is_empty()
                             && targets
                                 .iter()
@@ -1571,10 +1578,10 @@ impl App {
                                 .eq(&form.test_accounts),
                         "可测试账号已变化，请关闭窗口重新核对"
                     );
-                    k == 1
-                } else {
-                    ensure!(wake || self.page == 4, "请从测智或唤醒页面发起");
-                    self.tests
+                    (
+                        if library { k == 1 } else { self.tests },
+                        Some(form.test_settings()?),
+                    )
                 };
                 let label = if wake {
                     "提前唤醒"
@@ -1593,7 +1600,7 @@ impl App {
                     }),
                     "所选账号中有正在授权、操作实例或执行同类任务的账号，请核对后再发送"
                 );
-                return self.send_messages(targets, wake, label, v[0].clone());
+                return self.send_messages(targets, test, label, v[0].clone());
             }
             "tags" => {
                 ensure!(

@@ -1,4 +1,8 @@
-use crate::paint::*;
+use crate::{
+    model::{TestSettings, DEFAULT_TEST_MODEL},
+    paint::*,
+    upstream::{TEST_EFFORTS, TEST_MODELS},
+};
 use anyhow::{ensure, Result};
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::{
@@ -135,6 +139,8 @@ pub struct Form {
     pub rect: Rect,
     pub error: String,
     pub test_accounts: Vec<String>,
+    model_picker: Option<HWND>,
+    effort: &'static str,
     pub taskbar_quota: bool,
     pub auto_update: bool,
     other_prompt: String,
@@ -144,6 +150,9 @@ impl Drop for Form {
         unsafe {
             for e in &self.fields {
                 let _ = DestroyWindow(e.hwnd);
+            }
+            if let Some(picker) = self.model_picker {
+                let _ = DestroyWindow(picker);
             }
             let _ = DeleteObject(self.font);
         }
@@ -193,6 +202,8 @@ impl Form {
             rect: Rect(268., 0., 584., 0.),
             error: String::new(),
             test_accounts: Vec::new(),
+            model_picker: None,
+            effort: TestSettings::default_effort(DEFAULT_TEST_MODEL),
             taskbar_quota: false,
             auto_update: false,
             other_prompt: String::new(),
@@ -295,6 +306,71 @@ impl Form {
         }
         Ok(f)
     }
+    pub fn add_test_settings(&mut self, owner: HWND, canvas: &Canvas) -> Result<()> {
+        unsafe {
+            let picker = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("COMBOBOX"),
+                None,
+                WS_CHILD
+                    | WS_TABSTOP
+                    | WS_VSCROLL
+                    | WINDOW_STYLE((CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32),
+                0,
+                0,
+                10,
+                10,
+                owner,
+                None,
+                None,
+                None,
+            )?;
+            self.model_picker = Some(picker);
+            SendMessageW(picker, WM_SETFONT, WPARAM(self.font.0 as usize), LPARAM(0));
+            for &model in TEST_MODELS {
+                let text = HSTRING::from(model);
+                let index = SendMessageW(
+                    picker,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(text.as_ptr() as isize),
+                );
+                ensure!(index.0 >= 0, "加载模型列表失败");
+            }
+            let default = TEST_MODELS
+                .iter()
+                .position(|&id| id == DEFAULT_TEST_MODEL)
+                .ok_or_else(|| anyhow::anyhow!("缺少默认测智模型"))?;
+            SendMessageW(picker, CB_SETCURSEL, WPARAM(default), LPARAM(0));
+        }
+        self.rect.3 += 80.;
+        self.layout(canvas);
+        Ok(())
+    }
+    pub fn model_selected(&mut self, hwnd: HWND) {
+        if self.model_picker == Some(hwnd) {
+            let index = unsafe { SendMessageW(hwnd, CB_GETCURSEL, WPARAM(0), LPARAM(0)) };
+            if let Some(model) = TEST_MODELS.get(index.0 as usize) {
+                self.effort = TestSettings::default_effort(model);
+                self.error.clear();
+            }
+        }
+    }
+    pub fn select_effort(&mut self, index: usize) {
+        if let Some(&(effort, _)) = TEST_EFFORTS.get(index) {
+            self.effort = effort;
+            self.error.clear();
+        }
+    }
+    pub fn test_settings(&self) -> Result<TestSettings> {
+        let picker = self
+            .model_picker
+            .ok_or_else(|| anyhow::anyhow!("请选择模型"))?;
+        let mut buf = [0u16; 130];
+        let len = unsafe { GetWindowTextW(picker, &mut buf) } as usize;
+        ensure!(len <= 128, "模型名称过长");
+        TestSettings::new(&String::from_utf16_lossy(&buf[..len]), self.effort)
+    }
     pub fn hide_inputs(&self) {
         for field in &self.fields {
             unsafe {
@@ -314,10 +390,34 @@ impl Form {
                     for field in &self.fields {
                         SendMessageW(field.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
                     }
+                    if let Some(picker) = self.model_picker {
+                        SendMessageW(picker, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+                    }
                     let _ = DeleteObject(self.font);
                 }
                 self.font = font;
                 self.font_height = height;
+            }
+        }
+        if let Some(picker) = self.model_picker {
+            let Rect(x, y, _, h) = self.rect;
+            let s = c.scale;
+            unsafe {
+                SendMessageW(
+                    picker,
+                    CB_SETITEMHEIGHT,
+                    WPARAM(usize::MAX),
+                    LPARAM((28. * s) as isize),
+                );
+                let _ = SetWindowPos(
+                    picker,
+                    None,
+                    ((c.left + x + 26.) * s) as i32,
+                    ((y + h - 140.) * s) as i32,
+                    (201. * s) as i32,
+                    (300. * s) as i32,
+                    SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                );
             }
         }
         for e in &self.fields {
@@ -583,6 +683,35 @@ impl Form {
             let r = e.rect;
             c.t(x + r.0, y + r.1 - 29., r.2, &e.label, 13, INK, true);
             c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xc8d4e4, 7.);
+        }
+        if self.model_picker.is_some() {
+            let top = y + h - 140.;
+            c.t(
+                x + 26.,
+                top - 29.,
+                201.,
+                "模型（可直接输入）",
+                13,
+                INK,
+                true,
+            );
+            c.t(
+                x + 243.,
+                top - 29.,
+                310.,
+                &format!("思考强度 · {}", self.effort),
+                13,
+                INK,
+                true,
+            );
+            for (i, &(effort, label)) in TEST_EFFORTS.iter().enumerate() {
+                let selected = self.effort == effort;
+                let r = Rect(x + 243. + 53. * i as f32, top, 50., 34.);
+                c.hit(r, ("testEffort", i));
+                c.fill(r, if selected { LIGHT } else { PAPER }, 7.);
+                c.outline(r, if selected || c.over(r) { BLUE } else { LINE }, 7.);
+                c.center(r, label, 13, if selected { BLUE } else { SUB }, selected);
+            }
         }
         if self.key.0 == "interval" {
             let quota = ("taskbarQuota", 0);

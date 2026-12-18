@@ -44,6 +44,7 @@ fn main() {
             let mut prompt = String::new();
             io::stdin().read_to_string(&mut prompt).unwrap();
             assert!(!prompt.is_empty());
+            fs::write(home.join("exec.args"), std::env::args().skip(2).collect::<Vec<_>>().join("\n")).unwrap();
             fs::write(home.join("exec.prompt"), prompt).unwrap();
             fs::write(home.join("exec.pid"), &pid).unwrap();
             hold(&home.join("hold"));

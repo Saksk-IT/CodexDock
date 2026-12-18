@@ -163,7 +163,7 @@ impl App {
             Job::Message {
                 label: String::new(),
                 prompt: String::new(),
-                wake,
+                test: (!wake).then(|| TestSettings::new("test", "high").unwrap()),
             }
         }
     }
@@ -418,6 +418,10 @@ impl App {
             fs::read_to_string(homes[2].join("exec.prompt")).unwrap(),
             PELICAN
         );
+        let wake = fs::read_to_string(homes[1].join("exec.args")).unwrap();
+        assert!(!wake.contains("--model") && !wake.contains("model_reasoning_effort"));
+        let args = fs::read_to_string(homes[2].join("exec.args")).unwrap();
+        assert!(args.ends_with("--model\ngpt-6.3-astra\n-c\nmodel_reasoning_effort=\"max\"\n-"));
         let pid = |k: usize| {
             fs::read_to_string(homes[k].join(if [1, 2].contains(&k) {
                 "exec.pid"
@@ -697,7 +701,12 @@ impl App {
         let prompt = "第一行\r\n第二行\r\n第三行";
         self.act(("nav", 4));
         self.act(("select", 1));
-        self.submit(("send", 0), vec![prompt.into()]).unwrap();
+        self.act(("send", 0));
+        unsafe {
+            let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
+            SetWindowTextW(input, &HSTRING::from(prompt)).unwrap();
+        }
+        self.act(("submit", 0));
         wait(self, |a| a.idle());
         assert!(matches!(self.popup, Some(Popup::TestResults(0))));
         assert!(matches!(self.test_batches[0].rows[0].outcome, Some(Err(_))));
@@ -751,12 +760,29 @@ impl App {
         let form = self.form.as_ref().unwrap();
         assert_eq!(form.values().unwrap(), ["ciallo"]);
         assert_eq!(form.test_accounts.len(), 2);
+        let default = TestSettings::new("gpt-6.3-astra", "max").unwrap();
+        assert_eq!(form.test_settings().unwrap(), default);
         snapshot(self, "library-prompt");
+        let picker = unsafe { FindWindowExW(self.hwnd, None, w!("ComboBox"), None).unwrap() };
+        unsafe {
+            use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+            SendMessageW(picker, CB_SETCURSEL, WPARAM(1), LPARAM(0));
+        }
+        self.form.as_mut().unwrap().model_selected(picker);
+        assert_eq!(
+            self.form.as_ref().unwrap().test_settings().unwrap().effort,
+            "medium"
+        );
+        self.click_visible(("testEffort", 3));
         unsafe {
             let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
             SetWindowTextW(input, w!("我的提示词")).unwrap();
         }
         self.click_visible(("testMode", 0));
+        assert_eq!(
+            self.form.as_ref().unwrap().test_settings().unwrap().effort,
+            "xhigh"
+        );
         assert_eq!(self.form.as_ref().unwrap().values().unwrap(), [PELICAN]);
         self.draw().unwrap();
         self.click_visible(("testMode", 1));
@@ -774,6 +800,17 @@ impl App {
         self.act(("layout", 0));
         snapshot(self, "library-selection");
         self.click_visible(("libraryTest", 0));
+        assert_eq!(
+            self.form.as_ref().unwrap().test_settings().unwrap(),
+            default
+        );
+        let picker = unsafe { FindWindowExW(self.hwnd, None, w!("ComboBox"), None).unwrap() };
+        unsafe { SetWindowTextW(picker, w!("  ")).unwrap() };
+        self.act(("submit", 0));
+        assert!(self.form.as_ref().unwrap().error.contains("模型") && self.idle());
+        unsafe { SetWindowTextW(picker, w!("custom-model")).unwrap() };
+        self.draw().unwrap();
+        self.click_visible(("testEffort", 2));
         self.draw().unwrap();
         self.click_visible(("submit", 0));
         wait(self, |a| a.idle());
@@ -783,7 +820,13 @@ impl App {
         let batch = &self.test_batches[0];
         assert_eq!(batch.rows.len(), 2);
         assert_eq!(batch.label, "自定义测试");
+        assert_eq!(
+            batch.settings,
+            Some(TestSettings::new("custom-model", "high").unwrap())
+        );
         for (i, k) in [0, 2].into_iter().enumerate() {
+            let args = fs::read_to_string(homes[k].join("exec.args")).unwrap();
+            assert!(args.ends_with("--model\ncustom-model\n-c\nmodel_reasoning_effort=\"high\"\n-"));
             assert_eq!(batch.account_index(&self.data, i + 1), Some(k));
             assert_eq!(
                 fs::read_to_string(homes[k].join("exec.prompt")).unwrap(),

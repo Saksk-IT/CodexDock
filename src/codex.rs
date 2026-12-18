@@ -1,6 +1,6 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
 use crate::auth;
-use crate::model::{now, Access, Account, Contact};
+use crate::model::{now, Access, Account, Contact, TestSettings};
 use crate::proxy::{Endpoint, Lease, Route};
 use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -180,7 +180,8 @@ pub enum Job {
     Message {
         label: String,
         prompt: String,
-        wake: bool,
+        // Wakeups inherit the profile's CLI defaults. Tests always pin both options.
+        test: Option<TestSettings>,
     },
     Verify,
 }
@@ -331,10 +332,10 @@ async fn sync(
     if let Job::Message {
         label,
         prompt,
-        wake,
+        test,
     } = job
     {
-        if *wake {
+        if test.is_none() {
             if let Some((reason, _)) = account.wake_blocker() {
                 // Keep the fresh quota snapshot so the row also explains the skip.
                 let note = format!("已跳过唤醒 · {reason}，未发送消息");
@@ -353,7 +354,7 @@ async fn sync(
                     .all(|&w| account.limit(w).is_none_or(|s| s.0 > 0)),
             "额度暂不可用"
         );
-        let output = run_test(exe, home, root, prompt, cli.proxy).await?;
+        let output = run_test(exe, home, root, prompt, test.as_ref(), cli.proxy).await?;
         reply = Some((label.clone(), output));
         note = format!("{label}已完成");
         if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
@@ -393,21 +394,26 @@ async fn run_test(
     home: &Path,
     root: &Path,
     prompt: &str,
+    test: Option<&TestSettings>,
     proxy: Option<Endpoint>,
 ) -> Result<String> {
     let dir = root.join("tasks").join(crate::model::new_id());
     std::fs::create_dir_all(&dir)?;
-    let mut child = command(exe, home, proxy)?
-        .current_dir(&dir)
-        .args([
-            "exec",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-",
-        ])
-        .spawn()?;
+    let mut cmd = command(exe, home, proxy)?;
+    cmd.current_dir(&dir).args([
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+    ]);
+    if let Some(test) = test {
+        cmd.arg("--model")
+            .arg(&test.model)
+            .arg("-c")
+            .arg(format!(r#"model_reasoning_effort="{}""#, test.effort));
+    }
+    let mut child = cmd.arg("-").spawn()?;
     if let Some(mut input) = child.stdin.take() {
         input.write_all(prompt.as_bytes()).await?;
     }

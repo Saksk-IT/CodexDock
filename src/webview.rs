@@ -1,8 +1,62 @@
-//! Keep single-file deployment on both Windows toolchains.
-use anyhow::Result;
+//! Shared WebView2 bootstrap. Each caller supplies an independent temporary profile
+//! and installs its own navigation policy before loading any content.
+use crate::auth::Profile;
+use anyhow::{ensure, Result};
 use std::path::Path;
-use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use windows::core::{HSTRING, PCWSTR};
+use webview2_com::{take_pwstr, Microsoft::Web::WebView2::Win32::*};
+use windows::{
+    core::{Interface, HSTRING, PCWSTR, PWSTR},
+    Win32::Foundation::{BOOL, HWND},
+};
+
+pub fn create_private(
+    environment: ICoreWebView2Environment,
+    profile: &Profile,
+    hwnd: HWND,
+    handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+) -> Result<()> {
+    unsafe {
+        let env = environment.cast::<ICoreWebView2Environment10>()?;
+        // Environment variables or machine policies may redirect the user data folder.
+        let mut folder = PWSTR::null();
+        env.UserDataFolder(&mut folder)?;
+        ensure!(std::fs::canonicalize(take_pwstr(folder))? == profile.path.canonicalize()?);
+        let options = env.CreateCoreWebView2ControllerOptions()?;
+        options.SetIsInPrivateModeEnabled(true)?;
+        env.CreateCoreWebView2ControllerWithOptions(hwnd, &options, handler)?;
+    }
+    Ok(())
+}
+
+pub fn configure(control: &ICoreWebView2Controller, scratch: &Profile) -> Result<ICoreWebView2> {
+    unsafe {
+        let web = control.CoreWebView2()?;
+        let mut pid = 0;
+        web.BrowserProcessId(&mut pid)?;
+        scratch.track(pid);
+        let profile = web.cast::<ICoreWebView2_13>()?.Profile()?;
+        let mut private = BOOL::default();
+        profile.IsInPrivateModeEnabled(&mut private)?;
+        ensure!(private.as_bool());
+        profile
+            .cast::<ICoreWebView2Profile3>()?
+            .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)?;
+        let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
+        settings.SetIsPasswordAutosaveEnabled(false)?;
+        settings.SetIsGeneralAutofillEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetIsWebMessageEnabled(false)?;
+        settings.SetAreDevToolsEnabled(false)?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetIsStatusBarEnabled(false)?;
+        control
+            .cast::<ICoreWebView2Controller4>()?
+            .SetAllowExternalDrop(false)?;
+        Ok(web)
+    }
+}
 
 #[cfg(target_env = "msvc")]
 pub(super) fn start(

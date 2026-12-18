@@ -1,6 +1,6 @@
 //! One WebView2 window per open, on CodexDock's STA. COM callbacks only queue
 //! outcomes. The normal login poll closes the view outside of WebView2 callbacks.
-mod loader;
+use crate::webview;
 mod navigation;
 mod window;
 
@@ -12,17 +12,13 @@ use std::{
     rc::Rc,
 };
 use webview2_com::{
-    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    Microsoft::Web::WebView2::Win32::*,
 };
-use windows::{
-    core::{Interface, PWSTR},
-    Win32::{
-        Foundation::{BOOL, HWND},
-        UI::WindowsAndMessaging::{
-            DestroyWindow, GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow,
-            SW_RESTORE,
-        },
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        DestroyWindow, GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
     },
 };
 
@@ -75,7 +71,7 @@ impl Browser {
             unsafe { options.set_additional_browser_arguments(endpoint.browser_args().join(" ")) };
             ICoreWebView2EnvironmentOptions::from(options)
         });
-        loader::start(&browser.0.profile.path, &handler, options.as_ref()).context(UNAVAILABLE)?;
+        webview::start(&browser.0.profile.path, &handler, options.as_ref()).context(UNAVAILABLE)?;
         Ok(browser)
     }
 
@@ -119,16 +115,6 @@ impl Window {
         entry: Rc<Entry>,
     ) -> Result<()> {
         unsafe {
-            let env = environment.cast::<ICoreWebView2Environment10>()?;
-            // Environment variables or machine policies may redirect the UDF.
-            // Refuse to navigate unless the runtime actually honored isolation.
-            let mut folder = PWSTR::null();
-            env.UserDataFolder(&mut folder)?;
-            ensure!(
-                std::fs::canonicalize(take_pwstr(folder))? == self.profile.path.canonicalize()?
-            );
-            let options = env.CreateCoreWebView2ControllerOptions()?;
-            options.SetIsInPrivateModeEnabled(true)?;
             let window = self.clone();
             let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                 move |result, controller| {
@@ -145,7 +131,7 @@ impl Window {
                     Ok(())
                 },
             ));
-            env.CreateCoreWebView2ControllerWithOptions(self.hwnd, &options, &handler)?;
+            webview::create_private(environment, &self.profile, self.hwnd, &handler)?;
         }
         Ok(())
     }
@@ -157,32 +143,7 @@ impl Window {
     ) -> Result<()> {
         let control = self.controller.get_or_init(|| controller);
         unsafe {
-            let web = control.CoreWebView2()?;
-            let mut pid = 0;
-            web.BrowserProcessId(&mut pid)?;
-            self.profile.track(pid);
-            let profile = web.cast::<ICoreWebView2_13>()?.Profile()?;
-            let mut private = BOOL::default();
-            profile.IsInPrivateModeEnabled(&mut private)?;
-            ensure!(private.as_bool());
-            profile
-                .cast::<ICoreWebView2Profile3>()?
-                .SetPreferredTrackingPreventionLevel(
-                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
-                )?;
-            let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
-            settings.SetIsPasswordAutosaveEnabled(false)?;
-            settings.SetIsGeneralAutofillEnabled(false)?;
-            settings.SetAreHostObjectsAllowed(false)?;
-            settings.SetIsWebMessageEnabled(false)?;
-            settings.SetAreDevToolsEnabled(false)?;
-            settings.SetAreDefaultContextMenusEnabled(false)?;
-            settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
-            settings.SetAreDefaultScriptDialogsEnabled(false)?;
-            settings.SetIsStatusBarEnabled(false)?;
-            control
-                .cast::<ICoreWebView2Controller4>()?
-                .SetAllowExternalDrop(false)?;
+            let web = webview::configure(control, &self.profile)?;
             self.resize()?;
             if GetForegroundWindow() == self.hwnd {
                 let _ = control.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);

@@ -172,6 +172,7 @@ impl Store {
         let ids = stmt.query_map([], |r| r.get(0))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
+    #[cfg(test)]
     pub fn last(&self, id: &str, wake: bool) -> Result<Option<(String, i64, String)>> {
         Ok(self
             .0

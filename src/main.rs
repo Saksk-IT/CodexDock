@@ -8,6 +8,7 @@ mod frame;
 mod launch;
 mod model;
 mod paint;
+mod preview;
 mod protected;
 mod proxy;
 mod store;
@@ -20,6 +21,7 @@ mod tray;
 mod update;
 mod upstream;
 mod view;
+mod webview;
 use std::{cell::RefCell, path::PathBuf};
 use windows::{
     core::{w, HSTRING},
@@ -179,6 +181,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         let Some(a) = ctx.as_mut() else { return false };
         let mut repaint = true;
         match msg {
+            WM_COMMAND if lp.0 != 0 && (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
+                if let Some(f) = &mut a.form {
+                    f.model_selected(HWND(lp.0 as _));
+                }
+            }
             WM_SIZE => {
                 if !IsIconic(hwnd).as_bool() {
                     if let Ok((w, h)) = size(hwnd) {

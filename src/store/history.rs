@@ -6,7 +6,8 @@ use anyhow::{ensure, Context};
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS test_batches (
-            id INTEGER PRIMARY KEY, started INTEGER NOT NULL, label TEXT NOT NULL, prompt TEXT NOT NULL
+            id INTEGER PRIMARY KEY, started INTEGER NOT NULL, label TEXT NOT NULL, prompt TEXT NOT NULL,
+            model TEXT, effort TEXT
         );
         CREATE TABLE IF NOT EXISTS test_entries (
             batch_id INTEGER NOT NULL REFERENCES test_batches(id),
@@ -20,6 +21,17 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         WHEN NOT EXISTS (SELECT 1 FROM test_entries WHERE batch_id=OLD.batch_id)
         BEGIN DELETE FROM test_batches WHERE id=OLD.batch_id; END;",
     )?;
+    for column in ["model", "effort"] {
+        if !db
+            .prepare("SELECT 1 FROM pragma_table_info('test_batches') WHERE name=?")?
+            .exists([column])?
+        {
+            db.execute(
+                &format!("ALTER TABLE test_batches ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -29,25 +41,57 @@ pub struct TestSummary {
     pub label: String,
     // Legacy runs have no batch identity or saved prompt.
     pub prompt: Option<String>,
+    pub settings: Option<TestSettings>,
     pub accounts: String,
     pub total: usize,
     pub replied: usize,
 }
 
 impl Store {
+    // The reply arrow targets just this account, even for a multi-account run.
+    pub fn last_test(&self, account: &str) -> Result<TestBatch> {
+        self.0.query_row(
+            "SELECT coalesce(b.id,r.id),coalesce(b.started,r.at,0),r.label,coalesce(b.prompt,''),
+                    b.model,b.effort,coalesce(e.account_label,a.email),r.result,e.succeeded
+             FROM runs r JOIN accounts a ON a.id=r.account_id
+             LEFT JOIN test_entries e ON e.run_id=r.id LEFT JOIN test_batches b ON b.id=e.batch_id
+             WHERE r.account_id=? AND r.label <> '提前唤醒' ORDER BY r.id DESC LIMIT 1",
+            [account],
+            |r| {
+                let text: String = r.get(7)?;
+                let ok = r.get::<_, Option<bool>>(8)?.unwrap_or_else(|| !text.starts_with("未完成 · "));
+                Ok(TestBatch {
+                    id: r.get(0)?,
+                    started: r.get(1)?,
+                    label: r.get(2)?,
+                    prompt: r.get(3)?,
+                    settings: r.get::<_, Option<String>>(4)?.zip(r.get(5)?)
+                        .map(|(model, effort)| TestSettings { model, effort }),
+                    rows: vec![TestRow {
+                        account_id: account.into(),
+                        account: r.get(6)?,
+                        ticket: None,
+                        outcome: Some(if ok { Ok(text) } else { Err(text) }),
+                    }],
+                })
+            }
+        ).optional()?.context("该账号暂无测试结果")
+    }
+
     pub fn start_test(
         &mut self,
         model: &Model,
         targets: &[usize],
         label: &str,
         prompt: String,
+        settings: &TestSettings,
     ) -> Result<TestBatch> {
         ensure!(!targets.is_empty(), "请先勾选测试账号");
         let started = now();
         let tx = self.0.transaction()?;
         tx.execute(
-            "INSERT INTO test_batches(started,label,prompt) VALUES(?,?,?)",
-            params![started, label, prompt],
+            "INSERT INTO test_batches(started,label,prompt,model,effort) VALUES(?,?,?,?,?)",
+            params![started, label, prompt, settings.model, settings.effort],
         )?;
         let id = tx.last_insert_rowid();
         let mut rows = Vec::with_capacity(targets.len());
@@ -71,6 +115,7 @@ impl Store {
             started,
             label: label.into(),
             prompt,
+            settings: Some(settings.clone()),
             rows,
         })
     }
@@ -112,10 +157,10 @@ impl Store {
         let mut stmt = self.0.prepare(
             "SELECT b.id,b.started,b.label,substr(b.prompt,1,100),
                     substr(group_concat(e.account_label,'、' ORDER BY e.position),1,120),
-                    count(*),sum(coalesce(e.succeeded,0))
+                    count(*),sum(coalesce(e.succeeded,0)),b.model,b.effort
              FROM test_batches b JOIN test_entries e ON e.batch_id=b.id GROUP BY b.id
              UNION ALL
-             SELECT r.id,coalesce(r.at,0),r.label,NULL,a.email,1,r.result NOT LIKE '未完成 · %'
+             SELECT r.id,coalesce(r.at,0),r.label,NULL,a.email,1,r.result NOT LIKE '未完成 · %',NULL,NULL
              FROM runs r JOIN accounts a ON a.id=r.account_id
              WHERE r.label <> '提前唤醒' AND NOT EXISTS (SELECT 1 FROM test_entries WHERE run_id=r.id)
              ORDER BY 2 DESC,1 DESC",
@@ -129,6 +174,10 @@ impl Store {
                 accounts: r.get(4)?,
                 total: r.get(5)?,
                 replied: r.get(6)?,
+                settings: r
+                    .get::<_, Option<String>>(7)?
+                    .zip(r.get(8)?)
+                    .map(|(model, effort)| TestSettings { model, effort }),
             })
         })?;
         Ok(items.collect::<rusqlite::Result<_>>()?)
@@ -179,6 +228,7 @@ impl Store {
             id: item.id,
             started: item.started,
             label: item.label.clone(),
+            settings: item.settings.clone(),
             prompt,
             rows,
         })
@@ -191,6 +241,27 @@ mod tests {
     use crate::tests::{account, Sandbox};
 
     #[test]
+    fn older_batches_reopen_without_guessing_settings() -> Result<()> {
+        let t = Sandbox::new();
+        std::fs::create_dir_all(&t.0)?;
+        Connection::open(t.0.join("codexdock.sqlite3"))?.execute_batch(
+            "CREATE TABLE test_batches (id INTEGER PRIMARY KEY, started INTEGER NOT NULL, label TEXT NOT NULL, prompt TEXT NOT NULL);
+             INSERT INTO test_batches VALUES(1,1,'鹈鹕测试','原始提示词');"
+        )?;
+        let mut db = Store::open(&t.0)?;
+        let mut model = db.read()?;
+        model.accounts = vec![account(0)];
+        db.save(&model)?;
+        db.0.execute("INSERT INTO test_entries(batch_id,account_id,position,account_label) VALUES(1,?,0,'旧账号')", [&model.accounts[0].id])?;
+        drop(db);
+        let db = Store::open(&t.0)?;
+        let batch = db.load_test(&db.test_history()?[0])?;
+        assert_eq!(batch.prompt, "原始提示词");
+        assert!(batch.settings.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn replay_keeps_each_submission_and_its_original_replies() -> Result<()> {
         let t = Sandbox::new();
         let mut db = Store::open(&t.0)?;
@@ -200,10 +271,12 @@ mod tests {
         db.save(&model)?;
         let prompt = "相同的多行提示词\r\n".repeat(80);
         let long = format!("未完成 · 这是回复原文\n{}", "正文".repeat(2000));
-        let mut first = db.start_test(&model, &[1, 0], "自定义测试", prompt.clone())?;
+        let settings = TestSettings::new("gpt-6.3-astra", "max")?;
+        let mut first = db.start_test(&model, &[1, 0], "自定义测试", prompt.clone(), &settings)?;
         first.rows[1].outcome = Some(Err("测试失败".into()));
         db.record_test(first.id, &first.rows[1])?;
-        let mut second = db.start_test(&model, &[0], "自定义测试", prompt.clone())?;
+        let other = TestSettings::new("other", "low")?;
+        let mut second = db.start_test(&model, &[0], "自定义测试", prompt.clone(), &other)?;
         db.0.execute("UPDATE test_batches SET started=123", [])?;
         second.rows[0].outcome = Some(Ok("新回复".into()));
         db.record_test(second.id, &second.rows[0])?;
@@ -218,9 +291,11 @@ mod tests {
         let db = Store::open(&t.0)?;
         let items = db.test_history()?;
         assert_eq!(items.len(), 2);
+        assert_eq!(items[0].settings, Some(other));
         assert_eq!(db.load_test(&items[0])?.rows[0].text(), "新回复");
         assert_eq!((items[1].total, items[1].replied), (2, 1));
         let replay = db.load_test(&items[1])?;
+        assert_eq!(replay.settings, Some(settings));
         assert_eq!(replay.prompt, prompt);
         assert_eq!(replay.rows[0].account, first.rows[0].account);
         assert_eq!(replay.rows[0].outcome, Some(Ok(long)));
@@ -238,7 +313,8 @@ mod tests {
         let mut model = db.read()?;
         model.accounts = vec![account(0), account(1)];
         db.save(&model)?;
-        let mut batch = db.start_test(&model, &[0, 1], "自定义测试", "ciallo".into())?;
+        let settings = TestSettings::new("test", "medium")?;
+        let mut batch = db.start_test(&model, &[0, 1], "自定义测试", "ciallo".into(), &settings)?;
         batch.rows[0].outcome = Some(Ok("你好".into()));
         db.record_test(batch.id, &batch.rows[0])?;
         drop(db);

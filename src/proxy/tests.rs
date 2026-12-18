@@ -128,7 +128,7 @@ async fn quota_and_exec_share_the_live_account_endpoint() {
     let job = Job::Message {
         label: "test".into(),
         prompt: "offline".into(),
-        wake: false,
+        test: Some(crate::model::TestSettings::new("test", "high").unwrap()),
     };
     let update = run(&exe, &sandbox.0, a, &job, None, Some(route))
         .await

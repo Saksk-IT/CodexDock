@@ -328,15 +328,11 @@ pub(super) fn test_history(
             .as_deref()
             .unwrap_or("旧版单条记录 · 未保存提示词");
         c.t(tx, top + 34., 612., &history_line(prompt), 14, INK, false);
-        c.t(
-            tx,
-            top + 56.,
-            612.,
-            &history_line(&item.accounts),
-            12,
-            SUB,
-            false,
-        );
+        let details = match &item.settings {
+            Some(settings) => format!("{}  ·  {}", settings.summary(), item.accounts),
+            None => item.accounts.clone(),
+        };
+        c.t(tx, top + 56., 612., &history_line(&details), 12, SUB, false);
         c.glyph(
             "right",
             right - 32.,
@@ -461,6 +457,7 @@ pub(super) fn test_results(
     c: &mut Canvas,
     m: &Model,
     batch: &TestBatch,
+    pages: &crate::preview::Previews,
     offset: &mut f32,
     notice: &str,
     from_history: bool,
@@ -468,19 +465,26 @@ pub(super) fn test_results(
     let n = batch.rows.len();
     let prompt = preview(c, &batch.prompt, 2);
     let ph = prompt.height;
+    let selected = pages.current();
     let replies: Vec<_> = batch
         .rows
         .iter()
+        .filter(|_| selected.is_none())
         .map(|row| preview(c, row.text(), if n == 1 { 10 } else { 4 }))
         .collect();
     let total = replies.iter().map(|p| p.height + 10.).sum::<f32>() - 10.;
     let fixed = 76. + ph + 14. + 74.;
-    let h = (fixed + total).min(c.height - 52.);
-    let x = (WIDTH - RESULT_WIDTH) * 0.5;
+    let (width, h) = if selected.is_some() {
+        (976., (c.height - 52.).min(920.))
+    } else {
+        (RESULT_WIDTH, (fixed + total).min(c.height - 52.))
+    };
+    let inner = width - 48.;
+    let x = (WIDTH - width) * 0.5;
     let y = (c.height - h) * 0.5;
     let left = x + 24.;
-    let right = left + BLOCK_WIDTH;
-    c.panel(Rect(x, y, RESULT_WIDTH, h));
+    let right = left + inner;
+    c.panel(Rect(x, y, width, h));
     c.fill(Rect(left, y + 19., 38., 38.), LIGHT, 11.);
     c.glyph("lab", left + 8., y + 27., 22., BLUE);
     c.t(left + 51., y + 24., 94., "测试结果", 20, INK, true);
@@ -505,12 +509,23 @@ pub(super) fn test_results(
     );
 
     let py = y + 76.;
-    let prompt_box = Rect(left, py, BLOCK_WIDTH, ph);
+    let prompt_box = Rect(left, py, inner, ph);
     c.fill(prompt_box, LIGHT, 10.);
     c.glyph("pen", left + 16., py + 15., 15., BLUE);
-    c.t(left + 38., py + 9., 190., "测试提示词", 13, BLUE, true);
+    c.t(left + 38., py + 9., 80., "测试提示词", 13, BLUE, true);
+    if let Some(settings) = &batch.settings {
+        c.t(
+            left + 126.,
+            py + 9.,
+            inner - 278.,
+            &settings.summary(),
+            13,
+            SUB,
+            false,
+        );
+    }
     c.wrap(
-        Rect(left + 16., py + 44., BLOCK_WIDTH - 32., ph - 60.),
+        Rect(left + 16., py + 44., inner - 32., ph - 60.),
         if batch.prompt.is_empty() {
             "旧版记录未保存提示词"
         } else {
@@ -523,16 +538,43 @@ pub(super) fn test_results(
         result_actions(c, right - 140., py + 8., 0, prompt_box, prompt.truncated);
     }
 
-    let body = Rect(left - 1., py + ph + 13., BLOCK_WIDTH + 2., h - fixed + 2.);
+    let body = Rect(left - 1., py + ph + 13., inner + 2., h - fixed + 2.);
     let end = (fixed + total - h).max(0.);
     *offset = offset.min(end);
     c.clip(body);
     let mut top = body.1 + 1. - *offset;
-    let mut succeeded = 0;
+    let succeeded = batch
+        .rows
+        .iter()
+        .filter(|row| matches!(row.outcome, Some(Ok(_))))
+        .count();
+    if let Some(k) = selected {
+        let row = &batch.rows[k - 1];
+        c.outline(Rect(left, top, inner, h - fixed), LINE, 10.);
+        c.badge(
+            Rect(left + 14., top + 11., 74., 23.),
+            "网页预览",
+            BLUE,
+            LIGHT,
+        );
+        c.t(
+            left + 100.,
+            top + 9.,
+            inner - 352.,
+            &row.account,
+            14,
+            INK,
+            true,
+        );
+        result_actions(c, right - 242., top + 8., k, body, true);
+        result_flag(c, m, batch, k, Rect(right - 104., top + 8., 92., 28.), body);
+        let frame = Rect(left + 8., top + 46., inner - 16., h - fixed - 54.);
+        c.center(frame, "正在加载网页预览…", 14, SUB, false);
+        pages.place(Some(frame), c);
+    }
     for (i, (row, preview)) in batch.rows.iter().zip(replies).enumerate() {
         let height = preview.height;
         let ok = matches!(row.outcome, Some(Ok(_)));
-        succeeded += usize::from(ok);
         if top + height >= body.1 && top < body.1 + body.3 {
             let r = Rect(left, top, BLOCK_WIDTH, height);
             c.outline(r, LINE, 10.);
@@ -542,16 +584,36 @@ pub(super) fn test_results(
                 ("未完成", RED, 0xffeeee)
             };
             c.badge(Rect(left + 16., top + 11., 55., 23.), label, ink, fill);
+            let has_page = pages.has(i + 1);
+            if has_page {
+                let r = Rect(right - 320., top + 8., 76., 28.);
+                let hit_top = r.1.max(body.1);
+                let bottom = (r.1 + r.3).min(body.1 + body.3);
+                if bottom > hit_top {
+                    c.hit(
+                        Rect(r.0, hit_top, r.2, bottom - hit_top),
+                        ("previewResult", i + 1),
+                    );
+                    c.center(r, "网页预览", 12, BLUE, true);
+                }
+            }
             c.t(
                 left + 82.,
                 top + 9.,
-                BLOCK_WIDTH - 338.,
+                BLOCK_WIDTH - if has_page { 416. } else { 338. },
                 &row.account,
                 14,
                 INK,
                 true,
             );
-            result_actions(c, right - 242., top + 8., i + 1, body, preview.truncated);
+            result_actions(
+                c,
+                right - 242.,
+                top + 8.,
+                i + 1,
+                body,
+                preview.truncated || has_page,
+            );
             result_flag(
                 c,
                 m,
@@ -594,10 +656,42 @@ pub(super) fn test_results(
             true,
         );
     }
+    let mut actions_left = right - 108.;
+    if selected.is_some() && n > 1 {
+        actions_left -= 104.;
+        c.button(
+            Rect(actions_left, foot, 94., 36.),
+            "全部结果",
+            ("resultList", 0),
+            0,
+        );
+        if let Some((prev, next, pos, count)) = pages.neighbors() {
+            actions_left -= 220.;
+            c.button(
+                Rect(actions_left, foot, 72., 36.),
+                "上一个",
+                ("previewResult", prev),
+                0,
+            );
+            c.center(
+                Rect(actions_left + 72., foot, 66., 36.),
+                &format!("{pos} / {count}"),
+                13,
+                SUB,
+                true,
+            );
+            c.button(
+                Rect(actions_left + 138., foot, 72., 36.),
+                "下一个",
+                ("previewResult", next),
+                0,
+            );
+        }
+    }
     c.right(
         left + 238.,
         foot + 5.,
-        BLOCK_WIDTH - 354.,
+        actions_left - left - 246.,
         notice,
         12,
         SUB,
