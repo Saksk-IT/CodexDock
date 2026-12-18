@@ -1,13 +1,6 @@
 use super::*;
 use launch::batch::{self, Stage};
 
-fn toggle(items: &mut Vec<String>, value: String) {
-    if items.contains(&value) {
-        items.retain(|x| x != &value)
-    } else {
-        items.push(value)
-    }
-}
 impl App {
     pub(super) fn batch_settings(&mut self, key: &str, k: usize) -> Result<()> {
         let r = &mut self.batch_rule;
@@ -21,10 +14,6 @@ impl App {
             }
             "serial" => r.serial_directory = !r.serial_directory,
             "interrupt" => r.allow_interrupt = !r.allow_interrupt,
-            "allowBackup" => toggle(
-                &mut r.backup_ids,
-                self.data.accounts.get(k).context("账号已变化")?.id.clone(),
-            ),
             "includeAll" => r.excluded_projects.clear(),
             "saveBatch" => {
                 ensure!(
@@ -33,9 +22,6 @@ impl App {
                     ),
                     "CLI 实例仍使用单会话恢复"
                 );
-                r.backup_ids
-                    .retain(|id| self.data.accounts.iter().any(|a| &a.id == id));
-                ensure!(!r.backup_ids.is_empty(), "请勾选获准访问本地会话的备用账号");
                 if self.scope.is_none() && !self.data.global.multi {
                     for unit in &mut self.data.units {
                         if unit.profile.launch_mode == InstanceLaunchMode::Cli
@@ -50,7 +36,7 @@ impl App {
                 self.commit()?;
                 self.recovery_settings(self.scope, "已确认跨项目多会话恢复");
                 self.dismiss();
-                self.toast("设置已保存，运行中的实例请从工作台重启一次");
+                self.toast("已保存，自动换号将使用工作台推荐的可用账号");
             }
             _ => {}
         }
@@ -65,6 +51,10 @@ impl App {
         let mut entries = recovery::history(&self.root, scope)?;
         if let Some((_, prefix)) = &self.log_filter {
             entries.retain(|e| e.message.starts_with(prefix))
+        } else if let Some(key) = self.log_run {
+            entries.retain(|e| e.key() == key);
+        } else if !self.log_details {
+            entries = recovery::summaries(&entries);
         }
         self.recovery_log = entries;
         self.sheet = 0.;

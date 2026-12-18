@@ -173,7 +173,12 @@ impl Operation {
         .flatten()
     }
     pub fn reserves(&self, id: &str) -> bool {
-        self.failure().is_none() && self.accounts().any(|a| a == id)
+        self.failure().is_none()
+            && if self.batch_progress().is_some() {
+                self.target.as_deref() == Some(id)
+            } else {
+                self.accounts().any(|a| a == id)
+            }
     }
     fn close(
         app: &App,
@@ -272,9 +277,17 @@ impl Operation {
     // Return true only after the entire operation has completed successfully.
     fn advance(&mut self, app: &mut App, i: usize) -> Result<bool> {
         if let (Some(live), Some(auto)) = (&self.live, &self.automatic) {
-            if app.data.rule(i) != &auto.rule {
+            let rule = app.data.rule(i);
+            if rule != &auto.rule {
                 let mut v = live.lock().unwrap();
-                v.cancel = true;
+                // Display, threshold and prompt edits affect the next batch.
+                // Revoking recovery or changing exclusions also stops new sends.
+                if !matches!(self.phase, Phase::Dispatch(..))
+                    || !rule.batch(&app.data.units[i])
+                    || rule.excluded_projects != auto.rule.excluded_projects
+                {
+                    v.settings_changed = true;
+                }
             }
         }
         if self
@@ -320,8 +333,8 @@ impl Operation {
                             *trace,
                             "retry",
                             "备用账号不再符合条件，重新选择 · 5 小时 {} · 周 {}",
-                            Percent(a.limit(false).map(|x| x.0)),
-                            Percent(a.limit(true).map(|x| x.0))
+                            Percent(a.remaining(false).map(|x| x.0)),
+                            Percent(a.remaining(true).map(|x| x.0))
                         );
                         app.data.units[i].recovery_check = RecoveryCheck::pending(trace.ticket);
                         return Ok(true);
@@ -330,8 +343,8 @@ impl Operation {
                         *trace,
                         "verified",
                         "备用账号身份和额度复核通过 · 5 小时 {} · 周 {}",
-                        Percent(app.data.accounts[k].limit(false).map(|x| x.0)),
-                        Percent(app.data.accounts[k].limit(true).map(|x| x.0))
+                        Percent(app.data.accounts[k].remaining(false).map(|x| x.0)),
+                        Percent(app.data.accounts[k].remaining(true).map(|x| x.0))
                     );
                     app.data.route(unit.launch_proxy())?;
                 }
@@ -364,7 +377,12 @@ impl Operation {
                             if let Some(trace) = self.trace() {
                                 recovery!(trace, "skip", "{}，本轮未换号", note);
                             }
-                            app.data.units[i].recovery_check = RecoveryCheck::Waiting(note);
+                            app.data.units[i].recovery_check = if note == "本次启动没有可恢复的任务"
+                            {
+                                RecoveryCheck::Idle
+                            } else {
+                                RecoveryCheck::Waiting(note)
+                            };
                             return Ok(true);
                         }
                     },
@@ -374,7 +392,7 @@ impl Operation {
                 app.data.units[i].stopped();
                 app.commit()?;
                 if let Some(trace) = self.trace() {
-                    recovery!(trace, "switch", "原实例已关闭，准备切换绑定");
+                    recovery!(trace, "closed", "原实例已关闭，准备切换绑定");
                 }
                 if self.release {
                     self.phase = Phase::Releasing(std::time::Instant::now());
@@ -416,7 +434,6 @@ impl Operation {
                     ensure!(
                         (self.session.is_some() || self.plan.is_some())
                             && app.data.accounts[k].eligible(rule)
-                            && rule.permits(&app.data.accounts[k])
                             && app.data.rule(i) == rule,
                         "备用账号额度已变化，已保留原绑定"
                     );
@@ -435,7 +452,7 @@ impl Operation {
                     plan.save(&app.root, &app.data.units[i])?;
                 }
                 if let Some(trace) = self.trace() {
-                    recovery!(trace, "switch", "已切换到核验通过的备用账号");
+                    recovery!(trace, "switched", "已切换到核验通过的备用账号");
                 }
                 if !self.run {
                     return Ok(true);
@@ -638,12 +655,18 @@ impl Operation {
                         app.data.units[i].recovery_check =
                             RecoveryCheck::Waiting("已暂停，请查看上次恢复");
                         batch::Summary {
+                            yielded: false,
                             result: RecoveryResult::Unconfirmed,
                             turn: uuid::Uuid::nil(),
                             exhausted: false,
                         }
                     }
                 };
+                if result.yielded {
+                    // No terminal result belongs to this observer.
+                    self.phase = Phase::Verified;
+                    return Ok(true);
+                }
                 app.data.units[i].last_recovery = Some(RecoveryRecord {
                     at: now(),
                     turn: result.turn,
@@ -679,7 +702,6 @@ impl App {
         ensure!(
             plan.can_continue(unit, rule, self.batch_view.lock().unwrap().batch)
                 && account.eligible(rule)
-                && rule.permits(account)
                 && !self.tasks.busy(&account.id)
                 && launch::running(unit)?,
             "请核对实例和备用账号，刷新额度后再继续"
@@ -773,7 +795,12 @@ impl App {
     }
 
     pub fn operating(&self) -> bool {
-        self.operations.values().any(|op| op.failure().is_none())
+        self.operations.values().any(|op| {
+            op.failure().is_none()
+                && !op
+                    .batch_progress()
+                    .is_some_and(|p| p.tracking() && !p.stopping)
+        })
     }
     pub(super) fn reserved(&self, id: &str) -> bool {
         self.operations.values().any(|op| op.reserves(id))
@@ -781,11 +808,9 @@ impl App {
     // Allow normal quota checks once the new account is running the turns.
     // Keep the instance reserved for mutations and overlapping switches.
     pub(super) fn refresh_blocked(&self, id: &str) -> bool {
-        self.operations.values().any(|op| {
-            op.reserves(id)
-                && !(op.target.as_deref() == Some(id)
-                    && op.batch_progress().is_some_and(batch::Progress::tracking))
-        })
+        self.operations
+            .values()
+            .any(|op| op.reserves(id) && op.batch_progress().is_none())
     }
     pub(super) fn check_unit(&self, i: usize) -> Result<()> {
         let u = self.data.units.get(i).context("未找到实例")?;
@@ -864,8 +889,8 @@ impl App {
                 "candidate",
                 "开始核验备用账号 · 核验任务 #{} · 5 小时 {} · 周 {}",
                 ticket,
-                Percent(a.limit(false).map(|x| x.0)),
-                Percent(a.limit(true).map(|x| x.0))
+                Percent(a.remaining(false).map(|x| x.0)),
+                Percent(a.remaining(true).map(|x| x.0))
             );
         }
         diagnostic!(
@@ -904,6 +929,16 @@ impl App {
                 phase: Phase::Verifying(ticket),
             },
         );
+        if self.popup == Some(Popup::Batch(i)) {
+            if let Some(live) = self
+                .operations
+                .get(&u.profile.id)
+                .and_then(|op| op.live.clone())
+            {
+                self.batch_view = live;
+                self.sheet = 0.;
+            }
+        }
         // Preparing the profile can fail synchronously. Register the ticket first.
         self.pump();
         Ok(())
@@ -934,7 +969,14 @@ impl App {
                     };
                 }
             };
-            if self.updater.restart || editing || self.operations.contains_key(&unit.profile.id) {
+            let observer = self
+                .operations
+                .get(&unit.profile.id)
+                .filter(|op| op.batch_progress().is_some());
+            if self.updater.restart
+                || editing
+                || observer.is_none() && self.operations.contains_key(&unit.profile.id)
+            {
                 defer(
                     self,
                     if self.updater.restart {
@@ -980,7 +1022,7 @@ impl App {
             }
             if unit
                 .bound()
-                .is_some_and(|id| self.tasks.busy(id) || self.reserved(id))
+                .is_some_and(|id| self.tasks.busy(id) || observer.is_none() && self.reserved(id))
             {
                 defer(self, "当前账号正在执行其他操作");
                 continue;
@@ -989,13 +1031,9 @@ impl App {
             if rule.batch(unit) && wait.is_none() {
                 let owners = self.data.identity_owners();
                 let mut occupied = 0usize;
-                let mut unauthorized = 0usize;
                 let mut unsuitable = 0usize;
                 for (k, a) in self.data.accounts.iter().enumerate() {
-                    if !rule.permits(a) {
-                        unauthorized += 1
-                    } else if owners(k).is_some() || self.tasks.busy(&a.id) || self.reserved(&a.id)
-                    {
+                    if owners(k).is_some() || self.tasks.busy(&a.id) || self.reserved(&a.id) {
                         occupied += 1
                     } else if !a.eligible(rule) {
                         unsuitable += 1
@@ -1004,8 +1042,7 @@ impl App {
                 recovery!(
                     trace,
                     "candidate",
-                    "未授权 {} · 已占用或繁忙 {} · 额度、有效期或状态不符 {}",
-                    unauthorized,
+                    "按工作台推荐选择 · 已占用或繁忙 {} · 额度、有效期或状态不符 {}",
                     occupied,
                     unsuitable
                 );
@@ -1029,10 +1066,6 @@ impl App {
             } else {
                 Vec::new()
             };
-            if blocked.len() >= 3 {
-                defer(self, "连续换号达到 3 次");
-                continue;
-            }
             let candidate = candidates.iter().copied().find(|&k| {
                 let a = &self.data.accounts[k];
                 !blocked.contains(&a.id)
@@ -1049,12 +1082,37 @@ impl App {
                     self,
                     if candidates.is_empty() {
                         "没有符合条件的备用账号，等待额度刷新"
+                    } else if candidates
+                        .iter()
+                        .all(|&k| blocked.contains(&self.data.accounts[k].id))
+                    {
+                        "刚切出的账号冷却中，稍后重试"
                     } else {
                         "备用账号正在使用中，等待释放"
                     },
                 );
                 continue;
             };
+            if let Some(live) = observer.and_then(|op| op.live.clone()) {
+                let reason = {
+                    let mut v = live.lock().unwrap();
+                    let p = v.progress();
+                    if p.waiting != 0 {
+                        "等待审批或输入"
+                    } else if p.paused {
+                        "已暂停派发"
+                    } else if !p.can_yield() {
+                        "等待当前会话操作确认"
+                    } else if p.running > 0 && !rule.allow_interrupt {
+                        "等待运行任务结束"
+                    } else {
+                        v.handoff = true;
+                        "保留原会话，准备再次换号"
+                    }
+                };
+                defer(self, reason);
+                continue;
+            }
             let rule = rule.clone();
             self.data.units[i].recovery_check = RecoveryCheck::Idle;
             if let Err(err) =
@@ -1193,6 +1251,19 @@ impl App {
             let was_resuming = op.resuming();
             if let (Phase::Dispatch(_, progress), Some(live)) = (&mut op.phase, &op.live) {
                 let next = live.lock().unwrap().progress();
+                if next.restored() && !progress.restored() {
+                    if let Some(Automatic { trace, .. }) = &op.automatic {
+                        recovery!(
+                            *trace,
+                            "monitor",
+                            "已恢复 {} 条 · 运行 {} · 等待交互 {} · 已完成 {} · 继续监测额度",
+                            next.running + next.waiting + next.done,
+                            next.running,
+                            next.waiting,
+                            next.done
+                        );
+                    }
+                }
                 changed |= *progress != next;
                 *progress = next;
             }

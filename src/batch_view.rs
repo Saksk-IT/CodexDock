@@ -21,7 +21,7 @@ pub(in crate::view) fn batch_settings(
     scope: Option<usize>,
     offset: &mut f32,
 ) -> f32 {
-    let h = (c.height - 54.).clamp(416., 626.);
+    let h = (c.height - 54.).clamp(416., 468.);
     let label = scope.map_or_else(
         || "跟随全局的桌面实例".into(),
         |i| format!("实例 {:02}", m.units[i].number),
@@ -29,7 +29,7 @@ pub(in crate::view) fn batch_settings(
     let (x, y) = box_head(c, 800., h, &format!("多会话恢复 · {label}"));
     let left = x + 26.;
     let body = Rect(left, y + 70., 746., h - 145.);
-    let end = (257. + 45. * m.accounts.len().max(1) as f32 - body.3).max(0.);
+    let end = (310. - body.3).max(0.);
     *offset = offset.clamp(0., end);
     let hit_start = c.hits.len();
     c.clip(body);
@@ -79,7 +79,7 @@ pub(in crate::view) fn batch_settings(
         left,
         top + 153.,
         350.,
-        &format!("允许使用的备用账号  ·  已选 {} 个", rule.backup_ids.len()),
+        "备用账号跟随工作台推荐",
         15,
         INK,
         true,
@@ -92,49 +92,8 @@ pub(in crate::view) fn batch_settings(
             4,
         );
     }
-    c.wrap(Rect(left,top+186.,721.,49.),"仅勾选获准访问实例全部本地会话的账号。范围包含后续新增的项目。排除目录只能阻止自动续跑，不能隔离账号访问。续跑会执行真实任务并消耗额度。",13,SUB);
-    let owners = m.identity_owners();
-    if m.accounts.is_empty() {
-        c.t(
-            left,
-            top + 252.,
-            550.,
-            "请先到账号库添加备用账号",
-            14,
-            AMBER,
-            false,
-        );
-    }
-    for (i, a) in m.accounts.iter().enumerate() {
-        let yy = top + 236. + 45. * i as f32;
-        if yy + 45. < body.1 || yy > body.1 + body.3 {
-            continue;
-        }
-        let active = rule.backup_ids.contains(&a.id);
-        let r = Rect(left, yy, 732., 41.);
-        if active || c.over(r) {
-            c.fill(r, if active { LIGHT } else { BG }, 6.)
-        }
-        c.hit(r, ("allowBackup", i));
-        check(c, left + 10., yy + 12., active, ("allowBackup", i));
-        c.t(
-            left + 42.,
-            yy + 8.,
-            472.,
-            &m.account_label(i),
-            14,
-            INK,
-            false,
-        );
-        let (state, color) = if owners(i).is_some() {
-            ("已绑定，空闲后可用", SUB)
-        } else if a.eligible(rule) {
-            ("可用", GREEN)
-        } else {
-            ("等待核验或额度恢复", AMBER)
-        };
-        c.right(left + 519., yy + 9., 197., state, 12, color, false);
-    }
+    c.wrap(Rect(left,top+187.,722.,49.),"从账号库自动选择空闲、有效且两项额度均高于阈值的账号，排除已标记降智的账号。换号前再次核验，暂无可用账号时自动等待。",13,SUB);
+    c.wrap(Rect(left,top+238.,722.,55.),"新加入的账号也会参与推荐。换入的账号可访问本实例的本地会话，排除项目只能阻止自动续跑。续跑会执行真实任务并消耗额度。",13,SUB);
     c.pop();
     clip_hits(c, hit_start, body);
     activity::scrollbar(c, body, *offset, end);
@@ -143,11 +102,7 @@ pub(in crate::view) fn batch_settings(
         left,
         y + h - 48.,
         464.,
-        if rule.backup_ids.is_empty() {
-            "请先勾选至少一个获准访问本地会话的账号。"
-        } else {
-            "启用后请重启实例一次。CLI 不参与多会话恢复。"
-        },
+        "仅支持桌面实例。退出 CodexDock 后，原窗口和任务会保留。",
         12,
         SUB,
         false,
@@ -158,22 +113,12 @@ pub(in crate::view) fn batch_settings(
         ("back", 0),
         0,
     );
-    if rule.backup_ids.is_empty() {
-        c.center(
-            Rect(x + 634., y + h - 53., 140., 35.),
-            "确认启用并保存",
-            14,
-            SUB,
-            true,
-        )
-    } else {
-        c.button(
-            Rect(x + 634., y + h - 53., 140., 35.),
-            "确认启用并保存",
-            ("saveBatch", 0),
-            1,
-        );
-    }
+    c.button(
+        Rect(x + 634., y + h - 53., 140., 35.),
+        "确认启用并保存",
+        ("saveBatch", 0),
+        1,
+    );
     end
 }
 

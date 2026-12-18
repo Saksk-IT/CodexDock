@@ -65,6 +65,8 @@ pub struct App {
     pub recovery_log: Vec<recovery::Entry>,
     pub batch_view: launch::batch::Live,
     pub batch_rule: Rule,
+    pub log_details: bool,
+    pub log_run: Option<recovery::RunKey>,
     pub log_filter: Option<(i32, String)>,
     pub proxy_ui: ProxyPanel,
     pub sheet: f32,
@@ -99,6 +101,22 @@ pub struct App {
     pub quotas: crate::taskbar::QuotaBar,
     pub updater: crate::update::Updater,
 }
+impl Drop for App {
+    fn drop(&mut self) {
+        // The runtime waits for blocking observers on shutdown. Detach them
+        // before dropping it, leaving desktop tasks and helpers independent.
+        for op in self
+            .operations
+            .values()
+            .filter(|op| op.batch_progress().is_some())
+        {
+            if let Some(live) = &op.live {
+                live.lock().unwrap_or_else(|e| e.into_inner()).handoff = true;
+            }
+        }
+    }
+}
+
 impl App {
     pub fn open(hwnd: HWND, canvas: Canvas, root: PathBuf) -> Result<Self> {
         let db = Store::open(&root)?;
@@ -128,6 +146,8 @@ impl App {
             batch_view: launch::batch::live(),
             batch_rule: Rule::default(),
             log_filter: None,
+            log_run: None,
+            log_details: false,
             proxy_ui: ProxyPanel::default(),
             sheet: 0.,
             sheet_end: 0.,
@@ -246,6 +266,7 @@ impl App {
                     changed |= updated;
                     u.process_issue = None;
                     if u.profile.last_pid.is_some() {
+                        launch::reconnect(u, &self.root);
                         u.background = launch::background(u);
                     }
                 }
@@ -458,14 +479,26 @@ impl App {
                 ticket,
             };
             let source = if manual { "手动" } else { "定时" };
-            let hourly = Percent(account.limit(false).map(|w| w.0));
-            let weekly = Percent(account.limit(true).map(|w| w.0));
+            let hourly = Percent(account.remaining(false).map(|w| w.0));
+            let weekly = Percent(account.remaining(true).map(|w| w.0));
             if low && running {
+                let hit = |w| {
+                    account.remaining(w).is_some_and(|(v, t)| {
+                        v <= f64::from(if w { rule.weekly } else { rule.hourly })
+                            && t.is_none_or(|t| t > now())
+                    })
+                };
+                let cause = match (hit(false), hit(true)) {
+                    (true, true) => "两项均达到阈值",
+                    (true, false) => "5 小时额度达到阈值",
+                    _ => "周额度达到阈值",
+                };
                 recovery!(
                     trace,
                     "trigger",
-                    "{}刷新 · 5 小时剩余 {}（阈值 {}%） · 周剩余 {}（阈值 {}%）",
+                    "{}刷新成功 · {} · 5 小时剩余 {}（阈值 {}%） · 周剩余 {}（阈值 {}%）",
                     source,
+                    cause,
                     hourly,
                     rule.hourly,
                     weekly,
@@ -513,7 +546,15 @@ impl App {
         })
     }
 
-    fn recovery_refresh_error(&self, id: &str, ticket: u64, err: &anyhow::Error) {
+    fn disarm_recovery(&mut self, id: &str) {
+        for unit in &mut self.data.units {
+            if unit.bound() == Some(id) {
+                unit.recovery_check = RecoveryCheck::Idle;
+            }
+        }
+    }
+    fn recovery_refresh_error(&mut self, id: &str, ticket: u64, err: &anyhow::Error) {
+        self.disarm_recovery(id);
         if let Some(trace) = self.recovery_trace(id, ticket) {
             recovery!(
                 trace,
@@ -578,6 +619,7 @@ impl App {
                 job.kind() == Kind::Refresh,
                 "账号登录资料已经更新，请重新操作"
             );
+            self.disarm_recovery(&id);
             if let Some(trace) = self.recovery_trace(&id, ticket) {
                 recovery!(trace, "skip", "登录资料已更新，忽略之前的额度结果");
             }
@@ -966,6 +1008,8 @@ impl App {
                 Some(Popup::RecoveryLog) => {
                     self.recovery_log.clear();
                     self.log_filter = None;
+                    self.log_run = None;
+                    self.log_details = false;
                 }
                 Some(Popup::Batch(_)) => self.batch_view = launch::batch::live(),
                 Some(Popup::CheckSession(_)) => {
@@ -1247,8 +1291,22 @@ impl App {
                 }
             }
             "progress" => self.show_progress(k)?,
-            "recoveryLog" | "unfilterLog" => {
-                if key=="unfilterLog"{self.log_filter=None}
+            "recoveryLog" | "unfilterLog" | "logMode" | "logRun" => {
+                match key {
+                    "unfilterLog" => {
+                        self.log_filter = None;
+                        self.log_run = None;
+                        self.log_details = false;
+                    }
+                    "logMode" => {
+                        self.log_details = !self.log_details;
+                        self.log_run = None;
+                    }
+                    "logRun" => {
+                        self.log_run = Some(self.recovery_log.get(k).context("日志已更新")?.key());
+                    }
+                    _ => {}
+                }
                 self.load_logs()?;
             }
             "batchLast"=>self.show_batch(k,true)?,
@@ -1625,16 +1683,16 @@ impl App {
             "viewCandidates" => {
                 let rule = self.data.scoped_rule(self.scope);
                 let ids: Vec<_> = self.data.candidates(rule).into_iter()
-                    .filter(|&k| !self.reserved(&self.data.accounts[k].id)).collect();
+                    .filter(|&k| !self.reserved(&self.data.accounts[k].id) && !self.tasks.busy(&self.data.accounts[k].id)).collect();
                 let detail = ids
                     .iter()
                     .map(|&k| {
                         let a = &self.data.accounts[k];
                         format!(
-                            "{}\r\n5 小时剩余 {}%　周额度剩余 {}%",
+                            "{}\r\n5 小时剩余 {}　周额度剩余 {}",
                             self.data.account_label(k),
-                            a.limit(false).unwrap().0,
-                            a.limit(true).unwrap().0
+                            Percent(a.remaining(false).map(|w|w.0)),
+                            Percent(a.remaining(true).map(|w|w.0))
                         )
                     })
                     .collect::<Vec<_>>()

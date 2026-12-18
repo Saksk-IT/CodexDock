@@ -103,8 +103,20 @@ fn tokens(v: Option<u64>) -> String {
     }
 }
 fn quota(a: Option<&Account>, w: bool) -> (String, Option<i64>, Option<i32>) {
-    if let Some((v, t)) = a.filter(|a| a.active()).and_then(|a| a.limit(w)) {
-        (format!("{v}%"), t, Some(v))
+    if let Some((account, (v, t))) = a
+        .filter(|a| a.active())
+        .and_then(|a| a.limit(w).map(|l| (a, l)))
+    {
+        let value = account
+            .remaining(w)
+            .map(|p| p.0)
+            .filter(|f| f.floor() == f64::from(v))
+            .unwrap_or(f64::from(v));
+        (
+            crate::diagnostics::recovery::Percent(Some(value)).to_string(),
+            t,
+            Some(v),
+        )
     } else {
         ("—".to_string(), None, None)
     }
@@ -137,7 +149,7 @@ pub(crate) fn fit(a: &Account, ready: bool) -> Fit {
         Fit::Verify
     } else if [false, true]
         .into_iter()
-        .any(|w| a.limit(w).is_some_and(|v| v.0 <= 0))
+        .any(|w| a.remaining(w).is_some_and(|v| v.0 <= 0.))
     {
         Fit::Spent
     } else if a.low_quality() {
@@ -151,7 +163,7 @@ pub(crate) fn fit(a: &Account, ready: bool) -> Fit {
 /// Why a usable account is not offered by the rule.
 fn manual_reason(a: &Account, rule: &Rule) -> (&'static str, u32, u32) {
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let limits = [false, true].map(|w| a.limit(w));
+    let limits = [false, true].map(|w| a.remaining(w));
     if a.allowed == Some(false) {
         ("请求受限", RED, 0xffeeee)
     } else if !a.contact.until.is_empty() && a.contact.until < today {
@@ -165,8 +177,8 @@ fn manual_reason(a: &Account, rule: &Rule) -> (&'static str, u32, u32) {
             .any(|(_, t)| t.is_some_and(|t| t <= now()))
     {
         ("需要刷新", AMBER, 0xfff3e6)
-    } else if limits[0].is_some_and(|v| v.0 <= rule.hourly)
-        || limits[1].is_some_and(|v| v.0 <= rule.weekly)
+    } else if limits[0].is_some_and(|v| v.0 <= f64::from(rule.hourly))
+        || limits[1].is_some_and(|v| v.0 <= f64::from(rule.weekly))
     {
         ("低于阈值", AMBER, 0xfff3e6)
     } else {
@@ -234,6 +246,7 @@ fn switcher(
     offset: f32,
     selected: Option<usize>,
     operations: &std::collections::HashMap<String, Operation>,
+    tasks: &Tasks,
 ) -> f32 {
     let reserved = |k: usize| operations.values().any(|op| op.reserves(&m.accounts[k].id));
     let current = m.account(i);
@@ -250,17 +263,16 @@ fn switcher(
             unavailable.push(k)
         }
     }
-    let ready: std::collections::HashSet<_> = m.available(i).into_iter().collect();
+    let ready: std::collections::HashSet<_> = m
+        .available(i)
+        .into_iter()
+        .filter(|&k| !tasks.busy(&m.accounts[k].id))
+        .collect();
     let rule = m.rule(i);
-    available.sort_by_key(|&k| {
-        let a = &m.accounts[k];
-        let remaining = |w| a.limit(w).map(|v| v.0).unwrap_or(-1);
-        (
-            fit(a, ready.contains(&k)),
-            -remaining(false).min(remaining(true)),
-            -remaining(false),
-            -remaining(true),
-        )
+    available.sort_by(|&a, &b| {
+        fit(&m.accounts[a], ready.contains(&a))
+            .cmp(&fit(&m.accounts[b], ready.contains(&b)))
+            .then_with(|| m.accounts[a].recommendation_order(&m.accounts[b]))
     });
     let fits: Vec<_> = available
         .iter()
@@ -914,6 +926,8 @@ impl App {
                             .map(|s| s.0)
                             .or_else(|| self.scope.map(|i| m.units[i].number)),
                         self.log_filter.as_ref(),
+                        self.log_details,
+                        self.log_run,
                         &mut self.sheet,
                     );
                 }
@@ -1144,7 +1158,15 @@ impl App {
                     )
                 }
                 Popup::Pick(i) => {
-                    self.sheet_end = switcher(c, m, i, self.sheet, self.picked, &self.operations)
+                    self.sheet_end = switcher(
+                        c,
+                        m,
+                        i,
+                        self.sheet,
+                        self.picked,
+                        &self.operations,
+                        &self.tasks,
+                    )
                 }
             }
         }

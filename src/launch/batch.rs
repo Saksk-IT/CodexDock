@@ -63,7 +63,7 @@ impl Stage {
         match self {
             Skip => "无需续跑",
             Finished => "原任务已完成",
-            Cancelled => "已手动停止",
+            Cancelled => "已中断，未自动重发",
             Error => "其他错误",
             Excluded => "已排除",
             Missing => "目录不可用",
@@ -163,6 +163,9 @@ pub struct View {
     pub countdown: u8,
     pub paused: bool,
     pub cancel: bool,
+    // Only explicit user stops may interrupt an already dispatched turn.
+    pub handoff: bool,
+    pub settings_changed: bool,
     pub stop: HashSet<Uuid>,
     pub active: bool,
     pub dispatching: bool,
@@ -178,8 +181,8 @@ pub struct View {
 #[derive(Default, Clone, Copy, Eq, PartialEq)]
 pub struct Progress {
     dispatching: bool,
-    paused: bool,
-    stopping: bool,
+    pub paused: bool,
+    pub stopping: bool,
     pub queued: usize,
     pub sending: usize,
     pub submitted: usize,
@@ -229,6 +232,13 @@ impl Progress {
         self.dispatching && self.pending() == 0 && self.running + self.waiting > 0
     }
 
+    pub fn can_yield(self) -> bool {
+        self.dispatching
+            && !self.stopping
+            && !self.paused
+            && self.sending + self.submitted + self.waiting == 0
+    }
+
     pub fn restored(self) -> bool {
         self.tracking() && !self.stopping && self.failed + self.unknown + self.stopped == 0
     }
@@ -240,12 +250,10 @@ impl Progress {
             "正在复核原会话"
         } else if self.paused && self.queued > 0 {
             "已暂停派发"
+        } else if self.restored() && self.waiting > 0 {
+            "等待审批或输入"
         } else if self.restored() {
-            if self.waiting > 0 {
-                Waiting.label()
-            } else {
-                Running.label()
-            }
+            "监测中"
         } else if self.running + self.waiting > 0 || self.done > 0 && self.pending() > 0 {
             "部分会话已恢复"
         } else if self.sending > 0 {
@@ -280,6 +288,8 @@ pub struct Plan {
     home: String,
     used: Vec<String>,
     #[serde(default)]
+    switched_at: HashMap<String, i64>,
+    #[serde(default)]
     pub switched: bool,
 }
 impl Plan {
@@ -306,7 +316,14 @@ impl Plan {
     }
     pub fn blocked(&self, unit: &Unit) -> Vec<String> {
         if self.pending(unit) {
-            self.used.clone()
+            self.used
+                .iter()
+                .filter(|id| {
+                    let at = self.switched_at.get(*id).copied().unwrap_or(self.started);
+                    now().saturating_sub(at) < 120
+                })
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         }
@@ -335,7 +352,14 @@ impl Plan {
             && self.rows.iter().any(|r| {
                 matches!(
                     r.stage,
-                    Queued | Deferred | Depleted | StoppedForSwitch | Quota
+                    Queued
+                        | Deferred
+                        | Depleted
+                        | StoppedForSwitch
+                        | Quota
+                        | Running
+                        | Waiting
+                        | Submitted
                 )
             })
     }
@@ -379,7 +403,8 @@ impl Run {
         );
     }
     fn stopped(&self) -> bool {
-        self.view.lock().unwrap().cancel
+        let view = self.view.lock().unwrap();
+        view.cancel || view.settings_changed && !view.dispatching
     }
     fn publish(&self, plan: &Plan, note: &'static str) -> Result<()> {
         plan.save(&self.root, &self.unit)?;
@@ -389,6 +414,7 @@ impl Run {
 }
 
 pub struct Summary {
+    pub yielded: bool,
     pub result: RecoveryResult,
     pub exhausted: bool,
     pub turn: Uuid,

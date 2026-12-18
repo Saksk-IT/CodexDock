@@ -43,6 +43,61 @@ pub(crate) fn account(i: usize) -> Account {
     a
 }
 #[test]
+fn recovery_uses_valid_unrounded_windows_only() {
+    let rule = Rule {
+        auto_resume: true,
+        hourly: 15,
+        weekly: 2,
+        ..Default::default()
+    };
+    let mut a = account(0);
+    let check = |h: f64, w: f64| {
+        quota_from_protocol(&json!({"primary":{"usedPercent":h,"windowDurationMins":300},"secondary":{"usedPercent":w,"windowDurationMins":10080}})).unwrap()
+    };
+    a.quota = Some(check(84.1, 97.1));
+    assert!(a.eligible(&rule));
+    assert!(!rule.should_switch(&a));
+    let restored: Account = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+    assert!(!rule.should_switch(&restored));
+    a.quota = Some(check(85., 50.));
+    assert!(rule.should_switch(&a));
+    a.quota = Some(check(30., 98.));
+    assert!(rule.should_switch(&a));
+    let zero = Rule {
+        hourly: 0,
+        weekly: 0,
+        ..rule.clone()
+    };
+    let mut b = account(1);
+    a.quota = Some(check(30., 99.9));
+    b.quota = Some(check(50., 99.4));
+    assert!(a.eligible(&zero) && !zero.should_switch(&a));
+    assert_eq!(
+        crate::view::fit(&a, a.eligible(&zero)),
+        crate::view::Fit::Ready
+    );
+    assert!(b.recommendation_order(&a).is_lt());
+    let mut reset = check(30., 100.);
+    reset.weekly_reset_time = Some(now() - 1);
+    a.quota = Some(reset);
+    assert!(
+        !rule.should_switch(&a),
+        "expired weekly zero must not create a false hourly zero"
+    );
+    for value in [
+        json!({}),
+        json!({"primary":{}}),
+        json!({"primary":{"usedPercent":101}}),
+        json!({"primary":{"usedPercent":-1}}),
+        json!({"primary":{"usedPercent":"100"}}),
+        json!({"primary":{"usedPercent":100,"resetsAt":"invalid"}}),
+        json!({"primary":{"usedPercent":100,"windowDurationMins":300},"secondary":{"usedPercent":5,"windowDurationMins":300}}),
+    ] {
+        assert!(quota_from_protocol(&value).is_err());
+    }
+}
+
+#[test]
 fn old_quota_alerts_never_authorize_recovery_and_stale_windows_do_not_switch() {
     let mut rule: Rule = serde_json::from_value(json!({
         "enabled":true, "hourly":5, "weekly":10, "prompt":"原有提示词"

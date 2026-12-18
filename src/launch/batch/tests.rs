@@ -180,11 +180,11 @@ fn matching_native_turn_resumes_before_its_reply_finishes() {
         rows: vec![row.clone()],
         ..Default::default()
     };
-    assert_eq!(view.progress().label(), "已恢复 · 任务执行中");
+    assert_eq!(view.progress().label(), "监测中");
     assert_eq!(view.progress().done, 0);
     current.waiting = true;
     view.rows[0].stage = dispatch::result(row, &current);
-    assert_eq!(view.progress().label(), "已恢复 · 等待审批或输入");
+    assert_eq!(view.progress().label(), "等待审批或输入");
     assert_eq!(view.progress().running, 0);
     current.waiting = false;
     current.active = false;
@@ -290,6 +290,40 @@ fn native_takeover_lost_reply_and_missing_path_are_isolated() {
 }
 
 #[test]
+fn detaching_observer_never_cancels_or_dispatches_another_turn() {
+    for settings in [true, false] {
+        let (_tmp, run, mut mock) = fixture(2);
+        let mut plan = queued(&run, &mock);
+        let row = &mut plan.rows[0];
+        let id = row.id;
+        let turn = Uuid::new_v4();
+        row.stage = Queued;
+        row.new_turn = Some(turn);
+        mock.native = Some(id);
+        {
+            let mut current = mock.current.borrow_mut();
+            let t = current.get_mut(&id).unwrap();
+            t.turn = Some(turn);
+            t.active = true;
+            t.state = Some("inProgress".into());
+        }
+        {
+            let mut v = run.view.lock().unwrap();
+            v.settings_changed = settings;
+            v.handoff = !settings;
+        }
+        let summary = run.run_queue(&mut plan, &mock).unwrap();
+        assert!(
+            summary.yielded && mock.sent.borrow().is_empty() && mock.stopped.borrow().is_empty()
+        );
+        assert_eq!(plan.rows[0].stage, Running);
+        assert_eq!(plan.rows[1].stage, Queued);
+        assert_eq!(mock.current.borrow()[&id].turn, Some(turn));
+        assert!(plan.claims.is_empty());
+    }
+}
+
+#[test]
 fn quota_exhausted_again_pauses_unsent_work() {
     let (_tmp, mut run, mut mock) = fixture(3);
     let mut plan = queued(&run, &mock);
@@ -302,6 +336,8 @@ fn quota_exhausted_again_pauses_unsent_work() {
     assert_eq!(plan.rows[0].stage, Depleted);
     assert!(plan.rows[1..].iter().all(|r| r.stage == Deferred));
     assert_eq!(plan.blocked(&run.unit), ["prior"]);
+    plan.switched_at.insert("prior".into(), now() - 121);
+    assert!(plan.blocked(&run.unit).is_empty());
     let mut other = run.unit.clone();
     other.profile.bind_account_id = Some("another".into());
     assert!(plan.blocked(&other).is_empty());
@@ -356,7 +392,8 @@ fn typed_quota_errors_only_and_legacy_rules_stay_single() {
     );
     let legacy: Rule = serde_json::from_value(json!({"auto_resume":true})).unwrap();
     assert!(!legacy.batch(&run.unit) && legacy.auto_resume);
-    assert!(!run.rule.permits(&run.account));
+    let prior: Rule = serde_json::from_value(json!({"backup_ids":["retired"]})).unwrap();
+    assert_eq!(prior, Rule::default());
     assert_eq!(run.rule.parallel, 5);
 }
 

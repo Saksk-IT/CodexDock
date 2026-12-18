@@ -187,6 +187,7 @@ fn serve_fixture_desktop(home: &Path) {
         .map(|line| line.split('|').collect::<Vec<_>>())
         .collect();
     let mut submitted = vec![false; rows.len()];
+    let mut interrupted=None::<String>;
     loop {
         let mut bytes = Vec::new();
         if input.read_until(0, &mut bytes).unwrap_or(0) == 0 {
@@ -214,6 +215,20 @@ fn serve_fixture_desktop(home: &Path) {
                 let row = rows.iter().find(|r| msg.contains(r[0])).unwrap();
                 fs::write(home.join("opened-thread"), row[0]).unwrap();
                 r#"{"opened":true}"#.to_string()
+            } else if msg.contains(r#"\"op\":\"stop\""#) {
+                // Only the synthetic active turn may be interrupted. The next
+                // desktop reads the same interrupted ID from the same profile.
+                let row=&rows[0];
+                assert!(submitted[0] && msg.contains(row[0]) && msg.contains(row[2]));
+                let next=fs::read_to_string(home.join("next-turn")).unwrap();
+                let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                let stopped=row[5].replace("\"active\":true","\"active\":false")
+                    .replace("inProgress","interrupted").replace("\"completed\":null",&format!("\"completed\":{stamp}"));
+                let new=row[4].replace(row[2],&next);
+                let running=row[5].replace(row[2],&next);
+                fs::write(home.join("mock-cdp"),format!("{}|{}|{next}|{stopped}|{new}|{running}",row[0],row[2])).unwrap();
+                interrupted=Some(stopped);
+                r#"{"stopping":true}"#.into()
             } else if msg.contains(r#"\"op\":\"start\""#) {
                 let j = rows.iter().position(|row| msg.contains(row[0])).unwrap();
                 assert!(!submitted[j] && msg.contains(rows[j][1]));
@@ -221,7 +236,8 @@ fn serve_fixture_desktop(home: &Path) {
                     fs::read(home.join("auth.json")).unwrap(),
                     fs::read(home.join("expected-login")).unwrap()
                 );
-                fs::File::create_new(home.join(format!("submitted-{j}"))).unwrap();
+                let marker=if home.join("next-turn").exists(){rows[j][2].to_string()}else{j.to_string()};
+                fs::File::create_new(home.join(format!("submitted-{marker}"))).unwrap();
                 submitted[j] = true;
                 format!(r#"{{"started":"{}"}}"#, rows[j][2])
             } else {
@@ -231,7 +247,9 @@ fn serve_fixture_desktop(home: &Path) {
                     .enumerate()
                     .filter(|(_, r)| msg.contains(r[0]))
                     .map(|(i, r)| {
-                        if !submitted[i] {
+                        if let Some(s)=interrupted.as_deref().filter(|_| i==0) {
+                            s
+                        } else if !submitted[i] {
                             r[3]
                         } else if !complete && r.len() > 5 {
                             r[5]

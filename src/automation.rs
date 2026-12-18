@@ -256,9 +256,8 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
             y + 10.,
             540.,
             &format!(
-                "跨项目恢复   ·   最多同时 {} 条   ·   {} 个授权账号",
-                rule.parallel.clamp(1, 10),
-                rule.backup_ids.len()
+                "跨项目恢复   ·   最多同时 {} 条   ·   跟随工作台推荐",
+                rule.parallel.clamp(1, 10)
             ),
             15,
             INK,
@@ -302,6 +301,9 @@ pub(super) fn operation_color(op: &Operation) -> u32 {
 }
 
 fn activity_counts(p: Progress) -> Option<String> {
+    if p.restored() {
+        return None;
+    }
     let counts = [
         ("运行", p.running),
         ("待交互", p.waiting),
@@ -336,6 +338,23 @@ pub(super) fn readiness(
     let unit = &m.units[i];
     let rule = m.rule(i);
     if let Some(op) = op {
+        if let Some(p) = op.batch_progress().filter(|p| p.restored()) {
+            if let Some(a) = m.account(i).map(|k| &m.accounts[k]).filter(|a| !a.active()) {
+                return (a.access.text(), AMBER);
+            }
+            if let RecoveryCheck::Pending {
+                wait: Some(note), ..
+            } = unit.recovery_check
+            {
+                return (note, AMBER);
+            }
+            if p.waiting > 0 {
+                return ("等待审批或输入", AMBER);
+            }
+            if m.running_interval() == 0 {
+                return ("等待手动刷新", AMBER);
+            }
+        }
         return (op.status(), operation_color(op));
     }
     let Some(k) = m.account(i) else {
@@ -373,6 +392,12 @@ pub(super) fn readiness(
     if let RecoveryCheck::Waiting(note) = unit.recovery_check {
         return (note, AMBER);
     }
+    if let RecoveryCheck::Pending {
+        wait: Some(note), ..
+    } = unit.recovery_check
+    {
+        return (note, AMBER);
+    }
     if count == 0 {
         return ("等待备用账号", AMBER);
     }
@@ -382,7 +407,7 @@ pub(super) fn readiness(
     if m.running_interval() == 0 {
         return ("等待手动刷新", AMBER);
     }
-    if a.limit(false).is_none() && a.limit(true).is_none() || rule.hit(a) {
+    if a.limit(false).is_none() && a.limit(true).is_none() {
         return ("等待刷新额度", SUB);
     }
     ("监测中", GREEN)
@@ -405,7 +430,7 @@ fn instances(
         y + 13.,
         535.,
         if ids.iter().any(|&i| m.rule(i).batch(&m.units[i])) {
-            "按项目检查原会话。开启后需从工作台重启一次，等待审批时暂缓换号。"
+            "按项目恢复原会话，续跑后继续监测。等待审批或输入时暂缓换号。"
         } else {
             "多会话恢复支持桌面版跨项目并行续跑，CLI 仅续跑一条。"
         },
@@ -448,8 +473,15 @@ fn instances(
             .unwrap_or_else(|| "未绑定账号".into());
         c.t(345., yy + 21., 195., &label, 12, SUB, false);
         for (x, weekly, threshold) in [(550., false, rule.hourly), (638., true, rule.weekly)] {
-            let (s, _, left) = quota(a, weekly);
-            let low = left.is_some_and(|n| n <= threshold);
+            let left = a
+                .filter(|a| a.active())
+                .and_then(|a| a.remaining(weekly))
+                .map(|w| w.0);
+            let s = left.map_or_else(
+                || "—".to_owned(),
+                |v| crate::diagnostics::recovery::Percent(Some(v)).to_string(),
+            );
+            let low = left.is_some_and(|n| n <= f64::from(threshold));
             c.t(x, yy + 11., 88., &s, 14, if low { RED } else { INK }, true);
         }
         let (label, fg) = readiness(m, i, count, op, tasks);
@@ -583,11 +615,14 @@ pub(super) fn history(
     entries: &[crate::diagnostics::recovery::Entry],
     unit: Option<i32>,
     filter: Option<&(i32, String)>,
+    details: bool,
+    selected: Option<crate::diagnostics::recovery::RunKey>,
     offset: &mut f32,
 ) -> f32 {
     let h = (c.height - 56.).clamp(310., 604.);
     let scope = unit.map_or_else(|| "全部实例".into(), |n| format!("实例 {n:02}"));
     let (x, y) = box_head(c, 946., h, &format!("恢复日志 · {scope}"));
+    let summary = filter.is_none() && !details && selected.is_none();
     if let Some((_, prefix)) = filter {
         c.t(
             x + 243.,
@@ -604,6 +639,33 @@ pub(super) fn history(
             ("unfilterLog", 0),
             4,
         );
+    } else if let Some((_, n, ticket)) = selected {
+        c.t(
+            x + 258.,
+            y + 21.,
+            300.,
+            &format!("实例 {n:02}  ·  检查 #{ticket}"),
+            13,
+            BLUE,
+            true,
+        );
+        c.button(
+            Rect(x + 641., y + 16., 111., 34.),
+            "返回摘要",
+            ("unfilterLog", 0),
+            4,
+        );
+    } else {
+        c.button(
+            Rect(x + 641., y + 16., 111., 34.),
+            if details {
+                "查看摘要"
+            } else {
+                "全部明细"
+            },
+            ("logMode", 0),
+            4,
+        );
     }
     c.action(
         Rect(x + 775., y + 16., 104., 34.),
@@ -613,23 +675,38 @@ pub(super) fn history(
         false,
     );
     let body = Rect(x + 25., y + 113., 890., h - 180.);
-    let row = 42.;
+    let row = if summary { 91. } else { 56. };
     let end = (entries.len() as f32 * row - body.3).max(0.);
     *offset = offset.clamp(0., end);
-    for (dx, title) in [
-        (0., "时间"),
-        (138., "实例"),
-        (202., "检查编号"),
-        (293., "阶段"),
-        (395., "详细记录"),
-    ] {
+    let headers = if summary {
+        [
+            (0., "实例"),
+            (87., "最近状态"),
+            (220., "换号原因与结果"),
+            (793., "检查编号"),
+            (0., ""),
+        ]
+    } else {
+        [
+            (0., "时间"),
+            (138., "实例"),
+            (202., "检查编号"),
+            (293., "阶段"),
+            (395., "详细记录"),
+        ]
+    };
+    for (dx, title) in headers {
         c.t(body.0 + dx, y + 76., 112., title, 12, SUB, false);
     }
     c.clip(body);
     if entries.is_empty() {
         c.center(
             body,
-            "暂无恢复记录。开启自动恢复后，刷新额度即可查看检查结果。",
+            if summary {
+                "暂无换号或异常记录。正常额度检查可在「全部明细」中查看。"
+            } else {
+                "暂无恢复记录。开启自动恢复后，刷新额度即可查看检查结果。"
+            },
             14,
             SUB,
             false,
@@ -641,19 +718,23 @@ pub(super) fn history(
             break;
         }
         let (label, fg) = match entry.event.as_str() {
+            "monitor" => ("监测中", GREEN),
+            "handoff" => ("已保留任务", BLUE),
             "thread" => ("会话进度", BLUE),
             "batch" => ("恢复批次", BLUE),
             "config" => ("设置变更", SUB),
             "check" => ("检查额度", SUB),
             "trigger" => ("触发恢复", BLUE),
             "wait" => ("等待", AMBER),
-            "skip" => ("暂缓", AMBER),
+            "skip" => ("未换号", AMBER),
             "retry" => ("重试", AMBER),
             "candidate" => ("核验账号", BLUE),
             "verified" => ("核验通过", GREEN),
             "session" => ("检查会话", BLUE),
             "close" => ("关闭实例", BLUE),
+            "closed" => ("已关窗", BLUE),
             "switch" => ("切换账号", BLUE),
+            "switched" => ("已换号", GREEN),
             "resume" => ("续跑", BLUE),
             "prompt" => ("提交提示词", BLUE),
             "cancel" => ("取消续跑", AMBER),
@@ -677,13 +758,45 @@ pub(super) fn history(
             format!("#{}", entry.ticket)
         };
         c.fill(Rect(left, top, body.2, 1.), LINE, 0.);
+        if summary {
+            c.t(left, top + 16., 78., &number, 15, INK, true);
+            c.dot(left + 91., top + 28., 3., fg);
+            c.t(left + 101., top + 16., 114., label, 13, fg, true);
+            c.t(left, top + 47., 195., &entry.time, 12, SUB, false);
+            let lines = entry.message.lines().count();
+            let y = top + (row - 22. * lines as f32) * 0.5;
+            for (index, line) in entry.message.lines().enumerate() {
+                let result = index + 1 == lines;
+                c.t(
+                    left + 220.,
+                    y + index as f32 * 22.,
+                    561.,
+                    line,
+                    12,
+                    if result { INK } else { SUB },
+                    result,
+                );
+            }
+            if entry.ticket != 0 {
+                let rect = Rect(
+                    left + 787.,
+                    top.max(body.1),
+                    100.,
+                    (top + row).min(body.1 + body.3) - top.max(body.1),
+                );
+                c.t(left + 793., top + 16., 96., &id, 12, SUB, false);
+                c.t(left + 793., top + 43., 96., "查看明细", 13, BLUE, true);
+                c.hit(rect, ("logRun", j));
+            }
+            continue;
+        }
         c.t(left, top + 8., 135., &entry.time, 12, SUB, false);
         c.t(left + 138., top + 8., 58., &number, 13, INK, true);
         c.t(left + 202., top + 8., 85., &id, 12, SUB, false);
         c.dot(left + 297., top + 21., 3., fg);
         c.t(left + 307., top + 8., 86., label, 12, fg, true);
         let (height, _) = c
-            .wrapped_height(&entry.message, 490., 12, 2)
+            .wrapped_height(&entry.message, 490., 12, 3)
             .unwrap_or((36., false));
         c.wrap(
             Rect(left + 395., top + (row - height) / 2., 490., height),
@@ -698,6 +811,11 @@ pub(super) fn history(
     let failed = crate::diagnostics::recovery::write_failed();
     let note = if failed {
         "本次运行中有部分日志写入失败，请检查磁盘空间和日志目录权限。".to_owned()
+    } else if summary {
+        format!(
+            "共 {} 条摘要 · 已隐藏正常额度检查，可在「全部明细」中查看。",
+            entries.len()
+        )
     } else {
         format!(
             "共 {} 条 · 最新记录在前。同一次检查和后续操作使用相同编号。",
@@ -789,6 +907,7 @@ pub(super) fn draw(
     let y = top + 84.;
     let count = m
         .candidate_ids(rule)
+        .filter(|&k| !tasks.busy(&m.accounts[k].id))
         .filter(|&k| !operations.values().any(|op| op.reserves(&m.accounts[k].id)))
         .count();
     let left = scopes(c, m, y, scope, inherited.len());

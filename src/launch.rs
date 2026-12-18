@@ -52,7 +52,7 @@ fn process_running(pid: u32, expected: u64) -> Result<bool> {
 }
 mod bridge;
 mod control;
-pub(crate) use bridge::connected;
+pub(crate) use bridge::{connected, reconnect, run_link, LINK_HELPER};
 pub(crate) mod batch;
 #[cfg(test)]
 mod bridge_test;
@@ -437,7 +437,6 @@ async fn start_desktop(
     let start = Instant::now();
     let data = home.join("desktop");
     std::fs::create_dir_all(&data)?;
-    let mut pipes = with_link.then(bridge::Pipes::new).transpose()?;
     let mut refreshed = false;
     let (exe, packaged, receipt, before) = loop {
         let desktop = resolve(cli)?;
@@ -459,33 +458,22 @@ async fn start_desktop(
             "此实例的独立桌面已打开，请先退出该窗口"
         );
         let receipt = match desktop {
-            Desktop::Store(gui) => {
-                match package::activate(gui, home, dir, proxy, pipes.as_ref().map(|p| p.name))
-                    .await?
-                {
-                    Some(package::Reply::Stale) if !refreshed => {
-                        refreshed = true;
-                        continue;
-                    }
-                    Some(package::Reply::Stale) => bail!("商店包已更换，请稍后重试"),
-                    Some(package::Reply::Failed) => {
-                        bail!("商店包未能创建桌面进程，请检查应用注册和项目目录")
-                    }
-                    Some(package::Reply::Started(created, helper)) => {
-                        if let Some(p) = &mut pipes {
-                            p.peer = helper;
-                        }
-                        Some(created)
-                    }
-                    None => None,
+            Desktop::Store(gui) => match package::activate(gui, home, dir, proxy, with_link).await?
+            {
+                Some(package::Reply::Stale) if !refreshed => {
+                    refreshed = true;
+                    continue;
                 }
-            }
+                Some(package::Reply::Stale) => bail!("商店包已更换，请稍后重试"),
+                Some(package::Reply::Failed) => {
+                    bail!("商店包未能创建桌面进程，请检查应用注册和项目目录")
+                }
+                Some(package::Reply::Started(created)) => Some(created),
+                None => None,
+            },
             Desktop::Direct(_) => Some(child_identity(
-                &bridge::spawn(
-                    desktop_command(&exe, home, dir, proxy),
-                    pipes.as_ref().map(|p| p.name),
-                )
-                .context("无法启动 Codex 桌面版")?,
+                &bridge::spawn(desktop_command(&exe, home, dir, proxy), home, with_link)
+                    .context("无法启动 Codex 桌面版")?,
             )?),
         };
         break (exe, packaged, receipt, before.pids);
@@ -543,10 +531,8 @@ async fn start_desktop(
                     return Err(anyhow::Error::new(UnconfirmedDesktop(p, message))
                         .context(crate::proxy::ConnectionFailure(message)));
                 }
-                if let Some(link) = pipes.take().filter(|_| receipt == Some(p)) {
-                    if link.attach(p).is_err() {
-                        diagnostic!("desktop.pipe_unavailable", client = p.pid);
-                    }
+                if with_link && !bridge::attach(home, p) {
+                    diagnostic!("desktop.pipe_unavailable", client = p.pid);
                 }
                 return Ok(p);
             }

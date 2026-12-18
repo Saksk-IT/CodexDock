@@ -155,7 +155,14 @@ impl Run {
                 prior
                     && matches!(
                         r.stage,
-                        Queued | Deferred | Depleted | Quota | StoppedForSwitch
+                        Queued
+                            | Deferred
+                            | Depleted
+                            | Quota
+                            | StoppedForSwitch
+                            | Running
+                            | Waiting
+                            | Submitted
                     )
             })
             .map(|r| r.id)
@@ -169,8 +176,8 @@ impl Run {
         let snapshot = self.snapshot(client, &ids)?;
         let empty = [false, true].into_iter().any(|w| {
             self.account
-                .limit(w)
-                .is_some_and(|(v, reset)| v == 0 && reset.is_none_or(|at| at > now()))
+                .remaining(w)
+                .is_some_and(|(v, reset)| v == 0. && reset.is_none_or(|at| at > now()))
         });
         let mut hold = None;
         let mut seen = HashSet::new();
@@ -186,7 +193,9 @@ impl Run {
             let saved = old.rows.iter().find(|r| {
                 r.id == row.id
                     && carried.contains(&r.id)
-                    && (r.turn == row.turn || r.stage == Depleted && r.new_turn == Some(row.turn))
+                    && (r.turn == row.turn
+                        || matches!(r.stage, Depleted | Running | Waiting | Submitted)
+                            && r.new_turn == Some(row.turn))
                     && r.project == row.project
                     && r.dir == row.dir
                     && r.directory_id == row.directory_id
@@ -344,17 +353,13 @@ impl Run {
             return Ok(Err("请核对当前登录身份"));
         }
         let old = Plan::read(&self.root, &self.unit)?;
-        let mut used = if old.pending(&self.unit) {
-            old.used.clone()
-        } else {
-            Vec::new()
-        };
-        if used.len() >= 3 {
-            return Ok(Err("连续换号已达 3 次，请人工检查"));
+        let mut used = old.blocked(&self.unit);
+        if !target.eligible(&self.rule) || used.contains(&target.id) {
+            return Ok(Err("备用账号已不可用，等待刷新"));
         }
-        if !self.rule.permits(target) || used.contains(&target.id) {
-            return Ok(Err("请更换已授权的备用账号"));
-        }
+        let mut switched_at = old.switched_at.clone();
+        switched_at.retain(|id, _| used.contains(id));
+        switched_at.insert(self.account.id.clone(), now());
         used.push(self.account.id.clone());
         let Ok((rows, hold)) = self.inspect(&old, &client) else {
             return Ok(Err("无法核对全部会话，保留原窗口"));
@@ -368,6 +373,7 @@ impl Run {
             started: now(),
             home: self.unit.profile.user_data_dir.clone(),
             used,
+            switched_at,
             ..Default::default()
         };
         if old.pending(&self.unit) {
@@ -426,6 +432,10 @@ impl Run {
         };
         if !same_set(&plan.rows, &fresh) {
             return Ok(Err("关窗前会话已变化"));
+        }
+        // A quota window may have reset during the countdown or native scan.
+        if !self.rule.should_switch(&self.account) || !target.eligible(&self.rule) {
+            return Ok(Err("额度已过期或重置，保留原窗口"));
         }
         recovery!(
             self.trace,

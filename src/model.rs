@@ -300,7 +300,9 @@ impl Account {
             return None;
         }
         Some(match week {
-            Some((..=0, reset)) => (0, reset.or(q.hourly_reset_time)),
+            Some((..=0, reset)) if q.fractional_remaining[1].is_none() => {
+                (0, reset.or(q.hourly_reset_time))
+            }
             _ => (q.hourly_percentage, q.hourly_reset_time),
         })
     }
@@ -364,6 +366,38 @@ impl Account {
         NaiveDate::parse_from_str(&self.contact.until, "%Y-%m-%d")
             .is_ok_and(|date| (0..=3).contains(&(date - Local::now().date_naive()).num_days()))
     }
+    // Decisions use each real window separately, before rounding or applying the
+    // display convention that an exhausted week also empties the 5h bar.
+    pub fn remaining(&self, weekly: bool) -> Option<(f64, Option<i64>)> {
+        let q = self.quota.as_ref()?;
+        let (present, value, reset) = if weekly {
+            (
+                q.weekly_window_present,
+                q.weekly_percentage,
+                q.weekly_reset_time,
+            )
+        } else {
+            (
+                q.hourly_window_present,
+                q.hourly_percentage,
+                q.hourly_reset_time,
+            )
+        };
+        let value = q.fractional_remaining[weekly as usize].unwrap_or(value as f64);
+        (present? && (0.0..=100.0).contains(&value)).then_some((value, reset))
+    }
+    pub fn recommendation_order(&self, other: &Self) -> std::cmp::Ordering {
+        let values = |a: &Self| {
+            let remaining = |w| a.remaining(w).map(|v| v.0).unwrap_or(-1.);
+            (remaining(false), remaining(true))
+        };
+        let (h, w) = values(self);
+        let (h2, w2) = values(other);
+        h2.min(w2)
+            .total_cmp(&h.min(w))
+            .then_with(|| h2.total_cmp(&h))
+            .then_with(|| w2.total_cmp(&w))
+    }
     pub fn eligible(&self, rule: &Rule) -> bool {
         self.active()
             && !self.low_quality()
@@ -372,8 +406,9 @@ impl Account {
             && (self.contact.until.is_empty()
                 || self.contact.until >= Local::now().format("%Y-%m-%d").to_string())
             && [false, true].into_iter().all(|w| {
-                self.limit(w).is_some_and(|(v, t)| {
-                    v > if w { rule.weekly } else { rule.hourly } && t.is_none_or(|x| x > now())
+                self.remaining(w).is_some_and(|(v, t)| {
+                    v > f64::from(if w { rule.weekly } else { rule.hourly })
+                        && t.is_none_or(|x| x > now())
                 })
             })
     }
@@ -403,7 +438,6 @@ pub struct Rule {
     pub parallel: u8,
     pub serial_directory: bool,
     pub allow_interrupt: bool,
-    pub backup_ids: Vec<String>,
     pub excluded_projects: Vec<String>,
     pub hourly: i32,
     pub weekly: i32,
@@ -418,7 +452,6 @@ impl Default for Rule {
             parallel: 5,
             serial_directory: false,
             allow_interrupt: false,
-            backup_ids: Vec::new(),
             excluded_projects: Vec::new(),
             hourly: 5,
             weekly: 10,
@@ -429,9 +462,6 @@ impl Default for Rule {
 impl Rule {
     pub fn batch(&self, unit: &Unit) -> bool {
         self.auto_resume && self.multi && unit.profile.launch_mode == InstanceLaunchMode::App
-    }
-    pub fn permits(&self, account: &Account) -> bool {
-        !self.multi || self.backup_ids.contains(&account.id)
     }
     pub fn mode(&self) -> &'static str {
         if self.auto_resume && self.multi {
@@ -448,8 +478,8 @@ impl Rule {
         (self.quota_alert || self.auto_resume)
             && a.active()
             && [false, true].into_iter().any(|w| {
-                a.limit(w)
-                    .is_some_and(|(v, _)| v <= if w { self.weekly } else { self.hourly })
+                a.remaining(w)
+                    .is_some_and(|(v, _)| v <= f64::from(if w { self.weekly } else { self.hourly }))
             })
     }
     pub fn should_switch(&self, a: &Account) -> bool {
@@ -458,8 +488,8 @@ impl Rule {
             && !self.prompt.trim().is_empty()
             && (0..=600).contains(&now().saturating_sub(a.updated))
             && [false, true].into_iter().any(|w| {
-                a.limit(w).is_some_and(|(v, reset)| {
-                    v <= if w { self.weekly } else { self.hourly }
+                a.remaining(w).is_some_and(|(v, reset)| {
+                    v <= f64::from(if w { self.weekly } else { self.hourly })
                         && reset.is_none_or(|t| t > now())
                 })
             })
@@ -811,19 +841,12 @@ impl Model {
     }
     pub fn candidate_ids<'a>(&'a self, rule: &'a Rule) -> impl Iterator<Item = usize> + 'a {
         let owner = self.identity_owners();
-        (0..self.accounts.len()).filter(move |&k| {
-            owner(k).is_none() && rule.permits(&self.accounts[k]) && self.accounts[k].eligible(rule)
-        })
+        (0..self.accounts.len())
+            .filter(move |&k| owner(k).is_none() && self.accounts[k].eligible(rule))
     }
     pub fn candidates(&self, rule: &Rule) -> Vec<usize> {
         let mut list: Vec<_> = self.candidate_ids(rule).collect();
-        list.sort_by_key(|&k| {
-            -(self.accounts[k]
-                .limit(false)
-                .unwrap()
-                .0
-                .min(self.accounts[k].limit(true).unwrap().0))
-        });
+        list.sort_by(|&a, &b| self.accounts[a].recommendation_order(&self.accounts[b]));
         list
     }
     pub fn assign(&mut self, i: usize, k: Option<usize>) -> Result<()> {

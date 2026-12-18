@@ -40,6 +40,8 @@ pub struct InstanceProfile {
 /// Codex 配额数据（5小时配额 + 周配额）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodexQuota {
+    #[serde(default)]
+    pub fractional_remaining: [Option<f64>; 2],
     /// 5小时配额百分比 (0-100)
     pub hourly_percentage: i32,
     /// 5小时配额重置时间 (Unix timestamp)
@@ -160,6 +162,7 @@ fn parse_quota_from_usage(usage: &UsageResponse, raw_body: &str) -> Result<Codex
     let raw_data: Option<serde_json::Value> = serde_json::from_str(raw_body).ok();
 
     Ok(CodexQuota {
+        fractional_remaining: [None; 2],
         hourly_percentage,
         hourly_reset_time,
         hourly_window_minutes,
@@ -236,11 +239,24 @@ pub const TEST_EFFORTS: &[(&str, &str)] = &[
 // Do not treat absent or unknown limits as available capacity.
 pub fn quota_from_protocol(snapshot: &serde_json::Value) -> anyhow::Result<CodexQuota> {
     let mut windows = [None, None];
+    let mut fractions = [None; 2];
     for (index, key) in ["primary", "secondary"].iter().enumerate() {
         let row = &snapshot[key];
-        let Some(used) = row["usedPercent"].as_f64() else {
+        if row.is_null() {
             continue;
-        };
+        }
+        let used = row["usedPercent"]
+            .as_f64()
+            .filter(|v| (0.0..=100.0).contains(v))
+            .ok_or_else(|| anyhow::anyhow!("额度百分比无效"))?;
+        anyhow::ensure!(
+            row["windowDurationMins"].is_null() || row["windowDurationMins"].is_i64(),
+            "额度窗口无效"
+        );
+        anyhow::ensure!(
+            row["resetsAt"].is_null() || row["resetsAt"].is_i64(),
+            "额度重置时间无效"
+        );
         let minutes = row["windowDurationMins"].as_i64();
         let slot = match minutes {
             Some(300) => 0,
@@ -248,6 +264,10 @@ pub fn quota_from_protocol(snapshot: &serde_json::Value) -> anyhow::Result<Codex
             None => index,
             _ => continue,
         };
+        anyhow::ensure!(windows[slot].is_none(), "额度窗口重复");
+        if used.fract() != 0. {
+            fractions[slot] = Some(100. - used);
+        }
         windows[slot] = Some(WindowInfo {
             used_percent: Some(used.ceil() as i32),
             limit_window_seconds: minutes.map(|m| m * 60),
@@ -255,6 +275,7 @@ pub fn quota_from_protocol(snapshot: &serde_json::Value) -> anyhow::Result<Codex
             reset_at: row["resetsAt"].as_i64(),
         });
     }
+    anyhow::ensure!(windows.iter().any(Option::is_some), "缺少有效额度窗口");
     let [primary_window, secondary_window] = windows;
     let usage = UsageResponse {
         plan_type: None,
@@ -266,5 +287,7 @@ pub fn quota_from_protocol(snapshot: &serde_json::Value) -> anyhow::Result<Codex
             secondary_window,
         }),
     };
-    parse_quota_from_usage(&usage, "").map_err(anyhow::Error::msg)
+    let mut quota = parse_quota_from_usage(&usage, "").map_err(anyhow::Error::msg)?;
+    quota.fractional_remaining = fractions;
+    Ok(quota)
 }

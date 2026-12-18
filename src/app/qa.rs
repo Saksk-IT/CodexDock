@@ -9,7 +9,13 @@ use windows::{
     Win32::UI::WindowsAndMessaging::{FindWindowExW, SetWindowTextW},
 };
 
+#[track_caller]
 fn wait(a: &mut App, done: impl Fn(&App) -> bool) {
+    wait_until(a, 8, done)
+}
+
+#[track_caller]
+fn wait_until(a: &mut App, seconds: u64, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     loop {
         a.tick();
@@ -17,9 +23,13 @@ fn wait(a: &mut App, done: impl Fn(&App) -> bool) {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(8),
-            "timed out with {:?}, notice={:?}",
+            start.elapsed() < Duration::from_secs(seconds),
+            "timed out with {:?}, operations={:?}, notice={:?}",
             a.tasks.counts().collect::<Vec<_>>(),
+            a.operations
+                .values()
+                .map(Operation::status)
+                .collect::<Vec<_>>(),
             a.notice
         );
         thread::sleep(Duration::from_millis(10));
@@ -288,7 +298,7 @@ impl App {
         ] {
             assert!(has(self, (key, 0)), "{key}");
         }
-        assert_eq!(self.data.available(0), [3, 6, 7, 8]);
+        assert_eq!(self.data.available(0), [7, 8, 6, 3]);
         self.click_visible(("checkSession", 0));
         wait(self, |a| a.session_check.is_none());
         assert!(self.session_preview.is_none() && self.idle());
@@ -339,6 +349,18 @@ impl App {
         fs::write(self.root.join("logs/CodexDock.recovery.log"), log).unwrap();
         self.click_visible(("recoveryLog", 0));
         snapshot(self, "recovery-log");
+        assert_eq!(self.recovery_log.len(), 2);
+        assert!(
+            self.recovery_log[0].message.contains("阈值")
+                && self.recovery_log[0].message.contains("未换号")
+        );
+        self.click_visible(("logRun", 0));
+        assert_eq!(self.recovery_log.len(), 5);
+        snapshot(self, "log-run");
+        self.click_visible(("unfilterLog", 0));
+        self.draw().unwrap();
+        self.click_visible(("logMode", 0));
+        snapshot(self, "recovery-details");
         assert_eq!(self.recovery_log.len(), 16);
         assert!(self.sheet_end > 0. && has(self, ("exportLog", 0)));
         self.scroll_by(1000.);
@@ -347,7 +369,7 @@ impl App {
         assert!(self.recovery_log.is_empty());
         self.act(("scope", 1));
         self.act(("recoveryLog", 0));
-        assert_eq!(self.recovery_log.len(), 5);
+        assert_eq!(self.recovery_log.len(), 1);
         assert!(self.recovery_log.iter().all(|e| e.unit == 1));
         self.dismiss();
         self.act(("scope", 0));
@@ -425,7 +447,6 @@ impl App {
         snapshot(self, "multi-options");
         self.click_visible(("parallel", 0));
         self.click_visible(("serial", 0));
-        self.click_visible(("allowBackup", 3));
         self.draw().unwrap();
         self.click_visible(("saveBatch", 0));
         assert_eq!(self.data.global.parallel, 4);
@@ -434,7 +455,7 @@ impl App {
                 && !self.data.global.allow_interrupt
                 && self.data.global.multi
         );
-        assert_eq!(self.data.available(0), [3]);
+        assert_eq!(self.data.available(0), [7, 8, 6, 3]);
         self.notice.clear();
         snapshot(self, "multi-settings");
         self.act(("batchLast", 0));
@@ -1539,7 +1560,7 @@ fn automatic_switch_resumes_once_with_the_verified_account() {
     ] {
         exercise_automatic_switch(mode, expected, &logs.0);
     }
-    exercise_multi_switch();
+    exercise_multi_switch(false);
     let report = logs.0.join("report.log");
     crate::diagnostics::export(&logs.0, &report).unwrap();
     let data = fs::read_to_string(report).unwrap();
@@ -1563,7 +1584,34 @@ fn automatic_switch_resumes_once_with_the_verified_account() {
     }
 }
 
-fn exercise_multi_switch() {
+#[test]
+#[ignore = "Exercises four verified account changes with three real countdowns against offline fixture desktops."]
+fn consecutive_multi_switches() {
+    if std::env::var_os("CODEXDOCK_CHAIN_FIXTURE").is_none() {
+        let base = crate::tests::Sandbox::new();
+        fs::create_dir_all(&base.0).unwrap();
+        let cli = crate::tests::fixture_cli(&base.0);
+        let desktop = base.0.join("ChatGPT.exe");
+        fs::copy(&cli, &desktop).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::qa::consecutive_multi_switches",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("CODEXDOCK_CHAIN_FIXTURE", "1")
+            .env("CODEXDOCK_CLI", cli)
+            .env("CODEXDOCK_DESKTOP", desktop)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    exercise_multi_switch(true);
+}
+
+fn exercise_multi_switch(chain: bool) {
     use crate::tests;
     use rusqlite::{params, Connection};
     use serde_json::json;
@@ -1632,7 +1680,8 @@ fn exercise_multi_switch() {
         fs::write(home.join("mock-cdp"), &config).unwrap();
         a.data.global.auto_resume = true;
         a.data.global.multi = true;
-        a.data.global.backup_ids.push(a.data.accounts[1].id.clone());
+        a.data.taskbar_quota = chain;
+        a.data.taskbar_sessions = chain;
         a.data.running_refresh = Some(60);
         a.commit().unwrap();
         a.act(("run", 0));
@@ -1645,13 +1694,15 @@ fn exercise_multi_switch() {
         wait(&mut a, |a| a.tasks.idle() || a.operating());
         a.schedule_recovery();
         let id = a.data.units[0].profile.id.clone();
-        wait(&mut a, |a| {
+        // Includes verification, close, startup, native readiness and five
+        // turn acknowledgements, shared with the optional taskbar poller.
+        wait_until(&mut a, 24, |a| {
             a.operations
                 .get(&id)
                 .and_then(Operation::batch_progress)
                 .is_some_and(|p| p.running == 1 && p.done == 4)
         });
-        assert_eq!(a.operations[&id].status(), "已恢复 · 任务执行中");
+        assert_eq!(a.operations[&id].status(), "监测中");
         assert!(a.data.units[0].last_recovery.is_none());
         assert!(a.check_unit(0).is_err());
         a.act(("progress", 0));
@@ -1659,13 +1710,91 @@ fn exercise_multi_switch() {
         assert!(a.batch_view.lock().unwrap().active);
         let account = a.data.accounts[1].id.clone();
         assert!(a.reserved(&account));
-        assert!(a.refresh_blocked(&a.data.accounts[0].id));
+        assert!(!a.refresh_blocked(&a.data.accounts[0].id));
+        fs::write(home.join("mock-email"), &a.data.accounts[1].contact.email).unwrap();
+        fs::remove_file(home.join("no-quota")).unwrap();
+        a.data.edit_rule(None).hourly = 4;
+        a.poll_operations();
+        assert!(!a.batch_view.lock().unwrap().cancel);
         a.schedule_refresh(a.last_running_sync + 60);
         assert!(a.tasks.contains(Kind::Refresh, &account));
         wait(&mut a, |a| a.tasks.idle());
-        assert_eq!(a.operations[&id].status(), "已恢复 · 任务执行中");
+        assert_eq!(a.operations[&id].status(), "监测中");
+        assert!(a.data.accounts[1].active());
+        assert!(!a.operating());
+        // A failed read must disarm an older pending decision, even during
+        // a live restoration. No signal may reach the native task.
+        a.data.units[0].recovery_check = RecoveryCheck::pending(405);
+        fs::write(home.join("fail-quota"), "").unwrap();
+        a.enqueue(1, Job::Refresh);
+        wait(&mut a, |a| a.tasks.idle());
+        assert_eq!(a.data.units[0].recovery_check, RecoveryCheck::Idle);
+        assert_eq!(a.operations[&id].status(), "监测中");
+        assert_eq!(a.data.accounts[1].access, Access::Offline);
+        fs::remove_file(home.join("fail-quota")).unwrap();
+        a.data.edit_rule(None).allow_interrupt = true;
+        if chain {
+            for k in 2..=4 {
+                let before = a.data.units[0].profile.last_pid;
+                let next = new_id();
+                fs::write(home.join("next-turn"), &next).unwrap();
+                fs::write(
+                    home.join("mock-email"),
+                    &a.data.accounts[k - 1].contact.email,
+                )
+                .unwrap();
+                fs::write(home.join("no-quota"), "").unwrap();
+                a.enqueue(k - 1, Job::Refresh);
+                wait(&mut a, |a| a.tasks.idle());
+                a.schedule_recovery();
+                assert!(
+                    matches!(
+                        a.data.units[0].recovery_check,
+                        RecoveryCheck::Pending { .. }
+                    ),
+                    "{:?} {}",
+                    a.data.units[0].recovery_check,
+                    a.notice
+                );
+                assert!(!a.batch_view.lock().unwrap().handoff);
+                let target = tests::account(k);
+                let folder = target.home(&temp.0);
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join("mock-email"), &target.contact.email).unwrap();
+                let auth =
+                    json!({"tokens":{"access_token":format!("test.e30.test{k}")}}).to_string();
+                fs::write(folder.join("auth.json"), &auth).unwrap();
+                fs::write(home.join("expected-login"), auth).unwrap();
+                a.data.accounts.push(target);
+                a.schedule_recovery();
+                let start = Instant::now();
+                loop {
+                    a.tick();
+                    if a.data.account(0) == Some(k)
+                        && a.operations
+                            .get(&id)
+                            .and_then(Operation::batch_progress)
+                            .is_some_and(|p| p.running == 1)
+                    {
+                        break;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(26),
+                        "switch {k}: {:?}, {:?}, {:?}, {}",
+                        a.data.account(0),
+                        a.data.units[0].recovery_check,
+                        a.operations.get(&id).map(Operation::status),
+                        a.notice
+                    );
+                    thread::sleep(Duration::from_millis(30));
+                }
+                assert!(home.join(format!("submitted-{next}")).exists());
+                assert_ne!(a.data.units[0].profile.last_pid, before);
+                assert_eq!(a.operations[&id].status(), "监测中");
+            }
+        }
         fs::write(home.join("complete-turns"), "").unwrap();
-        wait(&mut a, |a| a.idle());
+        wait(&mut a, |a| a.idle() && a.operations.is_empty());
         assert!(a.batch_view.lock().unwrap().done);
         assert_eq!(
             a.data.units[0].last_recovery.as_ref().unwrap().result,
@@ -1674,14 +1803,14 @@ fn exercise_multi_switch() {
         assert!(!a.reserved(&account));
         assert_eq!(
             a.data.account(0),
-            Some(1),
+            Some(if chain { 4 } else { 1 }),
             "{} {:?}",
             a.notice,
             a.data.units[0].recovery_check
         );
         assert_ne!(a.data.units[0].profile.last_pid, pid);
         let plan = launch::batch::Plan::read(&temp.0, &a.data.units[0]).unwrap();
-        assert_eq!(plan.rows.len(), 5);
+        assert_eq!(plan.rows.len(), if chain { 1 } else { 5 });
         for (j, row) in plan.rows.iter().enumerate() {
             assert_eq!(row.stage, launch::batch::Stage::Done, "{}", a.notice);
             assert!(home.join(format!("submitted-{j}")).exists());
@@ -1974,6 +2103,8 @@ fn exercise_automatic_switch(
             "verified",
             "session",
             "close",
+            "closed",
+            "switched",
             "restart",
             "reopened",
             "wait",

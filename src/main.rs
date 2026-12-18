@@ -464,6 +464,13 @@ fn main() {
     }));
     let mut args = std::env::args_os().skip(1);
     let action = args.next();
+    if action.as_deref() == Some(launch::LINK_HELPER.as_ref()) {
+        let ok = args.next().is_none()
+            && launch::run_link()
+                .inspect_err(|e| diagnostic!("desktop.link_error", error = diagnostics::failure(e)))
+                .is_ok();
+        std::process::exit(if ok { 0 } else { 2 });
+    }
     if action.as_deref() == Some(proxy::HELPER.as_ref()) {
         let ok = args.next().is_none()
             && proxy::helper()

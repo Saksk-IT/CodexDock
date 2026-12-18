@@ -74,6 +74,7 @@ fn summarize(rows: &[Row]) -> Summary {
         RecoveryResult::Switched
     };
     Summary {
+        yielded: false,
         result,
         exhausted: has(Depleted),
         turn: rows
@@ -85,9 +86,7 @@ fn summarize(rows: &[Row]) -> Summary {
 impl Run {
     pub fn dispatch(&self, mut plan: Plan) -> Result<Summary> {
         ensure!(
-            plan.target == self.account.id
-                && plan.home == self.unit.profile.user_data_dir
-                && self.rule.permits(&self.account),
+            plan.target == self.account.id && plan.home == self.unit.profile.user_data_dir,
             "备用账号或实例目录已变化"
         );
         self.authenticated()?;
@@ -265,6 +264,30 @@ impl Run {
                 self.transition(plan, i, next)?;
             }
             let depleted = plan.rows.iter().any(|r| r.stage == Depleted);
+            // Retire the old observer before the scheduler verifies another
+            // switch. Never signal turn/interrupt or claim unsent turns here.
+            let yielding = {
+                let v = self.view.lock().unwrap();
+                (v.handoff || v.settings_changed)
+                    && !v.cancel
+                    && !plan
+                        .rows
+                        .iter()
+                        .any(|r| r.stage.stoppable() && v.stop.contains(&r.id))
+            };
+            if yielding {
+                self.publish(plan, "已保留队列，正在执行的会话继续运行")?;
+                recovery!(
+                    self.trace,
+                    "handoff",
+                    "批次 {} · 保留原会话及未发送队列，未中断任务",
+                    plan.batch
+                );
+                return Ok(Summary {
+                    yielded: true,
+                    ..summarize(&plan.rows)
+                });
+            }
             let mut busy = occupied(&snap, &plan.rows);
             for &i in &order {
                 let row = &plan.rows[i];
@@ -273,7 +296,10 @@ impl Run {
                 }
                 let (pause, stop) = {
                     let view = self.view.lock().unwrap();
-                    (view.paused, view.cancel || view.stop.contains(&row.id))
+                    (
+                        view.paused || view.handoff || view.settings_changed,
+                        view.cancel || view.stop.contains(&row.id),
+                    )
                 };
                 if stop || depleted {
                     self.transition(plan, i, if stop { Interrupted } else { Deferred })?;
