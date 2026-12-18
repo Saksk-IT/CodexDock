@@ -94,6 +94,16 @@ fn store_path(p: &Path) -> bool {
     p.components()
         .any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"))
 }
+fn store_desktop_entry(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("app"))
+        && path.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("ChatGPT.exe") || name.eq_ignore_ascii_case("Codex.exe")
+        })
+}
 fn resolve(cli: &Path) -> Result<Desktop> {
     let custom = std::env::var_os("CODEXDOCK_DESKTOP").map(PathBuf::from);
     if let Some(exe) = &custom {
@@ -341,12 +351,26 @@ fn inspect_desktops(
                 "no_main_profile"
             };
         }
-        if launched.is_some() && found.is_empty() || profile && image == Some(true) {
+        // The Store helper rechecks the registered manifest before spawning
+        // this exact child. Windows can report a different installation path.
+        // Only the original child can use this proof, never a handoff, a
+        // pre-existing process, or a direct launch. Recheck its package,
+        // creation time and liveness before counting it as a match.
+        let store_receipt = packaged
+            && launched.is_some()
+            && image == Some(false)
+            && p.exe()
+                .is_some_and(|path| store_path(path) && store_desktop_entry(path));
+        let candidate = profile && (image == Some(true) || store_receipt);
+        if launched.is_some() && found.is_empty() || candidate {
             scan.proxy_arg = proxy_arg(p.cmd(), proxy);
         }
-        if profile && image == Some(true) {
+        if candidate {
             let identity = identify(pid.as_u32(), packaged)?;
             ensure!(launched.is_none_or(|r| r == identity), "桌面进程身份已变化");
+            if store_receipt {
+                scan.receipt_image = "store_receipt";
+            }
             found.push(identity);
         }
     }
@@ -505,7 +529,11 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path, lease: Lease) -> Res
     {
         lease.attach(created).await?;
         diagnostic!("desktop.proxy_retained", client = created.pid, port = port);
-        return Err(UnconfirmedDesktop(created, "窗口进程仍在运行，已保留代理，但未能核对实例目录。请导出日志，或保存工作后点「强制关闭并重启」。").into());
+        return Err(UnconfirmedDesktop(
+            created,
+            "Codex 进程仍在运行，但未确认窗口归属。已保留代理，请先导出日志，无需重复启动。",
+        )
+        .into());
     }
     bail!("未确认独立桌面主进程，请检查对应窗口是否正常打开。")
 }
@@ -701,6 +729,23 @@ mod tests {
     }
 
     #[test]
+    fn store_entry_excludes_cli_and_unrelated_programs() {
+        assert!(store_desktop_entry(Path::new(
+            r"C:\WindowsApps\pkg\APP\ChatGPT.exe"
+        )));
+        assert!(store_desktop_entry(Path::new(
+            r"D:\WindowsApps\pkg\app\CODEX.EXE"
+        )));
+        for other in [
+            r"C:\WindowsApps\pkg\app\resources\codex.exe",
+            r"C:\WindowsApps\pkg\app\other.exe",
+            r"app\Codex.exe",
+        ] {
+            assert!(!store_desktop_entry(Path::new(other)));
+        }
+    }
+
+    #[test]
     fn launch_handoff_excludes_previous_instances() {
         let candidate = Started { pid: 12, birth: 1 };
         let mut s = Snapshot {
@@ -805,6 +850,25 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 ensure!(snapshot(&gui.exe, &data, true)?.matches == vec![started]);
+                // A Store registration can use a different path than Windows
+                // reports for the running image. Exercise the real handle,
+                // package and profile checks with only that path changed.
+                let alias = base.join("alternate").join(gui.exe.file_name().unwrap());
+                let scan =
+                    |packaged, receipt| inspect_desktops(&alias, &data, packaged, receipt, None);
+                let verified = scan(true, Some(started))?;
+                ensure!(
+                    verified.matches == vec![started],
+                    "Store path mismatch rejected the launched desktop"
+                );
+                ensure!(verified.scan.receipt_image == "store_receipt");
+                ensure!(scan(false, Some(started))?.matches.is_empty());
+                ensure!(scan(true, None)?.matches.is_empty());
+                let stale = Started {
+                    birth: started.birth + 1,
+                    ..started
+                };
+                ensure!(scan(true, Some(stale)).is_err());
                 if let Some((_, listener)) = node {
                     // Inspect only the HTTP method. Never forward any traffic.
                     use tokio::io::AsyncReadExt;

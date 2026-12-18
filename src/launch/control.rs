@@ -178,10 +178,7 @@ fn verify(unit: &Unit, root: &Path, handle: HANDLE) -> Result<()> {
             check_directory(&args, &data)?;
             if store_path(&exe) {
                 package::check_family(handle)?;
-                ensure!(
-                    exe.ends_with("app/ChatGPT.exe") || exe.ends_with("app/Codex.exe"),
-                    "商店程序入口不匹配"
-                );
+                ensure!(store_desktop_entry(&exe), "商店程序入口不匹配");
             } else {
                 let cli = crate::codex::cli().unwrap_or_default();
                 let expected = match resolve(&cli)? {

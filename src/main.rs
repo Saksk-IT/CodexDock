@@ -76,7 +76,7 @@ unsafe fn close_main(hwnd: HWND, exit: bool) {
         } else if a.updater.restart && !a.idle() {
             a.updater.restart = false;
             a.toast("请等待当前任务完成后再重启");
-        } else if let Err(e) = a.updater.on_exit(&a.data.updates) {
+        } else if let Err(e) = a.updater.on_exit(&a.root, &a.data.updates) {
             a.toast(format!("更新失败，{e}。可再次选择「彻底退出」。"));
         } else {
             return Action::Exit;
@@ -430,6 +430,7 @@ unsafe fn run() -> anyhow::Result<()> {
         core_installed = proxy::installed(),
     );
     let app = app::App::open(hwnd, paint::Canvas::create(hwnd, w, h)?, root()?)?;
+    update::archive_previous(&app.root);
     diagnostic!(
         "app.ready",
         instances = app.data.units.len(),

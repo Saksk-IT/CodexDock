@@ -96,7 +96,16 @@ pub fn category(text: &str) -> &'static str {
             &["独立桌面已打开", "目录被占用", "后台进程仍在运行"],
         ),
         ("working_dir", &["项目目录不存在"]),
-        ("process_unconfirmed", &["未确认独立桌面", "未找到独立桌面"]),
+        (
+            "process_unconfirmed",
+            &[
+                "未确认独立桌面",
+                "未找到独立桌面",
+                "未确认窗口归属",
+                "未能核对实例目录",
+            ],
+        ),
+        ("proxy_mismatch", &["代理设置与所选节点不一致"]),
         ("process_exit", &["进程已退出", "提前退出"]),
         ("package", &["商店包", "商店激活"]),
         ("core", &["mihomo", "代理启动"]),
@@ -234,6 +243,15 @@ mod tests {
         assert_eq!(category("dial tcp 192.0.2.9:40123 i/o timeout"), "timeout");
         assert_eq!(category("private@example.org:40123"), "other");
         assert_eq!(category("登录失败，HTTP 403"), "forbidden");
+        assert_eq!(
+            category("未确认窗口归属。已保留代理"),
+            "process_unconfirmed"
+        );
+        assert_eq!(
+            category("已保留代理，但未能核对实例目录"),
+            "process_unconfirmed"
+        );
+        assert_eq!(category("代理设置与所选节点不一致"), "proxy_mismatch");
     }
 
     #[test]

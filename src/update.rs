@@ -1,5 +1,7 @@
 //! Signed portable updates. Only the release feed is queried, with no account data.
+mod backups;
 mod manifest;
+pub use backups::archive_previous;
 #[cfg(test)]
 mod tests;
 use anyhow::{bail, ensure, Context, Result};
@@ -151,7 +153,13 @@ fn move_new(from: &Path, to: &Path) -> windows::core::Result<()> {
     }
 }
 
-fn install(exe: &Path, release: &Release, key: &str, current: &str) -> Result<PathBuf> {
+fn install(
+    exe: &Path,
+    root: &Path,
+    release: &Release,
+    key: &str,
+    current: &str,
+) -> Result<PathBuf> {
     ensure!(
         release.manifest.verify(key)? > Version::parse(current)?,
         "不允许降级或重复安装"
@@ -166,28 +174,46 @@ fn install(exe: &Path, release: &Release, key: &str, current: &str) -> Result<Pa
             || !exe.with_file_name("latest.json").try_exists()?,
         "正在从发布目录运行，请将程序复制到本机单独的文件夹再更新"
     );
+    let archive = backups::directory(root);
+    fs::create_dir_all(&archive).context("无法创建更新备份目录，当前版本未更改")?;
+    if let Some(backup) = replace_in(&archive, exe, release, current)? {
+        return Ok(backup);
+    }
+    // A running image cannot be copied and deleted across drives. Keep both
+    // renames local and archive the old image when the new version starts.
+    let folder = exe.parent().context("无法定位当前程序目录")?;
+    replace_in(folder, exe, release, current)?.context("无法在当前程序所在磁盘安装更新")
+}
+
+// None means the old executable is on another volume and is still untouched.
+fn replace_in(dir: &Path, exe: &Path, release: &Release, current: &str) -> Result<Option<PathBuf>> {
     let id = uuid::Uuid::new_v4();
-    let tmp = exe.with_file_name(format!(".codexdock-{id}.new"));
-    let backup = exe.with_file_name(format!("CodexDock-{current}-{id}.bak"));
-    let mut out = fs::File::create_new(&tmp).context("程序目录不可写，无法安装更新")?;
-    let stage = || -> Result<()> {
+    let tmp = dir.join(format!(".codexdock-{id}.new"));
+    let backup = dir.join(format!("CodexDock-{current}-{id}.bak"));
+    let mut out = fs::File::create_new(&tmp).context("无法创建更新临时文件，当前版本未更改")?;
+    let stage = || -> Result<Option<PathBuf>> {
         out.write_all(&release.bytes)?;
         out.sync_all()?;
         drop(out);
         release.manifest.verify_exe(&fs::read(&tmp)?)?;
-        move_new(exe, &backup).context("无法备份当前程序，请检查程序目录权限")?;
+        if let Err(error) = move_new(exe, &backup) {
+            if error.code() == windows::Win32::Foundation::ERROR_NOT_SAME_DEVICE.to_hresult() {
+                return Ok(None);
+            }
+            return Err(error).context("无法备份当前程序，请检查程序和备份目录权限");
+        }
         if move_new(&tmp, exe).is_err() {
             move_new(&backup, exe)
                 .with_context(|| format!("请从 {} 恢复旧版", backup.display()))?;
             bail!("无法安装新版，已恢复旧版");
         }
-        Ok(())
+        Ok(Some(backup))
     };
-    if let Err(e) = stage() {
+    let result = stage();
+    if !matches!(result, Ok(Some(_))) {
         let _ = fs::remove_file(tmp);
-        return Err(e);
     }
-    Ok(backup)
+    result
 }
 
 #[derive(Default)]
@@ -278,10 +304,10 @@ impl Updater {
         None
     }
 
-    pub fn on_exit(&mut self, settings: &Settings) -> Result<()> {
+    pub fn on_exit(&mut self, root: &Path, settings: &Settings) -> Result<()> {
         if self.restart || settings.automatic {
             if let Some(release) = self.pending.take() {
-                if let Err(err) = install(&std::env::current_exe()?, &release, KEY, VERSION) {
+                if let Err(err) = install(&std::env::current_exe()?, root, &release, KEY, VERSION) {
                     diagnostic!(
                         "update.install_error",
                         error = crate::diagnostics::failure(&err)

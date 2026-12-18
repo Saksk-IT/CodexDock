@@ -54,15 +54,67 @@ fn accepts_only_signed_increasing_versions_and_keeps_backup() {
         panic!("expected an upgrade");
     };
     let exe = t.0.join("CodexDock.exe");
+    let appdata = t.0.join("data");
     fs::write(&exe, b"previous").unwrap();
-    assert!(install(&exe, &release, &key, "0.10.0").is_err());
+    assert!(install(&exe, &appdata, &release, &key, "0.10.0").is_err());
     let published = dir.join(format!("{}-0.9.0.exe", manifest::TARGET));
     fs::write(&published, b"published").unwrap();
-    assert!(install(&published, &release, &key, "0.9.0").is_err());
+    assert!(install(&published, &appdata, &release, &key, "0.9.0").is_err());
     assert_eq!(fs::read(&published).unwrap(), b"published");
-    let old = install(&exe, &release, &key, "0.9.0").unwrap();
+    let blocked = t.0.join("blocked");
+    fs::write(&blocked, b"exists").unwrap();
+    assert!(install(&exe, &blocked, &release, &key, "0.9.0").is_err());
+    assert_eq!(fs::read(&exe).unwrap(), b"previous");
+    let old = install(&exe, &appdata, &release, &key, "0.9.0").unwrap();
+    assert_eq!(old.parent().unwrap(), backups::directory(&appdata));
+    assert!(!exe.with_file_name(old.file_name().unwrap()).exists());
     assert_eq!(fs::read(old).unwrap(), b"previous");
     assert_eq!(fs::read(&exe).unwrap(), data);
+    let missing = t.0.join("missing.exe");
+    assert!(install(&missing, &appdata, &release, &key, "0.9.0").is_err());
+    assert_eq!(
+        fs::read_dir(backups::directory(&appdata)).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn archives_only_identifiable_previous_executables_without_clobbering() -> Result<()> {
+    let sandbox = Sandbox::new();
+    let desktop = sandbox.0.join("desktop");
+    let archive = backups::directory(&sandbox.0);
+    fs::create_dir_all(&desktop)?;
+    let mut next = Version::parse(VERSION)?;
+    next.patch += 1;
+    let unique = |version: &str| format!("CodexDock-{version}-{}.bak", uuid::Uuid::new_v4());
+    let name = unique(VERSION);
+    let legacy = desktop.join(&name);
+    let archived = archive.join(&name);
+    let exe = std::env::current_exe()?;
+    fs::copy(&exe, &legacy)?;
+    let other = desktop.join(unique(VERSION));
+    fs::write(&other, b"personal backup")?;
+    assert_eq!(
+        backups::collect(&desktop, &archive, &Version::parse(VERSION)?)?,
+        (0, 0)
+    );
+    for ignored in [unique("0.0.1"), format!("CodexDock-{VERSION}-notes.bak")] {
+        let path = desktop.join(ignored);
+        fs::rename(&legacy, &path)?;
+        assert_eq!(backups::collect(&desktop, &archive, &next)?, (0, 0));
+        fs::rename(path, &legacy)?;
+    }
+    fs::create_dir_all(&archive)?;
+    fs::write(&archived, b"existing backup")?;
+    assert_eq!(backups::collect(&desktop, &archive, &next)?, (0, 1));
+    assert_eq!(fs::read(&archived)?, b"existing backup");
+    fs::remove_file(&archived)?;
+    assert_eq!(backups::collect(&desktop, &archive, &next)?, (1, 0));
+    assert_eq!(backups::collect(&desktop, &archive, &next)?, (0, 0));
+    assert!(!legacy.exists());
+    assert_eq!(fs::metadata(archived)?.len(), fs::metadata(exe)?.len());
+    assert_eq!(fs::read(other)?, b"personal backup");
+    Ok(())
 }
 
 #[test]
@@ -86,8 +138,19 @@ fn local_release_upgrades_a_copy_and_keeps_the_original() {
     fs::create_dir_all(&sandbox.0).unwrap();
     let exe = sandbox.0.join("CodexDock.exe");
     fs::write(&exe, &prior).unwrap();
-    let backup = install(&exe, &release, KEY, &from).unwrap();
+    let appdata = sandbox.0.join("data");
+    let archive = backups::directory(&appdata);
+    let legacy = format!("CodexDock-{from}-{}.bak", uuid::Uuid::new_v4());
+    fs::write(sandbox.0.join(&legacy), &prior).unwrap();
+    let backup = install(&exe, &appdata, &release, KEY, &from).unwrap();
+    assert_eq!(backup.parent().unwrap(), archive);
     assert_eq!(fs::read(backup).unwrap(), prior);
+    assert_eq!(
+        backups::collect(&sandbox.0, &archive, &Version::parse(VERSION).unwrap()).unwrap(),
+        (1, 0)
+    );
+    assert_eq!(fs::read(archive.join(&legacy)).unwrap(), prior);
+    assert!(!sandbox.0.join(legacy).exists());
     release
         .manifest
         .verify_exe(&fs::read(exe).unwrap())
