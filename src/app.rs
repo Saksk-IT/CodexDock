@@ -162,11 +162,13 @@ impl App {
     fn toggle_low_quality(&mut self, k: usize) -> Result<bool> {
         let a = &mut self.data.accounts[k];
         let marked = !a.low_quality();
+        let mut contact = a.contact.clone();
         if marked {
-            a.contact.tags.push("降智".into());
+            contact.tags.push("降智".into());
         } else {
-            a.contact.tags.retain(|s| s != "降智");
+            contact.tags.retain(|s| s != "降智");
         }
+        a.edit_contact(contact);
         self.commit()?;
         Ok(marked)
     }
@@ -390,6 +392,7 @@ impl App {
                 update.account.portable = a.portable.clone();
                 update.account.proxy = a.proxy;
                 update.account.contact = a.contact.clone();
+                update.account.low_quality_at = a.low_quality_at;
                 update.account.contact.plan = plan;
                 *a = update.account;
                 if let (Kind::Wake, Some((label, out))) = (job.kind(), &update.reply) {
@@ -1506,7 +1509,7 @@ impl App {
                 contact.until = v[2].clone();
                 contact.note = v[3].clone();
                 contact.clean()?;
-                self.data.accounts[k].contact = contact;
+                self.data.accounts[k].edit_contact(contact);
             }
             "backup" => {
                 if let Some(path) = file_dialog(self.hwnd, true)?.pop() {

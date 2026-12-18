@@ -222,6 +222,9 @@ pub struct Account {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_dir: Option<String>,
     pub contact: Contact,
+    /// Unix time of the current flag. Older or imported tags may lack a date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_quality_at: Option<i64>,
     pub access: Access,
     pub uid: Option<String>,
     pub workspace: Workspace,
@@ -266,6 +269,14 @@ impl Account {
     }
     pub fn low_quality(&self) -> bool {
         self.contact.tags.iter().any(|s| s == "降智")
+    }
+    pub fn edit_contact(&mut self, contact: Contact) {
+        let was_marked = self.low_quality();
+        self.contact = contact;
+        let marked = self.low_quality();
+        if marked != was_marked {
+            self.low_quality_at = marked.then(now);
+        }
     }
     /// Remaining percentage and reset time of one window. The 5-hour window
     /// cannot be used while the weekly window is exhausted, so it then reads as

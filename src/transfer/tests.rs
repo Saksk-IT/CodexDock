@@ -208,6 +208,44 @@ fn lost_profile_cannot_silently_turn_into_pending_export() {
 }
 
 #[test]
+fn quality_time_tracks_local_tag_changes_without_guessing_import_dates() {
+    let t = Sandbox::new();
+    let mut m = Model::fresh();
+    let tagged = r#"{"email":"test@example.com","tags":["降智"]}"#;
+    let untagged = r#"{"email":"test@example.com","tags":["备用"]}"#;
+    import(&mut m, parse_backup(tagged).unwrap(), &t.0).unwrap();
+    let a = &mut m.accounts[0];
+    assert!(a.low_quality() && a.low_quality_at.is_none());
+    let mut contact = a.contact.clone();
+    contact.alias = "Demo".into();
+    a.edit_contact(contact.clone());
+    assert!(a.low_quality_at.is_none());
+    contact.tags.clear();
+    a.edit_contact(contact.clone());
+    contact.tags.push("降智".into());
+    let before = crate::model::now();
+    a.edit_contact(contact.clone());
+    assert!((before..=crate::model::now()).contains(&a.low_quality_at.unwrap()));
+    a.low_quality_at = Some(123);
+    contact.note = "更新备注".into();
+    a.edit_contact(contact.clone());
+    assert_eq!(a.low_quality_at, Some(123));
+    contact.tags.clear();
+    a.edit_contact(contact.clone());
+    assert!(a.low_quality_at.is_none());
+    contact.tags.push("降智".into());
+    a.edit_contact(contact);
+    let marked_at = a.low_quality_at.unwrap();
+    assert!((before..=crate::model::now()).contains(&marked_at));
+    import(&mut m, parse_backup(tagged).unwrap(), &t.0).unwrap();
+    assert_eq!(m.accounts[0].low_quality_at, Some(marked_at));
+    import(&mut m, parse_backup(untagged).unwrap(), &t.0).unwrap();
+    assert!(!m.accounts[0].low_quality() && m.accounts[0].low_quality_at.is_none());
+    import(&mut m, parse_backup(tagged).unwrap(), &t.0).unwrap();
+    assert!(m.accounts[0].low_quality() && m.accounts[0].low_quality_at.is_none());
+}
+
+#[test]
 fn multiple_workspaces_one_instance_and_atomic_updates() {
     let t = Sandbox::new();
     let mut db = Store::open(&t.0).unwrap();

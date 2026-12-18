@@ -492,9 +492,23 @@ impl App {
             assert!(self.test_batches.is_empty() && self.popup.is_none());
         }
         assert!(!self.idle());
+        // A refresh started before the user marked this account.
+        self.act(("nav", 4));
+        self.draw().unwrap();
+        let before = now();
+        self.click_visible(("flag", 0));
+        let marked_at = self.data.accounts[0].low_quality_at.unwrap();
+        assert!((before..=now()).contains(&marked_at));
         fs::remove_file(homes[0].join("hold-read")).unwrap();
         wait(self, |a| a.idle());
         assert_eq!(self.data.accounts[0].limit(false).unwrap().0, 100);
+        assert_eq!(
+            self.db.read().unwrap().accounts[0].low_quality_at,
+            Some(marked_at)
+        );
+        self.draw().unwrap();
+        self.click_visible(("flag", 0));
+        assert!(self.db.read().unwrap().accounts[0].low_quality_at.is_none());
         // The fresh read can disagree with the selectable cached snapshot.
         fs::write(homes[0].join("future-reset"), "").unwrap();
         self.act(("nav", 3));
@@ -627,11 +641,14 @@ impl App {
         snapshot(self, "test-single");
         // The first row of this batch belongs to the third account.
         assert!(self.data.available(0).contains(&2));
+        let before = now();
         self.click_visible(("flagResult", 1));
         assert!(matches!(self.popup, Some(Popup::TestResults(1))));
         assert!(self.data.accounts[2].low_quality() && !self.data.accounts[0].low_quality());
         assert!(!self.data.available(0).contains(&2));
-        assert!(self.db.read().unwrap().accounts[2].low_quality());
+        let saved = self.db.read().unwrap();
+        assert!(saved.accounts[2].low_quality());
+        assert!((before..=now()).contains(&saved.accounts[2].low_quality_at.unwrap()));
         fs::remove_file(homes[0].join("hold")).unwrap();
         wait(self, |a| a.idle());
         assert!(matches!(self.popup, Some(Popup::TestResults(1))));
@@ -684,6 +701,7 @@ impl App {
         snapshot(self, "test-full-reply");
         self.click_visible(("flagResult", 3));
         assert!(!self.db.read().unwrap().accounts[2].low_quality());
+        assert!(self.data.accounts[2].low_quality_at.is_none());
         assert!(self.data.available(0).contains(&2));
         let text = self.form.as_ref().unwrap().values().unwrap().remove(0);
         assert_eq!(text.replace("\r\n", "\n"), long);
@@ -861,8 +879,12 @@ impl App {
         assert_eq!(replay.rows[2].text(), original);
         assert!(matches!(replay.rows[1].outcome, Some(Err(_))));
         self.draw().unwrap();
+        // The date belongs to the new mark, even when viewing an old reply.
+        let before = now();
         self.click_visible(("flagResult", 3));
-        assert!(self.db.read().unwrap().accounts[2].low_quality());
+        let saved = self.db.read().unwrap();
+        assert!(saved.accounts[2].low_quality());
+        assert!((before..=now()).contains(&saved.accounts[2].low_quality_at.unwrap()));
         self.click_visible(("readResult", 3));
         let text = self.form.as_ref().unwrap().values().unwrap().remove(0);
         assert_eq!(text.replace("\r\n", "\n"), original);
@@ -876,6 +898,7 @@ impl App {
         snapshot(self, "history-result");
         self.click_visible(("flagResult", 3));
         assert!(!self.db.read().unwrap().accounts[2].low_quality());
+        assert!(self.data.accounts[2].low_quality_at.is_none());
         self.dismiss();
         self.dismiss();
         self.tick();

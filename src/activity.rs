@@ -129,15 +129,17 @@ pub(super) fn tests(
             9.,
         );
         check(c, x + 11., yy + 21., selected, ("select", k));
-        c.t(x + 36., yy + 6., 202., name(a), 13, INK, true);
+        let marked = a.low_quality();
+        let (name_y, info_y) = if marked { (1., 17.) } else { (6., 26.) };
+        c.t(x + 36., yy + name_y, 202., name(a), 13, INK, true);
         let owner = m
             .owner(k)
             .map(|i| format!("实例 {:02}", m.units[i].number))
             .unwrap_or_else(|| "备用账号".into());
         c.t(
             x + 36.,
-            yy + 26.,
-            210.,
+            yy + info_y,
+            202.,
             &format!("{}    {}", owner, quota(Some(a), false).0),
             11,
             SUB,
@@ -152,7 +154,13 @@ pub(super) fn tests(
             );
         }
         let flag = Rect(x + 274., yy + 15., 52., 29.);
-        if a.low_quality() {
+        if marked {
+            let stamp = match a.low_quality_at.map(test_time).filter(|s| !s.is_empty()) {
+                Some(time) => format!("标记于 {time}"),
+                None => "标记时间未知".to_owned(),
+            };
+            c.glyph("clock", x + 36., yy + 40.5, 11., RED);
+            c.t(x + 51., yy + 33., 187., &stamp, 11, RED, false);
             c.badge(
                 flag,
                 if c.over(flag) { "移除" } else { "降智" },

@@ -538,6 +538,10 @@ fn should_replace(current: Option<&Session>, incoming: &Session) -> bool {
 
 fn merge_row(a: &mut Account, row: Incoming, running: bool, root: &Path) -> Result<bool> {
     let mut changed = merge_contact(&mut a.contact, row.contact);
+    // A tag imported without its original date must not inherit an old mark.
+    if !a.low_quality() {
+        a.low_quality_at = None;
+    }
     let mut fields = Fields::load(a)?;
     let mut write = false;
     if let Some(incoming) = row.fields.session {

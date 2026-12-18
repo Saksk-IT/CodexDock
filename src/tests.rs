@@ -528,7 +528,15 @@ fn native_window_and_controls() {
         a.data.accounts = accounts;
         for i in 1..6 {
             a.act(("nav", i));
+            if i == 4 {
+                a.act(("flag", 0));
+                assert!(a.data.accounts[0].low_quality_at.is_some());
+                assert!(a.data.accounts[5].low_quality_at.is_none());
+            }
             snapshot(&mut a, &format!("page{i}"));
+            if i == 4 {
+                a.act(("flag", 0));
+            }
             if i == 2 {
                 a.verify_rules(snapshot);
             } else if i == 3 || i == 4 {
