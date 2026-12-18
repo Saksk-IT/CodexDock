@@ -418,6 +418,65 @@ impl App {
                 && !self.data.rule(0).auto_resume
         );
         assert_eq!(self.data.rule(0).prompt, self.data.global.prompt);
+        self.act(("scope", 0));
+        let original = self.data.global.clone();
+        self.act(("recoveryMode", 3));
+        assert_eq!(self.data.global, original);
+        snapshot(self, "multi-options");
+        self.click_visible(("parallel", 0));
+        self.click_visible(("serial", 0));
+        self.click_visible(("allowBackup", 3));
+        self.draw().unwrap();
+        self.click_visible(("saveBatch", 0));
+        assert_eq!(self.data.global.parallel, 4);
+        assert!(
+            self.data.global.serial_directory
+                && !self.data.global.allow_interrupt
+                && self.data.global.multi
+        );
+        assert_eq!(self.data.available(0), [3]);
+        self.notice.clear();
+        snapshot(self, "multi-settings");
+        self.act(("batchLast", 0));
+        wait(self, |a| a.batch_view.lock().unwrap().done);
+        {
+            use launch::batch::{Row, Stage::*};
+            let mut v = self.batch_view.lock().unwrap();
+            v.history = false;
+            v.active = true;
+            v.dispatching = true;
+            v.batch = 13809;
+            v.note = "按项目轮流恢复";
+            for (j, (project, title, stage)) in [
+                ("商城前端", "修复购物车数量更新", Running),
+                ("商城前端", "补充下单测试", Waiting),
+                ("订单服务", "核对退款逻辑", Done),
+                ("订单服务", "检查接口兼容性", Queued),
+                ("数据报表", "修正日报汇总", Unknown),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut row = Row::default();
+                row.id = uuid::Uuid::new_v4();
+                row.dir = PathBuf::from("C:\\Projects").join(project);
+                row.title = title.into();
+                row.stage = stage;
+                row.project_no = j / 2 + 1;
+                row.number = j + 1;
+                v.rows.push(row);
+            }
+        }
+        snapshot(self, "multi-progress");
+        self.click_visible(("pauseBatch", 0));
+        self.click_visible(("stopRow", 0));
+        assert!(self.batch_view.lock().unwrap().paused);
+        assert_eq!(self.batch_view.lock().unwrap().stop.len(), 1);
+        self.click_visible(("rowLog", 0));
+        assert!(self.log_filter.is_some());
+        self.dismiss();
+        self.data.global = original;
+        self.commit().unwrap();
         assert!(self.idle());
     }
 
@@ -1476,6 +1535,7 @@ fn automatic_switch_resumes_once_with_the_verified_account() {
     ] {
         exercise_automatic_switch(mode, expected, &logs.0);
     }
+    exercise_multi_switch();
     let report = logs.0.join("report.log");
     crate::diagnostics::export(&logs.0, &report).unwrap();
     let data = fs::read_to_string(report).unwrap();
@@ -1497,6 +1557,103 @@ fn automatic_switch_resumes_once_with_the_verified_account() {
     }
 }
 
+fn exercise_multi_switch() {
+    use crate::tests;
+    use rusqlite::{params, Connection};
+    use serde_json::json;
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    let temp = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let mut a = App::open(
+            hwnd,
+            Canvas::create(hwnd, 1120, 768).unwrap(),
+            temp.0.clone(),
+        )
+        .unwrap();
+        a.data.updates.automatic = false;
+        a.data.accounts = (0..2).map(tests::account).collect();
+        a.data.units[0].profile.launch_mode = InstanceLaunchMode::App;
+        a.data.assign(0, Some(0)).unwrap();
+        let home = a.data.units[0].home(&temp.0);
+        for (k, account) in a.data.accounts.iter().enumerate() {
+            let folder = account.home(&temp.0);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("mock-email"), &account.contact.email).unwrap();
+            let bytes = json!({"tokens":{"access_token":format!("test.e30.test{k}")}}).to_string();
+            fs::write(folder.join("auth.json"), &bytes).unwrap();
+            if k == 0 {
+                fs::write(folder.join("no-quota"), "").unwrap();
+            } else {
+                fs::write(home.join("expected-login"), bytes).unwrap();
+            }
+        }
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::write(home.join("mock-launch"), "").unwrap();
+        let db = Connection::open(home.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT,archived INTEGER,cwd TEXT,rollout_path TEXT,source TEXT,originator TEXT,thread_source TEXT,attached_thread_parent_id TEXT,agent_nickname TEXT,agent_role TEXT,model_provider TEXT,approval_mode TEXT,sandbox_policy TEXT,model TEXT,title TEXT,updated_at INTEGER)").unwrap();
+        let mut config = String::new();
+        let stamp = now();
+        for j in 0..5 {
+            let dir = temp.0.join(format!("{}/Same", j % 3));
+            fs::create_dir_all(&dir).unwrap();
+            let id = new_id();
+            let old = new_id();
+            let new = new_id();
+            let file = home
+                .join("sessions")
+                .join(format!("rollout-fixture-{id}.jsonl"));
+            fs::write(&file, "").unwrap();
+            db.execute("INSERT INTO threads VALUES(?,0,?,?,'vscode','Codex Desktop','user',NULL,NULL,NULL,'openai','on-request','{}','test','续跑测试',?)",
+                params![&id,dir.to_str(),file.to_str(),stamp]).unwrap();
+            let state = |turn: &str, failed: bool| {
+                json!({"id":id,"local":true,"active":false,"waiting":false,
+                "turn":turn,"cwd":dir,"state":if failed{"failed"}else{"completed"},"completed":stamp,
+                "error":failed.then_some("usageLimitExceeded"),"model":"test"})
+            };
+            config += &format!(
+                "{id}|{old}|{new}|{}|{}\n",
+                state(&old, true),
+                state(&new, false)
+            );
+        }
+        fs::write(home.join("mock-cdp"), &config).unwrap();
+        a.data.global.auto_resume = true;
+        a.data.global.multi = true;
+        a.data.global.backup_ids.push(a.data.accounts[1].id.clone());
+        a.commit().unwrap();
+        a.act(("run", 0));
+        wait(&mut a, |a| a.idle());
+        assert!(launch::connected(&a.data.units[0]), "{}", a.notice);
+        let pid = a.data.units[0].profile.last_pid;
+        // The fixture prepopulates the history just before launching its window.
+        a.data.units[0].profile.last_launched_at = Some(stamp);
+        a.enqueue(0, Job::Refresh);
+        wait(&mut a, |a| a.tasks.idle() || a.operating());
+        a.schedule_recovery();
+        wait(&mut a, |a| a.idle());
+        assert_eq!(
+            a.data.account(0),
+            Some(1),
+            "{} {:?}",
+            a.notice,
+            a.data.units[0].recovery_check
+        );
+        assert_ne!(a.data.units[0].profile.last_pid, pid);
+        let plan = launch::batch::Plan::read(&temp.0, &a.data.units[0]).unwrap();
+        assert_eq!(plan.rows.len(), 5);
+        for (j, row) in plan.rows.iter().enumerate() {
+            assert_eq!(row.stage, launch::batch::Stage::Done, "{}", a.notice);
+            assert!(home.join(format!("submitted-{j}")).exists());
+        }
+        assert!(!home.join("resume.proof").exists());
+        launch::close_instance(&a.data.units[0], &temp.0, true).unwrap();
+        drop(a);
+        let _ = DestroyWindow(hwnd);
+        CoUninitialize();
+    }
+}
 fn exercise_automatic_switch(
     mode: InstanceLaunchMode,
     expected: RecoveryResult,

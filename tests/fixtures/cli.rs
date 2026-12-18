@@ -25,7 +25,13 @@ fn main() {
         // account ID. It must never fall back to the previously saved account.
         assert!(home.parent().unwrap().ends_with("auth-browser"));
         let file = fs::read_to_string(home.join("auth.json")).unwrap();
-        file.split_once("\"account_id\":\"").unwrap().1.split('"').next().unwrap().to_owned()
+        file.split_once("\"account_id\":\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
     });
     assert!(email.ends_with("@example.com"));
     let pid = process::id().to_string();
@@ -33,8 +39,15 @@ fn main() {
         let url = std::env::var("HTTPS_PROXY").unwrap();
         assert_eq!(std::env::var("HTTP_PROXY").unwrap(), url);
         assert_eq!(std::env::var("ALL_PROXY").unwrap(), url);
-        assert_eq!(std::env::var("NO_PROXY").unwrap(), "localhost,127.0.0.1,::1,[::1]");
-        let port: u16 = url.strip_prefix("http://127.0.0.1:").unwrap().parse().unwrap();
+        assert_eq!(
+            std::env::var("NO_PROXY").unwrap(),
+            "localhost,127.0.0.1,::1,[::1]"
+        );
+        let port: u16 = url
+            .strip_prefix("http://127.0.0.1:")
+            .unwrap()
+            .parse()
+            .unwrap();
         std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let task = std::env::args().nth(1).unwrap();
         fs::write(home.join(format!("{task}.proxy")), url).unwrap();
@@ -47,7 +60,11 @@ fn main() {
         }
         Some(path) if path.starts_with("--user-data-dir=") && home.join("mock-launch").exists() => {
             fs::write(home.join("launch.pid"), &pid).unwrap();
-            hold(&home.join("mock-launch"));
+            if home.join("mock-cdp").exists() {
+                serve_fixture_desktop(&home);
+            } else {
+                hold(&home.join("mock-launch"));
+            }
             return;
         }
         Some("exec") => {
@@ -57,23 +74,37 @@ fn main() {
             if std::env::args().nth(2).as_deref() == Some("resume") {
                 let args: Vec<_> = std::env::args().skip(3).collect();
                 assert_eq!(args.len(), 4);
-                assert_eq!((&*args[0], &*args[1], &*args[3]), ("--json", "--skip-git-repo-check", "-"));
+                assert_eq!(
+                    (&*args[0], &*args[1], &*args[3]),
+                    ("--json", "--skip-git-repo-check", "-")
+                );
                 let id = &args[2];
                 let mut proof = fs::File::create_new(home.join("resume.proof")).unwrap();
                 writeln!(proof, "{id}").unwrap();
-                writeln!(proof, "{}", fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+                writeln!(
+                    proof,
+                    "{}",
+                    fs::read_to_string(home.join("auth.json")).unwrap()
+                )
+                .unwrap();
                 write!(proof, "{prompt}").unwrap();
                 drop(proof);
                 println!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
                 hold(&home.join("hold-resume"));
                 if home.join("fail-resume").exists() {
-                    println!(r#"{{"type":"turn.failed","error":{{"message":"HTTP 429 untrusted-response"}}}}"#);
+                    println!(
+                        r#"{{"type":"turn.failed","error":{{"message":"HTTP 429 untrusted-response"}}}}"#
+                    );
                     return;
                 }
                 println!(r#"{{"type":"turn.completed"}}"#);
                 return;
             }
-            fs::write(home.join("exec.args"), std::env::args().skip(2).collect::<Vec<_>>().join("\n")).unwrap();
+            fs::write(
+                home.join("exec.args"),
+                std::env::args().skip(2).collect::<Vec<_>>().join("\n"),
+            )
+            .unwrap();
             fs::write(home.join("exec.prompt"), prompt).unwrap();
             fs::write(home.join("exec.pid"), &pid).unwrap();
             hold(&home.join("hold"));
@@ -131,5 +162,82 @@ fn main() {
         };
         println!(r#"{{"id":{id},"result":{result}}}"#);
         io::stdout().flush().unwrap();
+    }
+}
+
+// This fixture accepts only the five CDP messages used by the desktop adapter.
+// It reads prebuilt JSON for test turns and never executes renderer code.
+fn serve_fixture_desktop(home: &Path) {
+    use std::os::windows::io::FromRawHandle;
+    let pair = std::env::args()
+        .find_map(|a| {
+            a.strip_prefix("--remote-debugging-io-pipes=")
+                .map(str::to_string)
+        })
+        .unwrap();
+    let handles: Vec<_> = pair
+        .split(',')
+        .map(|s| s.parse::<usize>().unwrap())
+        .collect();
+    let mut input = io::BufReader::new(unsafe { fs::File::from_raw_handle(handles[0] as _) });
+    let mut output = unsafe { fs::File::from_raw_handle(handles[1] as _) };
+    let config = fs::read_to_string(home.join("mock-cdp")).unwrap();
+    let rows: Vec<_> = config
+        .lines()
+        .map(|line| line.split('|').collect::<Vec<_>>())
+        .collect();
+    let mut finished = vec![false; rows.len()];
+    loop {
+        let mut bytes = Vec::new();
+        if input.read_until(0, &mut bytes).unwrap_or(0) == 0 {
+            return;
+        }
+        let msg = String::from_utf8(bytes).unwrap();
+        let id = msg
+            .split_once("\"id\":")
+            .unwrap()
+            .1
+            .split(',')
+            .next()
+            .unwrap();
+        let mut quit = false;
+        let result = if msg.contains("Target.getTargets") {
+            r#"{"targetInfos":[{"type":"page","url":"app://-/index.html","targetId":"fixture"}]}"#
+                .to_owned()
+        } else if msg.contains("Target.attachToTarget") {
+            r#"{"sessionId":"fixture"}"#.into()
+        } else if msg.contains("Runtime.evaluate") {
+            let payload = if msg.contains(r#"\"op\":\"quit\""#) {
+                quit = true;
+                r#"{"quitting":true}"#.to_string()
+            } else if msg.contains(r#"\"op\":\"start\""#) {
+                let j = rows.iter().position(|row| msg.contains(row[0])).unwrap();
+                assert!(!finished[j] && msg.contains(rows[j][1]));
+                assert_eq!(
+                    fs::read(home.join("auth.json")).unwrap(),
+                    fs::read(home.join("expected-login")).unwrap()
+                );
+                fs::File::create_new(home.join(format!("submitted-{j}"))).unwrap();
+                finished[j] = true;
+                format!(r#"{{"started":"{}"}}"#, rows[j][2])
+            } else {
+                let states = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| msg.contains(r[0]))
+                    .map(|(i, r)| r[if finished[i] { 4 } else { 3 }])
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(r#"{{"rows":[{states}]}}"#)
+            };
+            format!(r#"{{"result":{{"value":{payload}}}}}"#)
+        } else {
+            assert!(msg.contains("Target.detachFromTarget"));
+            "{}".into()
+        };
+        write!(output, "{{\"id\":{id},\"result\":{result}}}\0").unwrap();
+        if quit {
+            return;
+        }
     }
 }

@@ -1,0 +1,349 @@
+use super::*;
+
+pub(super) fn order(rows: &[Row]) -> Vec<usize> {
+    let mut count = HashMap::new();
+    let mut keys = Vec::new();
+    for (index, row) in rows.iter().enumerate().filter(|(_, r)| r.stage == Queued) {
+        let n = count.entry(row.project_no).or_insert(0usize);
+        keys.push((*n, row.project_no, index));
+        *n += 1;
+    }
+    keys.sort_unstable();
+    keys.into_iter().map(|(_, _, i)| i).collect()
+}
+pub(super) fn result(row: &Row, t: &Current) -> Stage {
+    if !row.matches(t) {
+        return Changed;
+    }
+    if row.new_turn.is_none() {
+        if t.active || t.turn != Some(row.turn) {
+            return Native;
+        }
+        if t.completed != row.completed
+            || t.error != row.error
+            || t.state.as_deref() != Some(if row.stopped { "interrupted" } else { "failed" })
+        {
+            return Changed;
+        }
+        return Queued;
+    }
+    if t.turn != row.new_turn {
+        return if t.turn == Some(row.turn) {
+            Submitted
+        } else {
+            Unknown
+        };
+    }
+    match t.state.as_deref() {
+        Some("inProgress") if t.waiting => Waiting,
+        Some("inProgress") => Running,
+        Some("completed") => Done,
+        Some("interrupted" | "cancelled" | "canceled") => Interrupted,
+        Some("failed") if t.error.as_deref() == Some("usageLimitExceeded") => Depleted,
+        Some("failed") => Failed,
+        _ => Unknown,
+    }
+}
+fn occupied(snapshot: &Snapshot, rows: &[Row]) -> HashMap<Uuid, PathBuf> {
+    let mut busy: HashMap<_, _> = snapshot
+        .values()
+        .filter(|t| t.active)
+        .map(|t| (t.id, t.cwd.clone()))
+        .collect();
+    for r in rows.iter().filter(|r| {
+        r.stage.owned() || matches!(r.stage, Sending | Unknown) && snapshot.contains_key(&r.id)
+    }) {
+        busy.insert(r.id, r.dir.clone());
+    }
+    busy
+}
+fn summarize(rows: &[Row]) -> Summary {
+    let has = |s| rows.iter().any(|r| r.stage == s);
+    let result = if has(Unknown) || has(Sending) {
+        RecoveryResult::Unconfirmed
+    } else if has(Failed) || has(Policy) || has(Depleted) || has(Missing) || has(Changed) {
+        RecoveryResult::Failed
+    } else if has(Interrupted) {
+        RecoveryResult::Cancelled
+    } else if has(Done) {
+        RecoveryResult::Completed
+    } else {
+        RecoveryResult::Switched
+    };
+    Summary {
+        result,
+        exhausted: has(Depleted),
+        turn: rows
+            .iter()
+            .find(|r| r.new_turn.is_some())
+            .map_or(Uuid::nil(), |r| r.turn),
+    }
+}
+impl Run {
+    pub fn dispatch(&self, mut plan: Plan) -> Result<Summary> {
+        ensure!(
+            plan.target == self.account.id
+                && plan.home == self.unit.profile.user_data_dir
+                && self.rule.permits(&self.account),
+            "备用账号或实例目录已变化"
+        );
+        self.authenticated()?;
+        plan.switched = true;
+        for row in &mut plan.rows {
+            if matches!(row.stage, Quota | StoppedForSwitch) {
+                row.stage = Queued
+            } else if row.stage.owned() || row.stage == Sending {
+                // A prior process might already have sent this request. Reconcile
+                // it by ID, but never acquire cancellation rights from history.
+                row.stage = Unknown;
+            }
+        }
+        self.publish(&plan, "等待原生客户端就绪")?;
+        recovery!(
+            self.trace,
+            "reopened",
+            "批次 {} · 原窗口已重开，复核会话",
+            plan.batch
+        );
+        let client = Client::open(&self.unit, &self.root)?;
+        // Let the native client restore any in-flight work first.
+        thread::sleep(Duration::from_secs(3));
+        let mut ready = false;
+        for _ in 0..15 {
+            if self.snapshot(&client, &[]).is_ok() {
+                ready = true;
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        ensure!(ready, "连接原生会话失败，已保留恢复清单");
+        let pending: Vec<_> = plan
+            .rows
+            .iter()
+            .filter(|r| r.stage == Unknown && r.new_turn.is_some())
+            .map(|r| r.id)
+            .collect();
+        if !pending.is_empty() {
+            let states = self.snapshot(&client, &pending)?;
+            for row in &mut plan.rows {
+                if let Some(t) = states
+                    .get(&row.id)
+                    .filter(|t| t.turn == row.new_turn && !t.active)
+                {
+                    let stage = result(row, t);
+                    if !stage.owned() {
+                        row.stage = stage
+                    }
+                }
+            }
+        }
+        self.run_queue(&mut plan, &client)
+    }
+
+    fn transition(&self, plan: &mut Plan, index: usize, stage: Stage) -> Result<()> {
+        if plan.rows[index].stage == stage {
+            return Ok(());
+        }
+        plan.rows[index].stage = stage;
+        self.record(plan, &plan.rows[index]);
+        self.publish(plan, "按项目轮流恢复")
+    }
+
+    pub(super) fn run_queue(&self, plan: &mut Plan, client: &impl Native) -> Result<Summary> {
+        let order = order(&plan.rows);
+        let mut stops = HashSet::new();
+        let mut sent = HashMap::<Uuid, Instant>::new();
+        let mut lost = 0;
+        let limit = self.rule.parallel.clamp(1, 10) as usize;
+        self.view.lock().unwrap().dispatching = true;
+        for &i in &order {
+            self.record(plan, &plan.rows[i])
+        }
+        loop {
+            let ids: Vec<_> = plan
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.stage.owned()
+                        || r.stage == Queued
+                        || r.stage == Unknown && sent.contains_key(&r.id)
+                })
+                .filter(|r| r.valid_for_scan(&self.unit, &self.root))
+                .map(|r| r.id)
+                .collect();
+            let snap = match self.snapshot(client, &ids) {
+                Ok(s) => {
+                    lost = 0;
+                    s
+                }
+                Err(_) if lost < 3 => {
+                    lost += 1;
+                    thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+                Err(_) => {
+                    for &i in &order {
+                        if plan.rows[i].stage.owned() {
+                            self.transition(plan, i, Unknown)?
+                        }
+                    }
+                    bail!("原生会话连接中断，已停止派发并保留记录");
+                }
+            };
+            for &i in &order {
+                let row = &plan.rows[i];
+                if !row.stage.owned() && row.stage != Queued && row.stage != Unknown {
+                    continue;
+                }
+                let Some(t) = snap.get(&row.id) else {
+                    if row.stage != Unknown {
+                        self.transition(
+                            plan,
+                            i,
+                            if row.stage == Queued {
+                                Missing
+                            } else {
+                                Unknown
+                            },
+                        )?
+                    }
+                    continue;
+                };
+                if row.stage == Unknown {
+                    if !t.active
+                        && sent
+                            .get(&row.id)
+                            .is_some_and(|s| s.elapsed() >= Duration::from_secs(5))
+                    {
+                        sent.remove(&row.id);
+                    }
+                    continue;
+                }
+                let mut next = result(row, t);
+                if next == Submitted
+                    && sent
+                        .get(&row.id)
+                        .is_some_and(|s| s.elapsed() > Duration::from_secs(20))
+                {
+                    next = Unknown
+                }
+                let stop = {
+                    let v = self.view.lock().unwrap();
+                    v.cancel || v.stop.contains(&row.id)
+                };
+                if stop && next == Queued {
+                    next = Interrupted
+                }
+                if stop && next.owned() && t.turn == row.new_turn && stops.insert(row.id) {
+                    recovery!(
+                        self.trace,
+                        "cancel",
+                        "批次 {} · 项目 {} · 会话 {} · 请求停止本轮",
+                        plan.batch,
+                        row.project_no,
+                        row.number
+                    );
+                    if !self
+                        .call(client, row.act("stop", true))
+                        .is_ok_and(|r| r["stopping"] == true)
+                    {
+                        next = Unknown
+                    }
+                }
+                self.transition(plan, i, next)?;
+            }
+            let depleted = plan.rows.iter().any(|r| r.stage == Depleted);
+            let mut busy = occupied(&snap, &plan.rows);
+            for &i in &order {
+                let row = &plan.rows[i];
+                if row.stage != Queued {
+                    continue;
+                }
+                let (pause, stop) = {
+                    let view = self.view.lock().unwrap();
+                    (view.paused, view.cancel || view.stop.contains(&row.id))
+                };
+                if stop || depleted {
+                    self.transition(plan, i, if stop { Interrupted } else { Deferred })?;
+                    continue;
+                }
+                if pause
+                    || busy.len() >= limit
+                    || self.rule.serial_directory
+                        && busy.values().any(|dir| same_directory(dir, &row.dir))
+                {
+                    continue;
+                }
+                if !row.still_valid(&self.unit, &self.root) {
+                    self.transition(plan, i, Changed)?;
+                    continue;
+                }
+                self.authenticated()?;
+                let key = (row.id, row.turn);
+                if !plan.claims.insert(key) {
+                    self.transition(plan, i, Claimed)?;
+                    continue;
+                }
+                // This save must finish before the only permitted turn/start.
+                self.transition(plan, i, Sending)?;
+                let row = &plan.rows[i];
+                let mut request = row.act("start", false);
+                request["prompt"] = json!(self.rule.prompt);
+                if self.stopped() {
+                    self.transition(plan, i, Interrupted)?;
+                    continue;
+                }
+                sent.insert(row.id, Instant::now());
+                busy.insert(row.id, row.dir.clone());
+                let reply = self.call(client, request).unwrap_or_default();
+                let next = if reply["skip"] == true {
+                    Changed
+                } else if reply["policy"] == true {
+                    Policy
+                } else if let Some(id) = reply["started"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .filter(|id| *id != row.turn)
+                {
+                    plan.rows[i].new_turn = Some(id);
+                    Submitted
+                } else {
+                    Unknown
+                };
+                self.transition(plan, i, next)?;
+                if next == Unknown {
+                    break;
+                }
+            }
+            if !plan
+                .rows
+                .iter()
+                .any(|r| r.stage.owned() || r.stage == Queued)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(850));
+        }
+        let summary = summarize(&plan.rows);
+        self.publish(plan, "本次检查已结束")?;
+        recovery!(
+            self.trace,
+            "batch",
+            "批次 {} · 完成 {} · 失败 {} · 待核对 {} · 停止 {}",
+            plan.batch,
+            plan.rows.iter().filter(|r| r.stage == Done).count(),
+            plan.rows
+                .iter()
+                .filter(|r| matches!(r.stage, Failed | Depleted | Policy))
+                .count(),
+            plan.rows.iter().filter(|r| r.stage == Unknown).count(),
+            plan.rows.iter().filter(|r| r.stage == Interrupted).count()
+        );
+        Ok(summary)
+    }
+}
+impl Row {
+    fn valid_for_scan(&self, unit: &Unit, root: &Path) -> bool {
+        self.stage != Queued || self.still_valid(unit, root)
+    }
+}

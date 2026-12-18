@@ -242,6 +242,9 @@ impl App {
         let unit = self.data.units.get(i).context("找不到实例")?;
         let id = &unit.profile.id;
         let op = self.operations.get(id).context("此操作已结束")?;
+        if op.live.is_some() && op.failure().is_none() {
+            return self.show_batch(i, false);
+        }
         if !self.progress.contains_key(id) {
             let title = format!("{}  ·  实例 {:02}", op.title, unit.number);
             let panel = Panel::create(self.hwnd, &title, crate::view::progress_size(op), 0)?;

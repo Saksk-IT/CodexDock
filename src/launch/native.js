@@ -1,0 +1,141 @@
+// Local renderer adapter. Manager lookup adapted from Cockpit Tools' session_rpc.js.
+// Only serializable status fields cross the pipe. No DOM input, approval replies,
+// global listeners, or fallback sends via another connection.
+async request => {
+  const expires = Date.now() + 9500
+  if (location.origin !== 'app://-' && (location.protocol !== 'app:' || location.hostname !== '-')) return null
+  if (location.pathname !== '/index.html') return null
+  const scripts = [...document.scripts].map(s => s.src).filter(s => /^app:\/\/-\/assets\/\d+\.[a-f0-9]+\.js$/.test(s))
+  const modules = await Promise.allSettled(scripts.map(s => import(s)))
+  let pool, desktop
+  for (const entry of modules) {
+    const runtime = entry.value?.__webpack_require__
+    if (!runtime?.c || !runtime.m) continue
+    for (const id of Object.keys(runtime.c)) {
+      const obj = runtime.c[id]?.exports
+      if (obj && Object.hasOwn(obj, 'appServices') && Object.hasOwn(obj, 'setAppServices') &&
+          typeof runtime.m[id] === 'function' && Function.prototype.toString.call(runtime.m[id]).includes('setAppServices')) {
+        pool = obj.appServices?.appServerManagers
+        desktop = obj.appServices?.desktopApplication
+        if (pool) break
+      }
+    }
+    if (pool) break
+  }
+  if (!pool || typeof desktop?.quit !== 'function') return null
+  const connection = await pool.open('local')
+  if (connection?.status !== 'ready') return null
+  const manager = connection.manager
+  try {
+    const rpc = (method, params) => manager.sendRequest(method, params, {priority:'interactive', timeoutMs:4000})
+    const account = async () => {
+      const {account, userId} = await rpc('account/read', {refreshToken:false})
+      return account?.type === 'chatgpt' && typeof account.email === 'string' &&
+        account.email.trim().toLowerCase() === request.email?.trim().toLowerCase() &&
+        (!request.user || userId === request.user) &&
+        (!request.workspace || !account.accountId || account.accountId === request.workspace)
+    }
+    const last = async threadId => {
+      const page = await rpc('thread/turns/list', {threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'})
+      if (!Array.isArray(page?.data)) throw Error()
+      return page.data[0]
+    }
+    const read = async threadId => {
+      const {thread} = await rpc('thread/read', {threadId,includeTurns:false})
+      if (thread?.id !== threadId || !['active','idle','notLoaded','systemError'].includes(thread.status?.type)) throw Error()
+      return thread
+    }
+    const local = t => t.source === 'vscode' && t.originator === 'Codex Desktop' && !t.parentThreadId &&
+      !t.attachedToThreadId && !t.ephemeral && !t.agentRole && !t.agentNickname &&
+      (!t.threadSource || t.threadSource === 'user') && t.modelProvider === 'openai'
+    const loaded = async () => {
+      const ids = new Set(), cursors = new Set()
+      let cursor = null
+      do {
+        if (cursors.has(cursor)) throw Error()
+        cursors.add(cursor)
+        const page = await rpc('thread/loaded/list', {cursor,limit:100})
+        if (!Array.isArray(page?.data)) throw Error()
+        for (const id of page.data) {
+          if (typeof id !== 'string') throw Error()
+          ids.add(id)
+        }
+        cursor = page.nextCursor
+      } while (cursor)
+      return ids
+    }
+    if (request.op === 'probe') return {connected:true, count:(await loaded()).size}
+    if (request.op === 'quit') {
+      if (request.email && !(await account())) return {mismatch:true}
+      for (const id of await loaded()) if ((await read(id)).status.type === 'active') return {busy:true}
+      if (Date.now() >= expires) return {busy:true}
+      desktop.quit({relaunch:false})
+      return {quitting:true}
+    }
+    if (!(await account())) return {mismatch:true}
+    if (request.op === 'open') {
+      const t = await read(request.id)
+      if (!local(t)) return {skip:true}
+      await desktop.showMainWindow({path:'/local/'+t.id})
+      return {opened:true}
+    }
+    if (request.op === 'scan') {
+      const ids = await loaded()
+      const wanted = new Set(request.ids)
+      for (const id of wanted) ids.add(id)
+      const list = [...ids]
+      const results = []
+      for (let i=0; i<list.length; i+=8) {
+        const block = await Promise.all(list.slice(i,i+8).map(async id => {
+          const t = await read(id)
+          const active = t.status.type === 'active'
+          if (!active && !wanted.has(id)) return null
+          const flags = t.status.activeFlags
+          const latest = await last(id)
+          return {id,active,local:local(t),cwd:t.cwd,model:t.model,project:t.projectId,
+            waiting:active && (!Array.isArray(flags) || flags.length > 0),
+            turn:latest?.id,state:latest?.status,completed:latest?.completedAt,
+            error:typeof latest?.error?.codexErrorInfo === 'string' ? latest.error.codexErrorInfo : null}
+        }))
+        results.push(...block.filter(Boolean))
+      }
+      return {rows:results}
+    }
+    const id=request.id
+    const norm = p => String(p).replace(/^\\\\\?\\/,'').replaceAll('/','\\').toLowerCase()
+    const same = t => local(t) && norm(t.cwd) === norm(request.cwd) &&
+      (t.projectId ?? null) === request.project && (!request.model || !t.model || t.model === request.model)
+    let thread = await read(id)
+    const unchanged = async () => {
+      const t = await last(id)
+      return t?.id === request.turn && t.status === request.state &&
+        (t.status !== 'failed' || t.error?.codexErrorInfo === request.error)
+    }
+    if (!same(thread) || !(await unchanged())) return {skip:true}
+    if (request.op === 'stop') {
+      if (thread.status.type !== 'active' || request.state !== 'inProgress') return {skip:true}
+      if (request.beforeClose && thread.status.activeFlags?.length !== 0) return {skip:true}
+      if (Date.now() >= expires) return {skip:true}
+      await rpc('turn/interrupt',{threadId:id,turnId:request.turn})
+      return {stopping:true}
+    }
+    if (request.op !== 'start' || !request.prompt?.trim() || !['failed','interrupted'].includes(request.state)) return null
+    if (thread.status.type === 'notLoaded') {
+      const restored = await rpc('thread/resume',{threadId:id,excludeTurns:true})
+      thread = restored.thread
+      const policy = x => String(x).replaceAll('-','').toLowerCase()
+      const sandbox = policy(restored.sandbox?.type)
+      if (thread?.id !== id || !same(thread) || norm(restored.cwd) !== norm(request.cwd) ||
+          (request.model && restored.model !== request.model) ||
+          policy(restored.approvalPolicy) !== policy(request.approval) ||
+          !request.sandboxes.includes(sandbox)) return {policy:true}
+    }
+    if (!(await account()) || !(await unchanged())) return {skip:true}
+    thread=await read(id)
+    if (!same(thread) || thread.status.type !== 'idle' || Date.now() >= expires) return {skip:true}
+    const reply=await rpc('turn/start',{threadId:id,input:[{type:'text',text:request.prompt,text_elements:[]}]})
+    return {started:reply?.turn?.id}
+  } finally {
+    manager?.[Symbol.dispose]?.()
+  }
+}

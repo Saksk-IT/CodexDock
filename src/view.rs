@@ -887,11 +887,33 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::BatchSettings => {
+                    self.sheet_end = automation::batch_settings(
+                        c,
+                        m,
+                        &self.batch_rule,
+                        self.scope,
+                        &mut self.sheet,
+                    );
+                }
+                Popup::Batch(i) => {
+                    self.sheet_end = automation::batch_dialog(
+                        c,
+                        m,
+                        i,
+                        &self.batch_view.lock().unwrap(),
+                        &mut self.sheet,
+                    );
+                }
                 Popup::RecoveryLog => {
                     self.sheet_end = automation::history(
                         c,
                         &self.recovery_log,
-                        self.scope.map(|i| m.units[i].number),
+                        self.log_filter
+                            .as_ref()
+                            .map(|s| s.0)
+                            .or_else(|| self.scope.map(|i| m.units[i].number)),
+                        self.log_filter.as_ref(),
                         &mut self.sheet,
                     );
                 }

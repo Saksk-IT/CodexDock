@@ -19,6 +19,7 @@ use std::{
     sync::mpsc::{channel, Receiver, Sender},
 };
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
+mod batches;
 mod operations;
 mod panels;
 pub use operations::Operation;
@@ -33,6 +34,8 @@ pub use results::TestHistory;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
+    BatchSettings,
+    Batch(usize),
     Options(usize),
     Proxy(Target),
     Recover(usize),
@@ -60,6 +63,9 @@ pub struct App {
     pub session_preview: Option<launch::SessionPreview>,
     pub session_check: Option<Receiver<Option<launch::SessionPreview>>>,
     pub recovery_log: Vec<recovery::Entry>,
+    pub batch_view: launch::batch::Live,
+    pub batch_rule: Rule,
+    pub log_filter: Option<(i32, String)>,
     pub proxy_ui: ProxyPanel,
     pub sheet: f32,
     pub sheet_end: f32,
@@ -119,6 +125,9 @@ impl App {
             session_preview: None,
             session_check: None,
             recovery_log: Vec::new(),
+            batch_view: launch::batch::live(),
+            batch_rule: Rule::default(),
+            log_filter: None,
             proxy_ui: ProxyPanel::default(),
             sheet: 0.,
             sheet_end: 0.,
@@ -425,6 +434,10 @@ impl App {
         let unit = &self.data.units[i];
         let low = rule.should_switch(account);
         let running = unit.profile.last_pid.is_some();
+        if rule.multi && !rule.batch(unit) {
+            self.data.units[i].recovery_check = RecoveryCheck::Idle;
+            return;
+        }
         if rule.auto_resume {
             let trace = Trace {
                 unit: unit.number,
@@ -782,6 +795,28 @@ impl App {
         let second = self.last_tick != t;
         if second {
             self.last_tick = t;
+            if matches!(self.popup, Some(Popup::Batch(_))) {
+                changed = true;
+            }
+            if self.form.is_none() && self.popup.is_none() {
+                for (i, unit) in self.data.units.iter().enumerate() {
+                    if let Some(live) = self
+                        .operations
+                        .get(&unit.profile.id)
+                        .and_then(|op| op.live.as_ref())
+                    {
+                        let mut v = live.lock().unwrap();
+                        if v.countdown > 0 && !v.shown {
+                            v.shown = true;
+                            self.batch_view = live.clone();
+                            self.popup = Some(Popup::Batch(i));
+                            self.sheet = 0.;
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if t % 3 == 0 {
                 self.check_processes();
             }
@@ -909,7 +944,11 @@ impl App {
                     }
                 }
                 Some(Popup::TestHistory) => self.test_history = None,
-                Some(Popup::RecoveryLog) => self.recovery_log.clear(),
+                Some(Popup::RecoveryLog) => {
+                    self.recovery_log.clear();
+                    self.log_filter = None;
+                }
+                Some(Popup::Batch(_)) => self.batch_view = launch::batch::live(),
                 Some(Popup::CheckSession(_)) => {
                     self.session_check = None;
                     self.session_preview = None;
@@ -1120,6 +1159,12 @@ impl App {
             }
             return Ok(());
         }
+        if self.popup == Some(Popup::BatchSettings) {
+            return self.batch_settings(key, k);
+        }
+        if let Some(Popup::Batch(i)) = self.popup {
+            return self.batch_action(i, key, k);
+        }
         if let Some(Popup::Proxy(i)) = self.popup {
             return self.proxy_action(i, key, k);
         }
@@ -1177,11 +1222,13 @@ impl App {
                 }
             }
             "progress" => self.show_progress(k)?,
-            "recoveryLog" => {
-                self.recovery_log = recovery::history(&self.root, self.scope.map(|i| self.data.units[i].number))?;
-                self.popup = Some(Popup::RecoveryLog);
+            "recoveryLog" | "unfilterLog" => {
+                if key=="unfilterLog"{self.log_filter=None}
+                self.load_logs()?;
             }
+            "batchLast"=>self.show_batch(k,true)?,
             "checkSession" => {
+                if self.data.rule(k).batch(&self.data.units[k]){return self.show_batch(k,false)}
                 self.check_unit(k)?;
                 let unit = self.data.units[k].clone();
                 let root = self.root.clone();
@@ -1521,7 +1568,14 @@ impl App {
             }
             "recoveryMode" => {
                 let r = self.data.scoped_rule(self.scope);
-                if k == 2 && !r.auto_resume {
+                if k==3 {
+                    ensure!(!r.prompt.trim().is_empty() && r.hourly<100 && r.weekly<100,"请先填写提示词并把阈值设为 100% 以下");
+                    self.batch_rule=r.clone();self.batch_rule.parallel=self.batch_rule.parallel.clamp(1,10);
+                    self.batch_rule.multi=true;self.batch_rule.auto_resume=true;self.batch_rule.quota_alert=false;
+                    self.sheet=0.;self.popup=Some(Popup::BatchSettings);
+                    return Ok(())
+                }
+                if k == 2 && (!r.auto_resume || r.multi) {
                     ensure!(!r.prompt.trim().is_empty(), "请先填写续跑提示词");
                     ensure!(r.hourly < 100 && r.weekly < 100, "请先将两项阈值设为 100% 以下，否则没有可用的备用账号");
                     let who = self.scope.map_or_else(|| "所有跟随全局设置的实例".to_owned(),
@@ -1533,6 +1587,7 @@ impl App {
                     let r = self.data.edit_rule(self.scope);
                     r.quota_alert = k == 1;
                     r.auto_resume = false;
+                    r.multi=false;
                     self.commit()?;
                     self.recovery_settings(self.scope, "处理方式已更改");
                 }
@@ -1881,6 +1936,7 @@ impl App {
             "enableRecovery" => {
                 let rule = self.data.edit_rule(self.scope);
                 rule.auto_resume = true;
+                rule.multi = false;
                 rule.quota_alert = false;
                 self.toast("已开启自动恢复，下次刷新额度时检查");
             }

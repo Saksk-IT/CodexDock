@@ -1,8 +1,12 @@
 //! Recovery settings and the current readiness of each affected instance.
 use super::*;
+use crate::launch::batch::{Stage, View};
 use std::collections::HashMap;
 
 type Operations = HashMap<String, Operation>;
+#[path = "batch_view.rs"]
+mod dialogs;
+pub(super) use dialogs::{batch_dialog, batch_settings};
 
 fn scopes(c: &mut Canvas, m: &Model, y: f32, scope: Option<usize>, inherited: usize) -> f32 {
     let h = 63. + 61. * (m.units.len() + 1) as f32;
@@ -113,20 +117,18 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
             false,
         ),
     }
-    let mode = if rule.auto_resume {
+    let mode = if rule.auto_resume && rule.multi {
+        3
+    } else if rule.auto_resume {
         2
     } else {
         usize::from(rule.quota_alert)
     };
     for (j, (x, w, title, note)) in [
-        (308., 202., "关闭", "不提醒，也不换号"),
-        (522., 230., "仅提醒", "在工作台提醒你手动切换"),
-        (
-            764.,
-            306.,
-            "自动换号并续跑",
-            "自动切换备用账号，接着做中断的任务",
-        ),
+        (308., 135., "关闭", "不提醒"),
+        (453., 169., "仅提醒", "手动切换账号"),
+        (632., 188., "单会话恢复", "换号后续跑一条"),
+        (830., 240., "多会话恢复", "换号后跨项目并行续跑"),
     ]
     .into_iter()
     .enumerate()
@@ -169,6 +171,9 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
             true,
         );
         c.t(x + 40., y + 88., w - 46., note, 12, SUB, false);
+        if j == 3 {
+            c.glyph("right", x + w - 27., y + 69., 14., BLUE);
+        }
     }
     c.t(308., y + 144., 103., "触发条件", 14, INK, true);
     for (x, icon, text) in [
@@ -194,7 +199,11 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
         410.,
         y + 204.,
         466.,
-        "仅在自动换号后，向因额度中断的原会话发送一次",
+        if rule.multi {
+            "每条符合条件的原会话各发一次，已接手的会话跳过"
+        } else {
+            "仅在自动换号后，向因额度中断的原会话发送一次"
+        },
         12,
         SUB,
         false,
@@ -239,6 +248,45 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
             INK,
         );
     }
+    if rule.multi {
+        let y = y + 321.;
+        c.panel(Rect(286., y, 806., 85.));
+        c.t(
+            308.,
+            y + 10.,
+            540.,
+            &format!(
+                "跨项目恢复   ·   最多同时 {} 条   ·   {} 个授权账号",
+                rule.parallel.clamp(1, 10),
+                rule.backup_ids.len()
+            ),
+            15,
+            INK,
+            true,
+        );
+        let msg = format!(
+            "{}   ·   {}   ·   已排除 {} 个目录",
+            if rule.serial_directory {
+                "同目录逐条恢复"
+            } else {
+                "允许同目录并行"
+            },
+            if rule.allow_interrupt {
+                "允许倒计时中断"
+            } else {
+                "等待运行中的任务结束"
+            },
+            rule.excluded_projects.len()
+        );
+        c.t(308., y + 44., 616., &msg, 13, SUB, false);
+        c.button(
+            Rect(947., y + 24., 123., 36.),
+            "修改恢复设置",
+            ("recoveryMode", 3),
+            4,
+        );
+        return y + 85.;
+    }
     y + 307.
 }
 
@@ -277,6 +325,12 @@ pub(super) fn readiness(
     if unit.profile.last_pid.is_none() {
         return ("等待实例启动", SUB);
     }
+    if rule.multi && !rule.batch(unit) {
+        return ("仅桌面版可用", SUB);
+    }
+    if rule.batch(unit) && !crate::launch::connected(unit) {
+        return ("需重启实例以连接", AMBER);
+    }
     if unit.restore_from.is_some() {
         return ("等待恢复旧数据", AMBER);
     }
@@ -314,7 +368,11 @@ fn instances(
         535.,
         y + 13.,
         535.,
-        "每个实例一次最多续跑 1 条会话。还有任务在运行或多条会话同时中断时暂缓换号。",
+        if ids.iter().any(|&i| m.rule(i).batch(&m.units[i])) {
+            "按项目检查原会话。开启后需从工作台重启一次，等待审批时暂缓换号。"
+        } else {
+            "多会话恢复支持桌面版跨项目并行续跑，CLI 仅续跑一条。"
+        },
         12,
         SUB,
         false,
@@ -385,7 +443,11 @@ fn instances(
         if k.is_some() && op.is_none() {
             c.button(
                 Rect(911., yy + 7., 78., 34.),
-                "检查会话",
+                if rule.batch(unit) {
+                    "检查全部"
+                } else {
+                    "检查会话"
+                },
                 ("checkSession", i),
                 4,
             );
@@ -394,6 +456,8 @@ fn instances(
             ("查看进度", "progress")
         } else if k.is_none() {
             ("绑定账号", "pick")
+        } else if rule.batch(unit) {
+            ("上次恢复", "batchLast")
         } else {
             ("切换账号", "pick")
         };
@@ -473,11 +537,29 @@ pub(super) fn history(
     c: &mut Canvas,
     entries: &[crate::diagnostics::recovery::Entry],
     unit: Option<i32>,
+    filter: Option<&(i32, String)>,
     offset: &mut f32,
 ) -> f32 {
     let h = (c.height - 56.).clamp(310., 604.);
     let scope = unit.map_or_else(|| "全部实例".into(), |n| format!("实例 {n:02}"));
     let (x, y) = box_head(c, 946., h, &format!("恢复日志 · {scope}"));
+    if let Some((_, prefix)) = filter {
+        c.t(
+            x + 243.,
+            y + 21.,
+            384.,
+            prefix.trim_end_matches(" · "),
+            13,
+            BLUE,
+            true,
+        );
+        c.button(
+            Rect(x + 641., y + 16., 111., 34.),
+            "清除筛选",
+            ("unfilterLog", 0),
+            4,
+        );
+    }
     c.action(
         Rect(x + 775., y + 16., 104., 34.),
         "refresh",
@@ -514,6 +596,8 @@ pub(super) fn history(
             break;
         }
         let (label, fg) = match entry.event.as_str() {
+            "thread" => ("会话进度", BLUE),
+            "batch" => ("恢复批次", BLUE),
             "config" => ("设置变更", SUB),
             "check" => ("检查额度", SUB),
             "trigger" => ("触发恢复", BLUE),

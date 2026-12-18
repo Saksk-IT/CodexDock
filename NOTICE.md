@@ -1,9 +1,10 @@
-# CodexDock 0.4.14 署名与改动
+# CodexDock 0.4.15 署名与改动
 
 CodexDock 移植并改编了 jlcodes99 及贡献者的 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/tree/d62beb45f1e4376b00e54615595e9ec087fa0d02) 中的部分代码。上游版本为 `d62beb45f1e4376b00e54615595e9ec087fa0d02`。本项目沿用 [CC BY-NC-SA 4.0 署名－非商业性使用－相同方式共享](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。其他依赖遵循各自的许可证。
 
 | 本项目 | 上游文件及主要改动 |
 | --- | --- |
+| `src/launch/native.js`、`src/launch/bridge.rs`、`src/launch/batch/` | 参考 `src-tauri/src/modules/codex_app_enhancements/` 中的 `session_rpc.js`、`session_activity.js`、`session_resume.js` 和 `codex_app_injection_resume.rs`，改编本机桌面服务连接、活动检查和原轮次复核。使用 Windows 实例专用管道，增加跨项目额度中断检测、加密清单、并行调度和单轮停止。 |
 | `src/forms.rs`、`src/upstream.rs`、`src/preview.rs`、`src/preview/` | 参考 `src/components/codex/pelican/{PelicanSetup.tsx,pelicanPreviewDocument.ts}` 和 `src-tauri/src/modules/{codex_wakeup,codex_pelican,codex_pelican_transport}.rs`，改编测智预设、输出要求、文档提取及预览隔离策略。使用本地 CLI 参数、原生选择控件和独立的 WebView2 内存页面。 |
 | `src/auth/oauth.rs`、`src/auth/loopback.rs` | 参考 `src-tauri/src/modules/codex_oauth.rs` 中的授权参数和 [Codex 本机回调服务](https://github.com/openai/codex/blob/main/codex-rs/login/src/server.rs) 的回调地址。由 CodexDock 独立管理每次授权的 PKCE 校验、回调分发和取消操作。 |
 | `src/proxy.rs`、`src/proxy/`、`src/app/proxies.rs` | 参考 `src-tauri/src/modules/` 下的 `codex_proxy_engine.rs`、`codex_proxy_engine_process.rs`、`codex_proxy_mihomo.rs` 和 `sidecars/mihomo/upstream-assets.json` 的内核管理与资产校验。增加本地 YAML 节点库、账号与实例独立分配、Windows 进程生命周期和回环端口校验。 |

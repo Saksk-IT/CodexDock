@@ -198,6 +198,13 @@ impl Session {
             }
         }
         let end = last_end(&home, thread, Path::new(&path))?;
+        if end.quota
+            && super::batch::Plan::read(root, unit)
+                .map_err(|_| UNKNOWN)?
+                .claimed(thread, end.turn)
+        {
+            return Err("此轮已尝试多会话恢复，不重发");
+        }
         if end.quota && (end.completed < launched || end.completed > now()) {
             return Err("不会重复续跑旧任务");
         }

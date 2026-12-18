@@ -50,7 +50,12 @@ fn process_running(pid: u32, expected: u64) -> Result<bool> {
         Ok(same? == expected && wait == WAIT_TIMEOUT)
     }
 }
+mod bridge;
 mod control;
+pub(crate) use bridge::connected;
+pub(crate) mod batch;
+#[cfg(test)]
+mod bridge_test;
 mod session;
 mod state;
 #[cfg(test)]
@@ -419,12 +424,19 @@ impl Stability {
     }
 }
 
-async fn start_desktop(home: &Path, dir: &Path, cli: &Path, lease: Lease) -> Result<Started> {
+async fn start_desktop(
+    home: &Path,
+    dir: &Path,
+    cli: &Path,
+    lease: Lease,
+    multi: bool,
+) -> Result<Started> {
     let proxy = lease.endpoint();
     let port = proxy.map_or(0, Endpoint::port);
     let start = Instant::now();
     let data = home.join("desktop");
     std::fs::create_dir_all(&data)?;
+    let mut pipes = multi.then(bridge::Pipes::new).transpose()?;
     let mut refreshed = false;
     let (exe, packaged, receipt, before) = loop {
         let desktop = resolve(cli)?;
@@ -446,22 +458,33 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path, lease: Lease) -> Res
             "此实例的独立桌面已打开，请先退出该窗口"
         );
         let receipt = match desktop {
-            Desktop::Store(gui) => match package::activate(gui, home, dir, proxy).await? {
-                Some(package::Reply::Stale) if !refreshed => {
-                    refreshed = true;
-                    continue;
+            Desktop::Store(gui) => {
+                match package::activate(gui, home, dir, proxy, pipes.as_ref().map(|p| p.name))
+                    .await?
+                {
+                    Some(package::Reply::Stale) if !refreshed => {
+                        refreshed = true;
+                        continue;
+                    }
+                    Some(package::Reply::Stale) => bail!("商店包已更换，请稍后重试"),
+                    Some(package::Reply::Failed) => {
+                        bail!("商店包未能创建桌面进程，请检查应用注册和项目目录")
+                    }
+                    Some(package::Reply::Started(created, helper)) => {
+                        if let Some(p) = &mut pipes {
+                            p.peer = helper;
+                        }
+                        Some(created)
+                    }
+                    None => None,
                 }
-                Some(package::Reply::Stale) => bail!("商店包已更换，请稍后重试"),
-                Some(package::Reply::Failed) => {
-                    bail!("商店包未能创建桌面进程，请检查应用注册和项目目录")
-                }
-                Some(package::Reply::Started(created)) => Some(created),
-                None => None,
-            },
+            }
             Desktop::Direct(_) => Some(child_identity(
-                &desktop_command(&exe, home, dir, proxy)
-                    .spawn()
-                    .context("无法启动 Codex 桌面版")?,
+                &bridge::spawn(
+                    desktop_command(&exe, home, dir, proxy),
+                    pipes.as_ref().map(|p| p.name),
+                )
+                .context("无法启动 Codex 桌面版")?,
             )?),
         };
         break (exe, packaged, receipt, before.pids);
@@ -518,6 +541,11 @@ async fn start_desktop(home: &Path, dir: &Path, cli: &Path, lease: Lease) -> Res
                     let message = "窗口已打开，但代理设置与所选节点不一致。请先保存工作，再点「强制关闭并重启」。";
                     return Err(anyhow::Error::new(UnconfirmedDesktop(p, message))
                         .context(crate::proxy::ConnectionFailure(message)));
+                }
+                if let Some(link) = pipes.take().filter(|_| receipt == Some(p)) {
+                    if link.attach(p).is_err() {
+                        diagnostic!("desktop.pipe_unavailable", client = p.pid);
+                    }
                 }
                 return Ok(p);
             }
@@ -640,6 +668,7 @@ pub async fn start(
     root: &Path,
     cli: &Path,
     route: Option<Route>,
+    multi: bool,
 ) -> Result<Started> {
     ensure!(u.bound() == Some(&a.id) && a.active(), "请验证并绑定账号");
     ensure!(!running(u)?, "实例已启动");
@@ -680,7 +709,7 @@ pub async fn start(
         InstanceLaunchMode::App => {
             ensure_closed(&home)?;
             state::prepare(&home)?;
-            return start_desktop(&home, &dir, cli, lease).await;
+            return start_desktop(&home, &dir, cli, lease, multi).await;
         }
         InstanceLaunchMode::Cli => {
             std::fs::create_dir_all(&home)?;
@@ -869,7 +898,9 @@ mod tests {
             };
             let route = node.as_ref().map(|(route, _)| route.clone());
             unit.proxy = route.as_ref().map(|r| r.id);
-            let started = start(&unit, &account, &base, &exe, route).await.unwrap();
+            let started = start(&unit, &account, &base, &exe, route, false)
+                .await
+                .unwrap();
             unit.profile.last_pid = Some(started.pid);
             unit.birth = started.birth;
             println!("verified pid {} and package identity", started.pid);
@@ -962,9 +993,11 @@ mod tests {
                         ensure!(std::fs::read(marker)? == b"persist");
                     }
                 }
-                ensure!(start_desktop(&home, &base, &exe, Lease::open(None).await?)
-                    .await
-                    .is_err_and(|e| e.to_string().contains("已打开")));
+                ensure!(
+                    start_desktop(&home, &base, &exe, Lease::open(None).await?, false)
+                        .await
+                        .is_err_and(|e| e.to_string().contains("已打开"))
+                );
                 let mut other = unit.clone();
                 other.profile.user_data_dir = format!("instances/{}", crate::model::new_id());
                 ensure!(

@@ -399,6 +399,12 @@ pub struct Rule {
     #[serde(rename = "enabled")]
     pub quota_alert: bool,
     pub auto_resume: bool,
+    pub multi: bool,
+    pub parallel: u8,
+    pub serial_directory: bool,
+    pub allow_interrupt: bool,
+    pub backup_ids: Vec<String>,
+    pub excluded_projects: Vec<String>,
     pub hourly: i32,
     pub weekly: i32,
     pub prompt: String,
@@ -408,15 +414,29 @@ impl Default for Rule {
         Self {
             quota_alert: false,
             auto_resume: false,
+            multi: false,
+            parallel: 5,
+            serial_directory: false,
+            allow_interrupt: false,
+            backup_ids: Vec::new(),
+            excluded_projects: Vec::new(),
             hourly: 5,
             weekly: 10,
-            prompt: "请检查上次已完成的工作，从中断处继续，避免重复已完成的操作。".into(),
+            prompt: "请核对上次已完成的工作和仍在运行的操作，从中断处继续。避免重复提交、发布、付款或发送消息。无法确认操作结果时先询问。".into(),
         }
     }
 }
 impl Rule {
+    pub fn batch(&self, unit: &Unit) -> bool {
+        self.auto_resume && self.multi && unit.profile.launch_mode == InstanceLaunchMode::App
+    }
+    pub fn permits(&self, account: &Account) -> bool {
+        !self.multi || self.backup_ids.contains(&account.id)
+    }
     pub fn mode(&self) -> &'static str {
-        if self.auto_resume {
+        if self.auto_resume && self.multi {
+            "多会话恢复"
+        } else if self.auto_resume {
             "自动恢复"
         } else if self.quota_alert {
             "仅提醒"
@@ -782,8 +802,9 @@ impl Model {
     }
     pub fn candidate_ids<'a>(&'a self, rule: &'a Rule) -> impl Iterator<Item = usize> + 'a {
         let owner = self.identity_owners();
-        (0..self.accounts.len())
-            .filter(move |&k| owner(k).is_none() && self.accounts[k].eligible(rule))
+        (0..self.accounts.len()).filter(move |&k| {
+            owner(k).is_none() && rule.permits(&self.accounts[k]) && self.accounts[k].eligible(rule)
+        })
     }
     pub fn candidates(&self, rule: &Rule) -> Vec<usize> {
         let mut list: Vec<_> = self.candidate_ids(rule).collect();

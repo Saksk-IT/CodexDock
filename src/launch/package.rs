@@ -143,6 +143,8 @@ pub(super) fn registered(root: &Path) -> Result<Entry> {
 
 #[derive(Serialize, Deserialize)]
 struct Request {
+    #[serde(default)]
+    pipe: Option<bridge::Name>,
     entry: Entry,
     proxy: Option<Endpoint>,
     home: PathBuf,
@@ -157,7 +159,7 @@ impl Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Started(Started),
+    Started(Started, u32),
     Stale,
     Failed,
 }
@@ -170,8 +172,11 @@ fn spawn(req: &Request) -> Result<Reply> {
     if req.entry != actual {
         return Ok(Reply::Stale);
     }
-    let child = desktop_command(&actual.exe, &req.home, &req.dir, req.proxy).spawn()?;
-    Ok(Reply::Started(child_identity(&child)?))
+    let child = bridge::spawn(
+        desktop_command(&actual.exe, &req.home, &req.dir, req.proxy),
+        req.pipe,
+    )?;
+    Ok(Reply::Started(child_identity(&child)?, std::process::id()))
 }
 
 // Activation rebuilds the environment. Pass the loopback port, never a node
@@ -203,6 +208,7 @@ pub(super) async fn activate(
     home: &Path,
     dir: &Path,
     proxy: Option<Endpoint>,
+    pipe: Option<bridge::Name>,
 ) -> Result<Option<Reply>> {
     let version = gui
         .exe
@@ -224,6 +230,7 @@ pub(super) async fn activate(
         port = proxy.map_or(0, Endpoint::port)
     );
     let req = Request {
+        pipe,
         entry: gui,
         proxy,
         home: home.into(),
