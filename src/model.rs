@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
 pub const DEFAULT_TEST_PROMPT: &str = "ciallo";
 pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
+const DEFAULT_RUNNING_REFRESH: i64 = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestSettings {
@@ -154,6 +155,12 @@ impl Default for AutoVerify {
 pub struct RefreshRetry {
     pub failures: u32,
     pub at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshGroup {
+    Pool,
+    Running,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
@@ -302,6 +309,14 @@ impl Account {
     }
     pub fn can_verify(&self) -> bool {
         self.active() || self.access.retryable()
+    }
+    pub fn refresh_due(&self, periodic: bool, t: i64) -> bool {
+        // A regular quota check must never bypass an account's backoff.
+        // Older versions saved the failure but had no retry deadline.
+        match self.access {
+            Access::Offline => self.retry.is_none_or(|r| t >= r.at),
+            _ => periodic,
+        }
     }
     pub fn refresh_failed(&mut self, at: i64) {
         let failures = self.retry.map_or(1, |r| r.failures.saturating_add(1));
@@ -594,30 +609,39 @@ pub struct Model {
     pub units: Vec<Unit>,
     pub accounts: Vec<Account>,
     pub global: Rule,
+    /// Pool interval in seconds. Keep the original settings key on upgrade.
     pub refresh: i64,
+    /// Absent in versions with a single timer. An explicit zero means manual.
+    pub running_refresh: Option<i64>,
     pub auto_verify: AutoVerify,
     pub taskbar_quota: bool,
     pub updates: crate::update::Settings,
 }
 impl Model {
-    pub fn auto_refresh_enabled(&self, a: &Account) -> bool {
-        self.refresh > 0
-            && match a.access {
-                Access::Verified => true,
-                Access::Imported => self.auto_verify.verify_imported,
-                Access::Offline => self.auto_verify.retry_failed,
-                Access::Pending | Access::Reauthorize => false,
-            }
+    pub fn running_interval(&self) -> i64 {
+        // Older settings have one interval. Preserve manual mode and faster checks.
+        self.running_refresh
+            .unwrap_or_else(|| self.refresh.min(DEFAULT_RUNNING_REFRESH))
     }
-    pub fn auto_refresh_due(&self, a: &Account, periodic: bool, t: i64) -> bool {
-        if !self.auto_refresh_enabled(a) {
-            return false;
+    pub fn auto_refresh_group(&self, a: &Account) -> Option<RefreshGroup> {
+        let enabled = match a.access {
+            Access::Verified => true,
+            Access::Imported => self.auto_verify.verify_imported,
+            Access::Offline => self.auto_verify.retry_failed,
+            Access::Pending | Access::Reauthorize => false,
+        };
+        if !enabled {
+            return None;
         }
-        // A regular quota check must never bypass an account's backoff.
-        // Older versions saved the failure but had no retry deadline.
-        match a.access {
-            Access::Offline => a.retry.is_none_or(|r| t >= r.at),
-            _ => periodic,
+        // Only the exact workspace bound to a live instance is in use.
+        if self
+            .units
+            .iter()
+            .any(|u| u.profile.last_pid.is_some() && u.bound() == Some(a.id.as_str()))
+        {
+            (self.running_interval() > 0).then_some(RefreshGroup::Running)
+        } else {
+            (self.refresh > 0).then_some(RefreshGroup::Pool)
         }
     }
     pub fn fresh() -> Self {
@@ -627,7 +651,8 @@ impl Model {
                 .enumerate()
                 .map(|(i, n)| Unit::new(i as i32 + 1, n.to_string(), None))
                 .collect(),
-            refresh: 300,
+            refresh: 120,
+            running_refresh: Some(DEFAULT_RUNNING_REFRESH),
             ..Self::default()
         }
     }

@@ -621,11 +621,7 @@ pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks)
         .count();
     let flagged = m.accounts.iter().filter(|a| a.low_quality()).count();
     c.fill(Rect(l + 84., foot + 11.5, 1., 16.), LINE, 0.);
-    let interval = if m.refresh == 0 {
-        "手动刷新".to_owned()
-    } else {
-        format!("每 {} 秒刷新", m.refresh)
-    };
+    let interval_x = end - 282.;
     for (x, w, glyph, label, action) in [
         (l, 78., "guard", "账号独占".to_owned(), ("nav", 1)),
         (
@@ -642,7 +638,13 @@ pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks)
             format!("{flagged} 个降智已排除"),
             ("riskList", 0),
         ),
-        (end - 174., 112., "clock", interval, ("interval", 0)),
+        (
+            interval_x,
+            218.,
+            "clock",
+            refresh_summary(m),
+            ("interval", 0),
+        ),
     ] {
         let r = Rect(x, foot + 4., w, 31.);
         let fg = if c.over(r) {
@@ -668,8 +670,8 @@ pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks)
     c.right(end - 54., foot + 6.5, 54., "本机数据", 12, SUB, false);
     use crate::tasks::Kind;
     let counts: Vec<_> = tasks.counts().collect();
-    let width = ((end - l - 548.) / counts.len().max(1) as f32 - 6.).min(116.);
-    let mut right = end - 187.;
+    let mut right = interval_x - 13.;
+    let width = ((right - l - 361.) / counts.len().max(1) as f32 - 6.).min(116.);
     for (kind, running, queued) in counts.into_iter().rev() {
         let (icon, color, bg) = match kind {
             Kind::Login => ("globe", BLUE, LIGHT),

@@ -286,7 +286,7 @@ pub(super) fn readiness(
     if count == 0 {
         return ("等待备用账号", AMBER);
     }
-    if m.refresh == 0 && unit.recovery_check != RecoveryCheck::Pending {
+    if m.running_interval() == 0 && unit.recovery_check != RecoveryCheck::Pending {
         return ("等待手动刷新", AMBER);
     }
     if unit.recovery_check == RecoveryCheck::Pending {
@@ -491,20 +491,19 @@ pub(super) fn draw(
         SUB,
         false,
     );
-    let interval = match m.refresh {
-        0 => "仅手动刷新".into(),
-        n if n % 60 == 0 => format!("每 {} 分钟检查", n / 60),
-        n => format!("每 {n} 秒检查"),
-    };
-    let r = Rect(812., top + 23., 156., 35.);
+    let r = Rect(694., top + 23., 274., 35.);
     c.hit(r, ("interval", 0));
     c.right(
-        812.,
+        r.0,
         top + 27.,
-        130.,
-        &interval,
+        r.2 - 26.,
+        &refresh_summary(m),
         13,
-        if m.refresh == 0 { AMBER } else { SUB },
+        if m.running_interval() == 0 {
+            AMBER
+        } else {
+            SUB
+        },
         false,
     );
     c.glyph(

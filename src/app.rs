@@ -83,7 +83,8 @@ pub struct App {
     cli: Option<PathBuf>,
     runtime: tokio::runtime::Runtime,
     pub last_tick: i64,
-    last_sync: i64,
+    last_pool_sync: i64,
+    last_running_sync: i64,
     pub scope: Option<usize>,
     pub tray: crate::tray::Tray,
     pub quotas: crate::taskbar::QuotaBar,
@@ -99,6 +100,7 @@ impl App {
             .worker_threads(2)
             .enable_all()
             .build()?;
+        let started = now();
         let mut a = Self {
             hwnd,
             root,
@@ -139,7 +141,8 @@ impl App {
             cli: None,
             runtime,
             last_tick: 0,
-            last_sync: now(),
+            last_pool_sync: started,
+            last_running_sync: started,
             scope: None,
             tray: crate::tray::Tray::new(hwnd),
             quotas: crate::taskbar::QuotaBar::default(),
@@ -265,12 +268,13 @@ impl App {
                 Account::default()
             } else if let Some(k) = self.data.accounts.iter().position(|a| a.id == id) {
                 // Settings or the binding can change while an automatic job is queued.
-                if matches!(job, Job::AutoRefresh)
-                    && (self.reserved(&id)
-                        || !self.data.auto_refresh_enabled(&self.data.accounts[k]))
-                {
-                    self.tasks.finish(ticket);
-                    continue;
+                if let Job::AutoRefresh(group) = job {
+                    if self.reserved(&id)
+                        || self.data.auto_refresh_group(&self.data.accounts[k]) != Some(group)
+                    {
+                        self.tasks.finish(ticket);
+                        continue;
+                    }
                 }
                 if !matches!(job, Job::Login) {
                     let prepared =
@@ -491,7 +495,7 @@ impl App {
                     self.finish_test(ticket, Ok(out));
                 } else if matches!(job, Job::Verify) {
                     self.verification(ticket, None)
-                } else if !matches!(job, Job::AutoRefresh)
+                } else if !matches!(job, Job::AutoRefresh(_))
                     && self.tasks.list(job.kind()).next().is_none()
                 {
                     self.toast(update.note)
@@ -526,7 +530,7 @@ impl App {
                     self.db.record(&id, label, &format!("未完成 · {msg}"))?;
                 }
                 self.commit()?;
-                if matches!(job, Job::AutoRefresh) {
+                if matches!(job, Job::AutoRefresh(_)) {
                     return Ok(());
                 }
                 return Err(err);
@@ -565,24 +569,35 @@ impl App {
         }
     }
     fn schedule_refresh(&mut self, t: i64) -> bool {
-        if self.data.refresh <= 0 {
+        let running = self.data.running_interval();
+        if self.data.refresh <= 0 && running <= 0 {
             return false;
         }
-        let periodic = t - self.last_sync >= self.data.refresh;
-        if periodic {
-            self.last_sync = t;
-        }
+        let advance = |last: &mut i64, interval: i64| {
+            let due = interval > 0 && t - *last >= interval;
+            if due {
+                *last = t;
+            }
+            due
+        };
+        let pool_due = advance(&mut self.last_pool_sync, self.data.refresh);
+        let running_due = advance(&mut self.last_running_sync, running);
         let mut queued = false;
         let mut countdown = false;
         for a in &self.data.accounts {
-            if a.access == Access::Offline && self.data.auto_verify.retry_failed {
-                countdown = true;
+            if !pool_due && !running_due && a.access != Access::Offline {
+                continue;
             }
-            if self.data.auto_refresh_due(a, periodic, t)
-                && !self.reserved(&a.id)
-                && !self.tasks.busy(&a.id)
-            {
-                self.tasks.push(a.id.clone(), Job::AutoRefresh);
+            let Some(group) = self.data.auto_refresh_group(a) else {
+                continue;
+            };
+            countdown |= a.access == Access::Offline;
+            let periodic = match group {
+                RefreshGroup::Pool => pool_due,
+                RefreshGroup::Running => running_due,
+            };
+            if a.refresh_due(periodic, t) && !self.reserved(&a.id) && !self.tasks.busy(&a.id) {
+                self.tasks.push(a.id.clone(), Job::AutoRefresh(group));
                 queued = true;
             }
         }
@@ -1101,7 +1116,7 @@ impl App {
                 ("files", 0),
                 "添加账号",
                 if self.data.refresh > 0 && self.data.auto_verify.verify_imported {
-                    "选择文件后直接导入。带登录信息的账号将在下次检查额度时自动验证。"
+                    "选择文件后直接导入。带登录信息的账号将在下次刷新账号池时自动验证。"
                 } else {
                     "选择文件后直接导入。手动刷新或切换实例时验证登录状态。"
                 },
@@ -1450,10 +1465,8 @@ impl App {
                 &format!("本机数据目录　{}", self.root.display()),
                 "保存设置",
                 &[
-                    (
-                        "额度检查间隔（秒，至少 30 秒，填 0 关闭自动刷新与验证）",
-                        self.data.refresh.to_string(),
-                    ),
+                    ("账号池刷新间隔（秒）", self.data.refresh.to_string()),
+                    ("运行中实例的账号刷新间隔（秒）", self.data.running_interval().to_string()),
                     (
                         "更新源（本机目录、共享目录或 HTTPS 地址）",
                         self.data.updates.source.clone(),
@@ -1770,12 +1783,18 @@ impl App {
                 rule.weekly = weekly;
             }
             "interval" => {
-                let n = v[0].parse::<i64>().context("请输入秒数")?;
-                ensure!(
-                    n == 0 || (30..=86400).contains(&n),
-                    "请输入 30 到 86400 或 0"
-                );
-                let source = v[1].trim_matches('"').to_owned();
+                let interval = |value: &str, name: &str| {
+                    value
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|&n| n == 0 || (30..=86400).contains(&n))
+                        .with_context(|| {
+                            format!("{name}刷新间隔请填 30 到 86400 的整数，或填 0 关闭")
+                        })
+                };
+                let pool = interval(&v[0], "账号池")?;
+                let running = interval(&v[1], "运行中实例的账号")?;
+                let source = v[2].trim_matches('"').to_owned();
                 crate::update::validate_source(&self.root, &source)?;
                 let form = self.form.as_ref().context("请先打开设置")?;
                 let settings = crate::update::Settings {
@@ -1783,7 +1802,8 @@ impl App {
                     automatic: form.auto_update,
                 };
                 let changed = settings != self.data.updates;
-                self.data.refresh = n;
+                self.data.refresh = pool;
+                self.data.running_refresh = Some(running);
                 self.data.auto_verify = form.auto_verify;
                 self.data.taskbar_quota = form.taskbar_quota;
                 self.data.updates = settings;

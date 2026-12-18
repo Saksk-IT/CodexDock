@@ -25,7 +25,7 @@ impl Verification {
                 return if running { Self::Running } else { Self::Queued };
             }
         }
-        if !m.auto_refresh_enabled(a) {
+        if m.auto_refresh_group(a).is_none() {
             Self::Manual
         } else if a.access == Access::Imported {
             Self::NextCheck
@@ -39,12 +39,24 @@ impl Verification {
     fn label(self, a: &Account) -> &'static str {
         match self {
             Self::Manual => a.access.text(),
-            Self::NextCheck => "下次检查额度时自动验证",
+            Self::NextCheck => "下次刷新账号池时自动验证",
             Self::Retry => "刷新失败 · 等待自动重试",
             Self::Queued => "刷新验证已排队",
             Self::Running => "正在刷新验证",
         }
     }
+}
+
+fn refresh_summary(m: &Model) -> String {
+    let label = |seconds| match seconds {
+        0 => "手动".to_owned(),
+        n => format!("{n} 秒"),
+    };
+    format!(
+        "账号池 {}  ·  运行中 {}",
+        label(m.refresh),
+        label(m.running_interval())
+    )
 }
 
 fn retry_countdown(a: &Account, t: i64) -> String {

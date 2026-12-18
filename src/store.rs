@@ -124,6 +124,7 @@ impl Store {
         let prefs = Model {
             global: m.global.clone(),
             refresh: m.refresh,
+            running_refresh: Some(m.running_interval()),
             auto_verify: m.auto_verify,
             taskbar_quota: m.taskbar_quota,
             updates: m.updates.clone(),

@@ -165,7 +165,7 @@ pub struct Entry {
     hwnd: HWND,
     rect: Rect,
 }
-const QUOTA_OPTIONS_HEIGHT: f32 = 78.;
+const QUOTA_OPTIONS_HEIGHT: f32 = 104.;
 pub const AUTH_SIZE: (f32, f32) = (648., 534.);
 pub struct Form {
     pub mail_proxy: Option<(uuid::Uuid, String)>,
@@ -256,10 +256,15 @@ impl Form {
             y += 46.;
         }
         for (label, value) in items {
-            let update_source = key.0 == "interval" && f.fields.len() == 1;
-            if update_source {
-                y += QUOTA_OPTIONS_HEIGHT;
-            }
+            let (left, width) = match (key.0, f.fields.len()) {
+                ("interval", 0) => (26., 256.),
+                ("interval", 1) => (302., 256.),
+                ("interval", 2) => {
+                    y += QUOTA_OPTIONS_HEIGHT;
+                    (26., 408.)
+                }
+                _ => (26., 532.),
+            };
             let multi = label.starts_with('*');
             let read = key.0 == "view";
             let h = if read {
@@ -312,9 +317,11 @@ impl Form {
             f.fields.push(Entry {
                 label: label.trim_start_matches('*').to_owned(),
                 hwnd,
-                rect: Rect(26., y + 28., if update_source { 408. } else { 532. }, h),
+                rect: Rect(left, y + 28., width, h),
             });
-            y += h + 41.;
+            if key.0 != "interval" || f.fields.len() != 1 {
+                y += h + 41.;
+            }
         }
         f.rect.3 = y + 90.;
         if key.0 == "backup" {
@@ -527,7 +534,7 @@ impl Form {
             .parent()
             .and_then(Path::to_str)
             .context("无法识别更新目录")?;
-        unsafe { SetWindowTextW(self.fields[1].hwnd, &HSTRING::from(source))? };
+        unsafe { SetWindowTextW(self.fields[2].hwnd, &HSTRING::from(source))? };
         self.error.clear();
         Ok(())
     }
@@ -774,19 +781,28 @@ impl Form {
             }
         }
         if self.key.0 == "interval" {
+            c.t(
+                x + 26.,
+                y + 174.,
+                532.,
+                "可设 30 到 86400 秒，填 0 暂停该组自动刷新与验证。实例停止后按账号池间隔刷新。",
+                12,
+                SUB,
+                false,
+            );
             let quota = ("taskbarQuota", 0);
-            crate::view::check(c, x + 27., y + 188., self.taskbar_quota, quota);
-            c.t(x + 53., y + 183., 112., "任务栏显示额度", 13, INK, true);
+            crate::view::check(c, x + 27., y + 214., self.taskbar_quota, quota);
+            c.t(x + 53., y + 209., 112., "任务栏显示额度", 13, INK, true);
             c.t(
                 x + 168.,
-                y + 183.,
+                y + 209.,
                 360.,
                 "关闭时使用编号托盘图标",
                 12,
                 SUB,
                 false,
             );
-            c.hit(Rect(x + 49., y + 181., 278., 31.), quota);
+            c.hit(Rect(x + 49., y + 207., 278., 31.), quota);
 
             for (left, checked, key, label) in [
                 (
@@ -796,16 +812,16 @@ impl Form {
                     "刷新失败后自动重试验证",
                 ),
                 (
-                    287.,
+                    303.,
                     self.auto_verify.verify_imported,
                     "verifyImported",
                     "自动验证已导入的账号",
                 ),
             ] {
                 let action = (key, 0);
-                crate::view::check(c, x + left, y + 224., checked, action);
-                c.t(x + left + 26., y + 219., 222., label, 13, INK, true);
-                c.hit(Rect(x + left + 22., y + 217., 160., 31.), action);
+                crate::view::check(c, x + left, y + 250., checked, action);
+                c.t(x + left + 26., y + 245., 222., label, 13, INK, true);
+                c.hit(Rect(x + left + 22., y + 243., 160., 31.), action);
             }
             let update_y = y + QUOTA_OPTIONS_HEIGHT;
             let opt = ("autoUpdate", 0);

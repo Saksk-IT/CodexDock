@@ -71,33 +71,55 @@ fn automatic_verification_respects_access_settings_and_backoff() {
     let mut m = Model::fresh();
     let mut a = account(0);
     let mut t = 10_000;
-    assert!(!m.auto_refresh_due(&a, false, t));
-    assert!(m.auto_refresh_due(&a, true, t));
+    assert_eq!(m.auto_refresh_group(&a), Some(RefreshGroup::Pool));
+    assert!(!a.refresh_due(false, t));
+    assert!(a.refresh_due(true, t));
     for (i, delay) in [60, 300, 900, 1800, 1800].into_iter().enumerate() {
         a.refresh_failed(t);
         assert_eq!(a.access, Access::Offline);
         assert_eq!(a.retry.unwrap().failures as usize, i + 1);
         t += delay;
         assert_eq!(a.retry.unwrap().at, t);
-        assert!(!m.auto_refresh_due(&a, true, t - 1));
-        assert!(m.auto_refresh_due(&a, false, t));
+        assert_eq!(m.auto_refresh_group(&a), Some(RefreshGroup::Pool));
+        assert!(!a.refresh_due(true, t - 1));
+        assert!(a.refresh_due(false, t));
     }
     m.auto_verify.retry_failed = false;
-    assert!(!m.auto_refresh_due(&a, true, t));
+    assert_eq!(m.auto_refresh_group(&a), None);
     a.access = Access::Imported;
-    assert!(!m.auto_refresh_due(&a, false, t));
-    assert!(m.auto_refresh_due(&a, true, t));
+    assert_eq!(m.auto_refresh_group(&a), Some(RefreshGroup::Pool));
+    assert!(!a.refresh_due(false, t));
+    assert!(a.refresh_due(true, t));
     m.auto_verify.verify_imported = false;
-    assert!(!m.auto_refresh_due(&a, true, t));
+    assert_eq!(m.auto_refresh_group(&a), None);
     m.auto_verify = AutoVerify::default();
     for access in [Access::Pending, Access::Reauthorize] {
         a.access = access;
-        assert!(!m.auto_refresh_due(&a, true, t));
+        assert_eq!(m.auto_refresh_group(&a), None);
     }
     m.refresh = 0;
     for access in [Access::Verified, Access::Offline, Access::Imported] {
         a.access = access;
-        assert!(!m.auto_refresh_due(&a, true, t));
+        assert_eq!(m.auto_refresh_group(&a), None);
+    }
+}
+
+#[test]
+fn running_refresh_preserves_legacy_manual_mode_and_short_intervals() {
+    for (old, running) in [(0, 0), (30, 30), (42, 42), (120, 60), (300, 60)] {
+        let m: Model = serde_json::from_value(json!({"refresh": old})).unwrap();
+        assert_eq!((m.refresh, m.running_interval()), (old, running));
+    }
+    let t = Sandbox::new();
+    let mut db = Store::open(&t.0).unwrap();
+    let mut m = db.read().unwrap();
+    assert_eq!((m.refresh, m.running_interval()), (120, 60));
+    for (pool, running) in [(120, 30), (0, 60), (300, 0), (0, 0)] {
+        m.refresh = pool;
+        m.running_refresh = Some(running);
+        db.save(&m).unwrap();
+        let saved = db.read().unwrap();
+        assert_eq!((saved.refresh, saved.running_interval()), (pool, running));
     }
 }
 
@@ -319,22 +341,23 @@ fn native_window_and_controls() {
         let retry = ("retryFailed", 0);
         let imported = ("verifyImported", 0);
         let form = a.form.as_ref().unwrap();
+        assert_eq!(form.values().unwrap(), ["120", "60", ""]);
         assert!(!form.taskbar_quota && form.auto_update);
         assert!(form.auto_verify.retry_failed && form.auto_verify.verify_imported);
         for (x, action) in [
             (35., retry),
             (110., retry),
-            (295., imported),
+            (311., imported),
             (356., imported),
         ] {
             assert_eq!(
-                a.canvas.which(form.rect.0 + x, form.rect.1 + 232.),
+                a.canvas.which(form.rect.0 + x, form.rect.1 + 258.),
                 Some(action)
             );
         }
         for x in [35., 90.] {
             assert_eq!(
-                a.canvas.which(form.rect.0 + x, form.rect.1 + 196.),
+                a.canvas.which(form.rect.0 + x, form.rect.1 + 222.),
                 Some(quota)
             );
         }
@@ -381,13 +404,28 @@ fn native_window_and_controls() {
         let source = std::path::Path::new(r"\\server\共享\CodexDockUpdates");
         assert!(form.set_update_file(&source.join("accounts.json")).is_err());
         form.set_update_file(&source.join("latest.json")).unwrap();
-        assert_eq!(form.values().unwrap()[1], source.to_str().unwrap());
+        assert_eq!(
+            form.values().unwrap(),
+            ["120", "60", source.to_str().unwrap()]
+        );
+        let pool = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
+        let running = FindWindowExW(hwnd, pool, w!("Edit"), None).unwrap();
+        SetWindowTextW(pool, w!("86401")).unwrap();
+        a.act(("submit", 0));
+        assert!(a.form.as_ref().unwrap().error.contains("账号池"));
+        SetWindowTextW(pool, w!("180")).unwrap();
+        SetWindowTextW(running, w!("29")).unwrap();
+        a.act(("submit", 0));
+        assert!(a.form.as_ref().unwrap().error.contains("运行中"));
+        assert_eq!((a.data.refresh, a.data.running_interval()), (120, 60));
+        SetWindowTextW(running, w!("30")).unwrap();
         assert!(a.data.updates.source.is_empty());
         a.act(quota);
         a.act(("autoUpdate", 0));
         a.act(("submit", 0));
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert!(!saved.taskbar_quota && saved.updates.automatic);
+        assert_eq!((saved.refresh, saved.running_interval()), (180, 30));
         assert_eq!(saved.updates.source, source.to_str().unwrap());
         // Restore the offline test source before any background checks run.
         a.data.updates.source.clear();
@@ -775,6 +813,7 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     let mut db = Store::open(&t.0).unwrap();
     let mut m = db.read().unwrap();
     assert_eq!(m.refresh, 42);
+    assert_eq!(m.running_interval(), 42);
     assert!(m.auto_verify.retry_failed && m.auto_verify.verify_imported);
     assert!(!m.taskbar_quota);
     assert_eq!(m.owner(0), Some(0));

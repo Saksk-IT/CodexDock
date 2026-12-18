@@ -1,6 +1,6 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
 use crate::auth;
-use crate::model::{now, Access, Account, Contact, TestSettings};
+use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings};
 use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
 use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -207,7 +207,7 @@ fn merge_limits(a: &mut Account, r: &Value) -> Result<()> {
 #[derive(Debug, Clone)]
 pub enum Job {
     Refresh,
-    AutoRefresh,
+    AutoRefresh(RefreshGroup),
     Login,
     Local,
     Redeem(String),

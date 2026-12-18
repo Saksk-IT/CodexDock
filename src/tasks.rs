@@ -1,6 +1,6 @@
 //! Per-kind process limits. Only operations sharing a writable CODEX_HOME
 //! exclude each other. Completion belongs to a ticket, never a list index.
-use crate::codex::Job;
+use crate::{codex::Job, model::RefreshGroup};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -41,7 +41,7 @@ impl Job {
             Self::Login => Kind::Login,
             Self::Local => Kind::Local,
             Self::Verify => Kind::Verify,
-            Self::Refresh | Self::AutoRefresh => Kind::Refresh,
+            Self::Refresh | Self::AutoRefresh(_) => Kind::Refresh,
             Self::Redeem(_) => Kind::Redeem,
             Self::Message { test: None, .. } => Kind::Wake,
             Self::Message { .. } => Kind::Test,
@@ -109,12 +109,21 @@ impl Tasks {
             return None;
         }
         self.next += 1;
-        lane.pending.push_back(Task {
+        let task = Task {
             ticket: self.next,
             id,
             job,
             cancelled: false,
-        });
+        };
+        // Don't make a live instance wait behind a large automatic pool scan.
+        let pos = if matches!(task.job, Job::AutoRefresh(RefreshGroup::Running)) {
+            lane.pending
+                .iter()
+                .position(|t| matches!(t.job, Job::AutoRefresh(RefreshGroup::Pool)))
+        } else {
+            None
+        };
+        lane.pending.insert(pos.unwrap_or(lane.pending.len()), task);
         Some(self.next)
     }
     pub fn start(&mut self) -> Option<Task> {
@@ -179,11 +188,13 @@ mod tests {
             let job = if i % 2 == 0 {
                 Job::Refresh
             } else {
-                Job::AutoRefresh
+                Job::AutoRefresh(RefreshGroup::Pool)
             };
             assert!(tasks.push(i.to_string(), job).is_some());
             assert!(tasks.push(i.to_string(), Job::Refresh).is_none());
-            assert!(tasks.push(i.to_string(), Job::AutoRefresh).is_none());
+            assert!(tasks
+                .push(i.to_string(), Job::AutoRefresh(RefreshGroup::Running))
+                .is_none());
         }
         let mut running = std::iter::from_fn(|| tasks.start()).collect::<Vec<_>>();
         assert_eq!(running.len(), 4);
