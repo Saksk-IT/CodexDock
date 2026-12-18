@@ -135,6 +135,27 @@ impl Access {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoVerify {
+    pub retry_failed: bool,
+    pub verify_imported: bool,
+}
+impl Default for AutoVerify {
+    fn default() -> Self {
+        Self {
+            retry_failed: true,
+            verify_imported: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RefreshRetry {
+    pub failures: u32,
+    pub at: i64,
+}
+
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Contact {
@@ -211,6 +232,8 @@ pub struct Account {
     pub allowed: Option<bool>,
     pub updated: i64,
     pub issue: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RefreshRetry>,
     pub cards: Option<u64>,
     pub card_until: Option<i64>,
     pub daily: BTreeMap<String, u64>,
@@ -268,6 +291,20 @@ impl Account {
     }
     pub fn can_verify(&self) -> bool {
         self.active() || self.access.retryable()
+    }
+    pub fn refresh_failed(&mut self, at: i64) {
+        let failures = self.retry.map_or(1, |r| r.failures.saturating_add(1));
+        let minutes = match failures {
+            1 => 1,
+            2 => 5,
+            3 => 15,
+            _ => 30,
+        };
+        self.access = Access::Offline;
+        self.retry = Some(RefreshRetry {
+            failures,
+            at: at + minutes * 60,
+        });
     }
     pub fn can_wake(&self) -> bool {
         self.wake_blocker().is_none()
@@ -436,10 +473,31 @@ pub struct Model {
     pub accounts: Vec<Account>,
     pub global: Rule,
     pub refresh: i64,
+    pub auto_verify: AutoVerify,
     pub taskbar_quota: bool,
     pub updates: crate::update::Settings,
 }
 impl Model {
+    pub fn auto_refresh_enabled(&self, a: &Account) -> bool {
+        self.refresh > 0
+            && match a.access {
+                Access::Verified => true,
+                Access::Imported => self.auto_verify.verify_imported,
+                Access::Offline => self.auto_verify.retry_failed,
+                Access::Pending | Access::Reauthorize => false,
+            }
+    }
+    pub fn auto_refresh_due(&self, a: &Account, periodic: bool, t: i64) -> bool {
+        if !self.auto_refresh_enabled(a) {
+            return false;
+        }
+        // A regular quota check must never bypass an account's backoff.
+        // Older versions saved the failure but had no retry deadline.
+        match a.access {
+            Access::Offline => a.retry.is_none_or(|r| t >= r.at),
+            _ => periodic,
+        }
+    }
     pub fn fresh() -> Self {
         Self {
             units: ["前端开发", "接口开发", "自动化测试"]

@@ -170,7 +170,14 @@ fn mini(c: &mut Canvas, a: &Account, r: Rect, i: usize, color: u32) {
     c.right(x + w - 108., y + 38., 108., &age, 12, SUB, false);
 }
 
-fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&crate::app::Operation>) {
+fn unit(
+    c: &mut Canvas,
+    m: &Model,
+    i: usize,
+    r: Rect,
+    op: Option<&crate::app::Operation>,
+    tasks: &Tasks,
+) {
     let Rect(x, y, w, _) = r;
     let u = &m.units[i];
     let a = m.account(i).map(|k| &m.accounts[k]);
@@ -269,39 +276,29 @@ fn unit(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&crate::app::Op
                 metric(c, Rect(l, y + 216.6, inner, 64.), a, true, rule, color);
                 mini(c, a, Rect(l, y + 293.2, inner, 71.), i, color);
             } else {
+                let status = Verification::for_account(m, a, tasks);
+                let title = if status == Verification::Retry {
+                    retry_countdown(a, now())
+                } else {
+                    status.label(a).to_owned()
+                };
                 c.fill(Rect(l, y + 181., inner, 91.), 0xfff3e6, 8.);
                 c.glyph("alert", l + 12., y + 194., 16., 0xa65312);
-                c.t(
-                    l + 36.,
-                    y + 189.,
-                    inner - 48.,
-                    a.access.text(),
-                    13,
-                    0xa65312,
-                    true,
-                );
-                c.action(
-                    Rect(l + 12., y + 222., 118., 34.),
-                    if a.access.retryable() {
-                        "refresh"
-                    } else {
-                        "outside"
-                    },
-                    if a.access.retryable() {
-                        "刷新验证"
-                    } else {
-                        "重新授权"
-                    },
-                    (
-                        if a.access.retryable() {
-                            "refreshOne"
-                        } else {
-                            "login"
-                        },
-                        k,
-                    ),
-                    false,
-                );
+                c.t(l + 36., y + 189., inner - 48., &title, 13, 0xa65312, true);
+                if !status.busy() {
+                    let (icon, label, key) = match a.access {
+                        Access::Offline => ("refresh", "立即重试", "refreshOne"),
+                        Access::Imported => ("refresh", "刷新验证", "refreshOne"),
+                        _ => ("outside", "重新授权", "login"),
+                    };
+                    c.action(
+                        Rect(l + 12., y + 222., 118., 34.),
+                        icon,
+                        label,
+                        (key, k),
+                        false,
+                    );
+                }
                 c.t(
                     l,
                     y + 280.,
@@ -434,6 +431,7 @@ pub fn draw(
     m: &Model,
     top: f32,
     operations: &std::collections::HashMap<String, crate::app::Operation>,
+    tasks: &Tasks,
 ) -> f32 {
     let width = WIDTH + 2. * c.left;
     let l = 1. + (width * 0.0245).clamp(14., 28.) - c.left;
@@ -509,6 +507,7 @@ pub fn draw(
                     i,
                     Rect(l + (i % 3) as f32 * (cw + gap), y, cw, h),
                     operations.get(&m.units[i].profile.id),
+                    tasks,
                 );
             }
         }

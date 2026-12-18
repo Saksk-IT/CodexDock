@@ -41,7 +41,7 @@ impl Job {
             Self::Login => Kind::Login,
             Self::Local => Kind::Local,
             Self::Verify => Kind::Verify,
-            Self::Refresh => Kind::Refresh,
+            Self::Refresh | Self::AutoRefresh => Kind::Refresh,
             Self::Redeem(_) => Kind::Redeem,
             Self::Message { test: None, .. } => Kind::Wake,
             Self::Message { .. } => Kind::Test,
@@ -176,8 +176,14 @@ mod tests {
     fn saturated_refresh_does_not_block_other_kinds_and_results_can_reorder() {
         let mut tasks = Tasks::default();
         for i in 0..8 {
-            tasks.push(i.to_string(), Job::Refresh);
-            tasks.push(i.to_string(), Job::Refresh);
+            let job = if i % 2 == 0 {
+                Job::Refresh
+            } else {
+                Job::AutoRefresh
+            };
+            assert!(tasks.push(i.to_string(), job).is_some());
+            assert!(tasks.push(i.to_string(), Job::Refresh).is_none());
+            assert!(tasks.push(i.to_string(), Job::AutoRefresh).is_none());
         }
         let mut running = std::iter::from_fn(|| tasks.start()).collect::<Vec<_>>();
         assert_eq!(running.len(), 4);

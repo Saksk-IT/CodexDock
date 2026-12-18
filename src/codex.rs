@@ -174,6 +174,7 @@ fn merge_limits(a: &mut Account, r: &Value) -> Result<()> {
 #[derive(Debug, Clone)]
 pub enum Job {
     Refresh,
+    AutoRefresh,
     Login,
     Local,
     Redeem(String),
@@ -294,6 +295,7 @@ async fn sync(
     }
     account.contact.plan = user["planType"].as_str().unwrap_or("未知").to_owned();
     account.access = Access::Verified;
+    account.retry = None;
     account.issue.clear();
     if matches!(job, Job::Login) {
         // Fetch a fresh quota snapshot separately after the login is installed.

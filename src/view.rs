@@ -2,10 +2,65 @@ use crate::{
     app::{App, Operation, Popup},
     model::*,
     paint::*,
-    tasks::Kind,
+    tasks::{Kind, Tasks},
     upstream::InstanceLaunchMode,
 };
 use chrono::{Local, TimeZone};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verification {
+    Manual,
+    NextCheck,
+    Retry,
+    Queued,
+    Running,
+}
+impl Verification {
+    fn for_account(m: &Model, a: &Account, tasks: &Tasks) -> Self {
+        if !a.access.retryable() {
+            return Self::Manual;
+        }
+        for kind in [Kind::Refresh, Kind::Verify] {
+            if let Some((_, running)) = tasks.list(kind).find(|(id, _)| *id == a.id) {
+                return if running { Self::Running } else { Self::Queued };
+            }
+        }
+        if !m.auto_refresh_enabled(a) {
+            Self::Manual
+        } else if a.access == Access::Imported {
+            Self::NextCheck
+        } else {
+            Self::Retry
+        }
+    }
+    fn busy(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+    fn label(self, a: &Account) -> &'static str {
+        match self {
+            Self::Manual => a.access.text(),
+            Self::NextCheck => "下次检查额度时自动验证",
+            Self::Retry => "刷新失败 · 等待自动重试",
+            Self::Queued => "刷新验证已排队",
+            Self::Running => "正在刷新验证",
+        }
+    }
+}
+
+fn retry_countdown(a: &Account, t: i64) -> String {
+    let Some(retry) = a.retry.filter(|r| r.at > t) else {
+        return "账号空闲后自动重试".into();
+    };
+    let seconds = retry.at - t;
+    let delay = if seconds < 60 {
+        format!("{seconds} 秒")
+    } else if seconds % 60 == 0 {
+        format!("{} 分钟", seconds / 60)
+    } else {
+        format!("{} 分 {} 秒", seconds / 60, seconds % 60)
+    };
+    format!("已连续失败 {} 次，{delay}后自动重试", retry.failures)
+}
 
 pub fn date(t: Option<i64>) -> String {
     t.and_then(|t| Local.timestamp_opt(t, 0).single())
@@ -667,13 +722,14 @@ impl App {
             foot - crate::frame::HEIGHT,
         ));
         let end = match self.page {
-            0 => workspace::draw(c, m, top, &self.operations),
+            0 => workspace::draw(c, m, top, &self.operations, &self.tasks),
             1 => library::draw(
                 c,
                 m,
                 top,
                 library::Library {
                     ids: &visible,
+                    tasks: &self.tasks,
                     authorizations: &self.authorizations,
                     selected: &self.selected,
                     filter: self.filter,

@@ -552,6 +552,7 @@ fn merge_row(a: &mut Account, row: Incoming, running: bool, root: &Path) -> Resu
             // Never mark a row verified based on JSON. Preserve its binding and
             // history, but invalidate cached actions until a successful CLI read.
             a.access = Access::Imported;
+            a.retry = None;
             a.issue.clear();
             a.quota = None;
             a.allowed = None;
@@ -738,7 +739,7 @@ fn install_profile(a: &mut Account, root: &Path, bytes: &[u8], fields: Fields) -
     Ok(())
 }
 
-// Called by an explicit refresh or instance operation, never by file import.
+// Called by a refresh or instance operation, never by file import.
 // Update the encrypted record before invoking the CLI so retries cannot undo
 // a token rotation that occurred before a later quota request failed.
 pub fn prepare_profile(a: &mut Account, root: &Path) -> Result<bool> {

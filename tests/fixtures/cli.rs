@@ -70,13 +70,20 @@ fn main() {
         let id = tail.split(',').next().unwrap();
         let result = if line.contains("\"account/read\"") {
             hold(&home.join("hold-read"));
+            if home.join("expired-login").exists() {
+                println!(r#"{{"id":{id},"error":{{"message":"invalid_grant"}}}}"#);
+                io::stdout().flush().unwrap();
+                continue;
+            }
             format!(
                 r#"{{"account":{{"type":"chatgpt","email":"{email}","planType":"plus"}},"userId":"{email}"}}"#
             )
         } else if line.contains("\"account/rateLimits/read\"") {
             fs::write(home.join("quota.pid"), &pid).unwrap();
             hold(&home.join("hold-quota"));
-            if home.join("no-quota").exists() {
+            if home.join("fail-quota").exists() {
+                "{}".into()
+            } else if home.join("no-quota").exists() {
                 r#"{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300}},"ordinaryUsageAllowed":false}"#.into()
             } else if home.join("future-reset").exists() {
                 r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":4102444800}},"ordinaryUsageAllowed":true}"#.into()

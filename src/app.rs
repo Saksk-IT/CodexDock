@@ -207,7 +207,7 @@ impl App {
         } else {
             self.data.accounts[k].id.clone()
         };
-        if matches!(job, Job::Refresh) && self.reserved(&id) {
+        if job.kind() == Kind::Refresh && self.reserved(&id) {
             return;
         }
         self.tasks.push(id, job);
@@ -221,6 +221,14 @@ impl App {
             let a = if matches!(job, Job::Local) {
                 Account::default()
             } else if let Some(k) = self.data.accounts.iter().position(|a| a.id == id) {
+                // Settings or the binding can change while an automatic job is queued.
+                if matches!(job, Job::AutoRefresh)
+                    && (self.reserved(&id)
+                        || !self.data.auto_refresh_enabled(&self.data.accounts[k]))
+                {
+                    self.tasks.finish(ticket);
+                    continue;
+                }
                 if !matches!(job, Job::Login) {
                     let prepared =
                         transfer::prepare_profile(&mut self.data.accounts[k], &self.root)
@@ -239,6 +247,11 @@ impl App {
             };
             let route = match self.task_route(&a, &job) {
                 Ok(route) => route,
+                Err(e) if job.kind() == Kind::Refresh => {
+                    // A missing route must also advance the retry deadline.
+                    self.response((ticket, None, Err(e)));
+                    continue;
+                }
                 Err(e) => {
                     self.tasks.finish(ticket);
                     self.job_error(ticket, job.kind(), &id, e.to_string());
@@ -343,7 +356,7 @@ impl App {
         // A reply about the old profile must not promote the replacement.
         if !matches!(job, Job::Login) && transfer::awaiting_handoff(&self.data.accounts[k])? {
             ensure!(
-                matches!(job, Job::Refresh),
+                job.kind() == Kind::Refresh,
                 "账号登录资料已经更新，请重新操作"
             );
             return Ok(());
@@ -359,6 +372,7 @@ impl App {
                 }) {
                     if !matches!(job, Job::Login) {
                         self.data.accounts[k].access = Access::Reauthorize;
+                        self.data.accounts[k].retry = None;
                         self.commit()?;
                     }
                     bail!("该身份已存在，不能重复绑定")
@@ -390,7 +404,9 @@ impl App {
                     self.finish_test(ticket, Ok(out));
                 } else if matches!(job, Job::Verify) {
                     self.verification(ticket, None)
-                } else if self.tasks.list(job.kind()).next().is_none() {
+                } else if !matches!(job, Job::AutoRefresh)
+                    && self.tasks.list(job.kind()).next().is_none()
+                {
                     self.toast(update.note)
                 }
             }
@@ -407,8 +423,9 @@ impl App {
                     } else {
                         Access::Reauthorize
                     };
-                } else if a.access != Access::Pending && matches!(job, Job::Refresh | Job::Verify) {
-                    a.access = Access::Offline;
+                    a.retry = None;
+                } else if a.can_verify() && matches!(job.kind(), Kind::Refresh | Kind::Verify) {
+                    a.refresh_failed(now());
                 }
                 a.issue = msg.clone();
                 if matches!(job, Job::Redeem(_)) {
@@ -422,6 +439,9 @@ impl App {
                     self.db.record(&id, label, &format!("未完成 · {msg}"))?;
                 }
                 self.commit()?;
+                if matches!(job, Job::AutoRefresh) {
+                    return Ok(());
+                }
                 bail!("{msg}")
             }
         }
@@ -449,6 +469,33 @@ impl App {
             }
             _ => self.toast(format!("{} · {message}", kind.title())),
         }
+    }
+    fn schedule_refresh(&mut self, t: i64) -> bool {
+        if self.data.refresh <= 0 {
+            return false;
+        }
+        let periodic = t - self.last_sync >= self.data.refresh;
+        if periodic {
+            self.last_sync = t;
+        }
+        let mut queued = false;
+        let mut countdown = false;
+        for a in &self.data.accounts {
+            if a.access == Access::Offline && self.data.auto_verify.retry_failed {
+                countdown = true;
+            }
+            if self.data.auto_refresh_due(a, periodic, t)
+                && !self.reserved(&a.id)
+                && !self.tasks.busy(&a.id)
+            {
+                self.tasks.push(a.id.clone(), Job::AutoRefresh);
+                queued = true;
+            }
+        }
+        if queued {
+            self.pump();
+        }
+        queued || (countdown && matches!(self.page, 0 | 1))
     }
     pub fn tick(&mut self) -> bool {
         let t = now();
@@ -508,15 +555,7 @@ impl App {
                 self.notice_end = 0;
                 changed = true
             }
-            if self.data.refresh > 0 && t - self.last_sync >= self.data.refresh {
-                self.last_sync = t;
-                for k in 0..self.data.accounts.len() {
-                    if self.data.accounts[k].active() {
-                        self.enqueue(k, Job::Refresh)
-                    }
-                }
-                changed = true;
-            }
+            changed |= self.schedule_refresh(t);
             if t % 3 == 0 {
                 changed = true
             }
@@ -596,6 +635,7 @@ impl App {
         if key.0 == "interval" {
             form.auto_update = self.data.updates.automatic;
             form.taskbar_quota = self.data.taskbar_quota;
+            form.auto_verify = self.data.auto_verify;
         }
         self.form = Some(form);
         Ok(())
@@ -729,13 +769,18 @@ impl App {
             }
             return Ok(());
         }
-        if matches!(key, "autoUpdate" | "taskbarQuota") {
+        if matches!(
+            key,
+            "autoUpdate" | "taskbarQuota" | "retryFailed" | "verifyImported"
+        ) {
             if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
-                if key == "taskbarQuota" {
-                    f.taskbar_quota = !f.taskbar_quota;
-                } else {
-                    f.auto_update = !f.auto_update;
-                }
+                let flag = match key {
+                    "taskbarQuota" => &mut f.taskbar_quota,
+                    "retryFailed" => &mut f.auto_verify.retry_failed,
+                    "verifyImported" => &mut f.auto_verify.verify_imported,
+                    _ => &mut f.auto_update,
+                };
+                *flag = !*flag;
             }
             return Ok(());
         }
@@ -909,7 +954,11 @@ impl App {
             "files" => self.form(
                 ("files", 0),
                 "添加账号",
-                "选择文件后直接导入。首次刷新或切换时，Codex 会验证登录状态。",
+                if self.data.refresh > 0 && self.data.auto_verify.verify_imported {
+                    "选择文件后直接导入。带登录信息的账号将在下次检查额度时自动验证。"
+                } else {
+                    "选择文件后直接导入。手动刷新或切换实例时验证登录状态。"
+                },
                 "导入",
                 &[],
             )?,
@@ -1236,7 +1285,7 @@ impl App {
                 "保存设置",
                 &[
                     (
-                        "额度检查间隔（秒，至少 30 秒，0 表示手动）",
+                        "额度检查间隔（秒，至少 30 秒，填 0 关闭自动刷新与验证）",
                         self.data.refresh.to_string(),
                     ),
                     (
@@ -1543,6 +1592,7 @@ impl App {
                 };
                 let changed = settings != self.data.updates;
                 self.data.refresh = n;
+                self.data.auto_verify = form.auto_verify;
                 self.data.taskbar_quota = form.taskbar_quota;
                 self.data.updates = settings;
                 self.commit()?;

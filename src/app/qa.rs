@@ -77,6 +77,7 @@ impl App {
         for job in [
             Job::Login,
             Job::Refresh,
+            Job::AutoRefresh,
             Job::Redeem("demo".into()),
             message(false),
             message(true),
@@ -1265,6 +1266,123 @@ fn independent_windows_and_out_of_order_launches() {
 }
 
 #[test]
+fn automatic_verification_recovers_offline_accounts_and_stops_on_revocation() {
+    use crate::tests;
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let open =
+            || App::open(hwnd, Canvas::create(hwnd, 1120, 768).unwrap(), t.0.clone()).unwrap();
+        let mut a = open();
+        a.use_fixture_cli();
+        a.data.updates.automatic = false;
+        a.data.refresh = 3600;
+        a.data.accounts.push(tests::account(0));
+        let import = r#"{"email":"import@example.com","id_token":"demo","account_id":"team","access_token":"fake","refresh_token":"fixture"}"#;
+        a.import_accounts(transfer::parse_backup(import).unwrap())
+            .unwrap();
+        let homes: Vec<_> = a
+            .data
+            .accounts
+            .iter()
+            .map(|account| {
+                let home = account.home(&t.0);
+                fs::create_dir_all(&home).unwrap();
+                fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+                home
+            })
+            .collect();
+        fs::write(homes[0].join("fail-quota"), "").unwrap();
+        a.commit().unwrap();
+        a.data.auto_verify.verify_imported = false;
+        a.last_sync = now() - a.data.refresh;
+        a.tick();
+        wait(&mut a, App::idle);
+        assert_eq!(a.data.accounts[1].access, Access::Imported);
+        assert!(!homes[1].join("auth.json").exists());
+        let first = a.data.accounts[0].retry.unwrap();
+        assert_eq!(first.failures, 1);
+        assert!(a.notice.is_empty());
+        a.data.auto_verify.verify_imported = true;
+        a.last_sync = now() - a.data.refresh;
+        a.schedule_refresh(now());
+        wait(&mut a, App::idle);
+        assert!(a.data.accounts[1].active() && homes[1].join("auth.json").exists());
+        assert_eq!(a.data.accounts[0].retry.unwrap().at, first.at);
+        let cli = a.cli.take();
+        drop(a);
+
+        let mut a = open();
+        a.cli = cli;
+        let id = a.data.accounts[0].id.clone();
+        assert_eq!(a.data.accounts[0].retry.unwrap().at, first.at);
+        a.schedule_refresh(first.at - 1);
+        assert!(a.idle());
+        // Saturate all four slots, then turn off retries before this one starts.
+        let occupied = [0, 1, 2, 3].map(|i| {
+            a.tasks.push(format!("busy-{i}"), Job::Refresh).unwrap();
+            a.tasks.start().unwrap().ticket
+        });
+        a.schedule_refresh(first.at);
+        assert_eq!(
+            a.tasks.list(Kind::Refresh).last(),
+            Some((id.as_str(), false))
+        );
+        a.data.auto_verify.retry_failed = false;
+        for ticket in occupied {
+            a.tasks.finish(ticket);
+        }
+        a.pump();
+        assert!(a.idle());
+        assert_eq!(a.data.accounts[0].retry.unwrap().at, first.at);
+        a.data.auto_verify.retry_failed = true;
+        a.schedule_refresh(first.at);
+        a.schedule_refresh(first.at);
+        assert_eq!(a.tasks.list(Kind::Refresh).count(), 1);
+        wait(&mut a, App::idle);
+        let second = a.data.accounts[0].retry.unwrap();
+        assert_eq!(second.failures, 2);
+        assert!(second.at > first.at && a.notice.is_empty());
+
+        fs::remove_file(homes[0].join("fail-quota")).unwrap();
+        a.schedule_refresh(second.at);
+        wait(&mut a, App::idle);
+        let saved = a.db.read().unwrap();
+        let recovered = &saved.accounts[0];
+        assert!(recovered.active() && recovered.retry.is_none() && recovered.issue.is_empty());
+        assert_eq!(recovered.limit(true).unwrap().0, 91);
+        assert!(a.notice.is_empty());
+
+        // Even failures before starting a worker must not retry on every tick.
+        a.data.accounts[0].proxy = Some(uuid::Uuid::new_v4());
+        a.act(("refreshOne", 0));
+        let retry = a.data.accounts[0].retry.unwrap();
+        assert_eq!(retry.failures, 1);
+        a.schedule_refresh(retry.at);
+        a.schedule_refresh(retry.at + 1);
+        assert_eq!(a.data.accounts[0].retry.unwrap().failures, 2);
+        a.data.accounts[0].proxy = None;
+        a.act(("refreshOne", 0));
+        wait(&mut a, App::idle);
+        assert!(a.data.accounts[0].active() && a.data.accounts[0].retry.is_none());
+
+        fs::write(homes[0].join("expired-login"), "").unwrap();
+        a.data.accounts[0].refresh_failed(now() - 60);
+        a.schedule_refresh(now());
+        wait(&mut a, App::idle);
+        assert_eq!(a.data.accounts[0].access, Access::Reauthorize);
+        assert!(a.data.accounts[0].retry.is_none());
+        a.schedule_refresh(now() + 1800);
+        assert!(!a.tasks.contains(Kind::Refresh, &id));
+        drop(a);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+    }
+}
+
+#[test]
 fn tray_keeps_quota_timer_until_explicit_exit() {
     use crate::{tests, tray, APP};
     use windows::Win32::{
@@ -1294,6 +1412,13 @@ fn tray_keeps_quota_timer_until_explicit_exit() {
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join("mock-email"), &account.contact.email).unwrap();
         a.data.accounts.push(account);
+        // A pre-upgrade failure has no deadline. Recover it while in the tray.
+        let mut legacy = tests::account(1);
+        legacy.access = Access::Offline;
+        let legacy_home = legacy.home(&t.0);
+        fs::create_dir_all(&legacy_home).unwrap();
+        fs::write(legacy_home.join("mock-email"), &legacy.contact.email).unwrap();
+        a.data.accounts.push(legacy);
         a.commit().unwrap();
         let taskbar_created = a.tray.taskbar_created;
         assert_ne!(taskbar_created, 0);
@@ -1319,6 +1444,8 @@ fn tray_keeps_quota_timer_until_explicit_exit() {
         }
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert_eq!(saved.accounts[0].limit(true).unwrap().0, 91);
+        assert!(saved.accounts[1].active());
+        assert_eq!(saved.accounts[1].limit(true).unwrap().0, 91);
         assert!(!IsWindowVisible(hwnd).as_bool());
 
         send(

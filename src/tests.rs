@@ -43,6 +43,41 @@ pub(crate) fn account(i: usize) -> Account {
     a
 }
 #[test]
+fn automatic_verification_respects_access_settings_and_backoff() {
+    let mut m = Model::fresh();
+    let mut a = account(0);
+    let mut t = 10_000;
+    assert!(!m.auto_refresh_due(&a, false, t));
+    assert!(m.auto_refresh_due(&a, true, t));
+    for (i, delay) in [60, 300, 900, 1800, 1800].into_iter().enumerate() {
+        a.refresh_failed(t);
+        assert_eq!(a.access, Access::Offline);
+        assert_eq!(a.retry.unwrap().failures as usize, i + 1);
+        t += delay;
+        assert_eq!(a.retry.unwrap().at, t);
+        assert!(!m.auto_refresh_due(&a, true, t - 1));
+        assert!(m.auto_refresh_due(&a, false, t));
+    }
+    m.auto_verify.retry_failed = false;
+    assert!(!m.auto_refresh_due(&a, true, t));
+    a.access = Access::Imported;
+    assert!(!m.auto_refresh_due(&a, false, t));
+    assert!(m.auto_refresh_due(&a, true, t));
+    m.auto_verify.verify_imported = false;
+    assert!(!m.auto_refresh_due(&a, true, t));
+    m.auto_verify = AutoVerify::default();
+    for access in [Access::Pending, Access::Reauthorize] {
+        a.access = access;
+        assert!(!m.auto_refresh_due(&a, true, t));
+    }
+    m.refresh = 0;
+    for access in [Access::Verified, Access::Offline, Access::Imported] {
+        a.access = access;
+        assert!(!m.auto_refresh_due(&a, true, t));
+    }
+}
+
+#[test]
 fn exclusive_binding_and_reopen() {
     let t = Sandbox::new();
     let mut db = Store::open(&t.0).unwrap();
@@ -257,8 +292,22 @@ fn native_window_and_controls() {
         a.act(("interval", 0));
         snapshot(&mut a, "update-settings-ready");
         let quota = ("taskbarQuota", 0);
+        let retry = ("retryFailed", 0);
+        let imported = ("verifyImported", 0);
         let form = a.form.as_ref().unwrap();
         assert!(!form.taskbar_quota && form.auto_update);
+        assert!(form.auto_verify.retry_failed && form.auto_verify.verify_imported);
+        for (x, action) in [
+            (35., retry),
+            (110., retry),
+            (295., imported),
+            (356., imported),
+        ] {
+            assert_eq!(
+                a.canvas.which(form.rect.0 + x, form.rect.1 + 232.),
+                Some(action)
+            );
+        }
         for x in [35., 90.] {
             assert_eq!(
                 a.canvas.which(form.rect.0 + x, form.rect.1 + 196.),
@@ -266,18 +315,27 @@ fn native_window_and_controls() {
             );
         }
         a.act(quota);
+        a.act(retry);
+        a.act(imported);
+        assert!(a.data.auto_verify.retry_failed && a.data.auto_verify.verify_imported);
         assert!(a.form.as_ref().unwrap().taskbar_quota && !a.data.taskbar_quota);
         a.act(("back", 0));
         a.act(("interval", 0));
         assert!(!a.form.as_ref().unwrap().taskbar_quota);
+        assert!(a.form.as_ref().unwrap().auto_verify.retry_failed);
+        assert!(a.form.as_ref().unwrap().auto_verify.verify_imported);
+        a.act(retry);
         a.act(quota);
         snapshot(&mut a, "taskbar-quota-enabled");
         a.act(("submit", 0));
         assert!(a.data.taskbar_quota && a.updater.ready());
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert!(saved.taskbar_quota && saved.updates.automatic);
+        assert!(!saved.auto_verify.retry_failed && saved.auto_verify.verify_imported);
         a.act(("interval", 0));
         assert!(a.form.as_ref().unwrap().taskbar_quota);
+        assert!(!a.form.as_ref().unwrap().auto_verify.retry_failed);
+        a.act(imported);
         a.draw().unwrap();
         assert_eq!(a.canvas.which(872., 29.), Some(("caption", 0)));
         assert!(a.canvas.hits.iter().any(|(_, k)| *k == restart));
@@ -286,8 +344,11 @@ fn native_window_and_controls() {
         assert!(!a.updater.ready() && !a.updater.restart);
         assert!(!PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
         assert!(!a.data.updates.automatic && a.data.taskbar_quota);
+        assert!(!a.data.auto_verify.retry_failed && !a.data.auto_verify.verify_imported);
         a.dismiss();
         a.act(("interval", 0));
+        a.act(retry);
+        a.act(imported);
         snapshot(&mut a, "update-settings");
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
         a.act(quota);
@@ -427,6 +488,19 @@ fn native_window_and_controls() {
         a.data.units[0].stopped();
         a.data.units[1].stopped();
         let accounts = a.data.accounts.clone();
+        a.data.accounts[0].refresh_failed(now());
+        a.data.accounts[0].refresh_failed(now() - 28);
+        a.data.accounts[1].access = Access::Imported;
+        a.data.accounts[2].access = Access::Reauthorize;
+        snapshot(&mut a, "verification-workspace");
+        a.act(("nav", 1));
+        snapshot(&mut a, "verification-cards");
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("refreshOne", 0)));
+        a.act(("layout", 1));
+        snapshot(&mut a, "verification-list");
+        a.act(("layout", 0));
+        a.act(("nav", 0));
+        a.data.accounts = accounts.clone();
         a.data.accounts[6].quota.as_mut().unwrap().weekly_percentage = 0;
         a.data.accounts[8].quota.as_mut().unwrap().hourly_percentage = 30;
         a.act(("pick", 1));
@@ -647,6 +721,7 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     let mut db = Store::open(&t.0).unwrap();
     let mut m = db.read().unwrap();
     assert_eq!(m.refresh, 42);
+    assert!(m.auto_verify.retry_failed && m.auto_verify.verify_imported);
     assert!(!m.taskbar_quota);
     assert_eq!(m.owner(0), Some(0));
     assert_eq!(m.accounts[0].id, a.id);

@@ -1,5 +1,5 @@
 use crate::{
-    model::{TestSettings, DEFAULT_TEST_MODEL},
+    model::{AutoVerify, TestSettings, DEFAULT_TEST_MODEL},
     paint::*,
     upstream::{TEST_EFFORTS, TEST_MODELS},
 };
@@ -125,7 +125,7 @@ pub struct Entry {
     hwnd: HWND,
     rect: Rect,
 }
-const QUOTA_ROW_HEIGHT: f32 = 42.;
+const QUOTA_OPTIONS_HEIGHT: f32 = 78.;
 pub const AUTH_SIZE: (f32, f32) = (648., 534.);
 pub struct Form {
     pub mail_proxy: Option<(uuid::Uuid, String)>,
@@ -142,6 +142,7 @@ pub struct Form {
     model_picker: Option<HWND>,
     effort: &'static str,
     pub taskbar_quota: bool,
+    pub auto_verify: AutoVerify,
     pub auto_update: bool,
     other_prompt: String,
 }
@@ -205,6 +206,7 @@ impl Form {
             model_picker: None,
             effort: TestSettings::default_effort(DEFAULT_TEST_MODEL),
             taskbar_quota: false,
+            auto_verify: AutoVerify::default(),
             auto_update: false,
             other_prompt: String::new(),
         };
@@ -215,7 +217,7 @@ impl Form {
         }
         for (label, value) in items {
             if key.0 == "interval" && f.fields.len() == 1 {
-                y += QUOTA_ROW_HEIGHT;
+                y += QUOTA_OPTIONS_HEIGHT;
             }
             let multi = label.starts_with('*');
             let read = key.0 == "view";
@@ -728,7 +730,26 @@ impl Form {
             );
             c.hit(Rect(x + 49., y + 181., 278., 31.), quota);
 
-            let update_y = y + QUOTA_ROW_HEIGHT;
+            for (left, checked, key, label) in [
+                (
+                    27.,
+                    self.auto_verify.retry_failed,
+                    "retryFailed",
+                    "刷新失败后自动重试验证",
+                ),
+                (
+                    287.,
+                    self.auto_verify.verify_imported,
+                    "verifyImported",
+                    "自动验证已导入的账号",
+                ),
+            ] {
+                let action = (key, 0);
+                crate::view::check(c, x + left, y + 224., checked, action);
+                c.t(x + left + 26., y + 219., 222., label, 13, INK, true);
+                c.hit(Rect(x + left + 22., y + 217., 160., 31.), action);
+            }
+            let update_y = y + QUOTA_OPTIONS_HEIGHT;
             let opt = ("autoUpdate", 0);
             c.t(
                 x + 26.,

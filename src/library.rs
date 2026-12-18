@@ -68,13 +68,18 @@ fn plan_line(c: &Canvas, r: Rect, a: &Account, card: bool) {
         )
     }
 }
-fn credit(c: &mut Canvas, k: usize, a: &Account, x: f32, y: f32, card: bool) {
+fn credit(c: &mut Canvas, k: usize, a: &Account, x: f32, y: f32, card: bool, status: Verification) {
     let (label, fg) = match a.cards {
         _ if !a.active() => (
-            if matches!(a.access, Access::Pending | Access::Imported) {
-                "未同步"
-            } else {
-                "同步暂停"
+            match status {
+                Verification::Queued => "已排队",
+                Verification::Running => "验证中",
+                Verification::Retry => "等待重试",
+                Verification::NextCheck => "待自动验证",
+                Verification::Manual if matches!(a.access, Access::Pending | Access::Imported) => {
+                    "未同步"
+                }
+                Verification::Manual => "同步暂停",
             }
             .to_string(),
             SUB,
@@ -160,6 +165,7 @@ fn quota_pair(
     k: usize,
     card: bool,
     authorization: Option<&crate::app::Authorization>,
+    status: Verification,
 ) {
     let Rect(x, y, w, h) = r;
     if let Some(label) = authorization.and_then(|a| a.label()) {
@@ -175,14 +181,14 @@ fn quota_pair(
         let pending = a.access == Access::Pending;
         let imported = a.access == Access::Imported;
         let retry = a.access.retryable();
-        let (bg, fg) = if pending || imported {
+        let (bg, fg) = if pending || imported || status.busy() {
             (LIGHT, TAB)
         } else {
             (0xfff3e6, WARN)
         };
         c.fill(r, bg, 9.);
         c.glyph(
-            if imported {
+            if imported || status.busy() {
                 "refresh"
             } else if pending {
                 "globe"
@@ -194,41 +200,39 @@ fn quota_pair(
             16.,
             fg,
         );
+        let countdown;
+        let (title, detail) = match status {
+            Verification::Retry => {
+                countdown = retry_countdown(a, now());
+                if card {
+                    (status.label(a), countdown.as_str())
+                } else {
+                    (countdown.as_str(), "")
+                }
+            }
+            Verification::NextCheck if !card => ("已导入 · 待自动验证", ""),
+            Verification::NextCheck => ("已导入", status.label(a)),
+            Verification::Running => (status.label(a), "正在核对身份并同步额度"),
+            Verification::Queued => (status.label(a), "前面的任务完成后开始验证"),
+            Verification::Manual if pending => ("尚未授权", "首次授权后同步套餐与额度"),
+            Verification::Manual if imported => ("已导入", "刷新或切换实例时验证并同步额度"),
+            Verification::Manual if retry => ("刷新失败", "自动重试已关闭，可手动重试"),
+            Verification::Manual => ("授权已失效", "唤醒和测智已暂停"),
+        };
         c.t(
             x + 33.,
             y + 7.,
-            w - 125.,
-            if imported {
-                "已导入"
-            } else if pending {
-                "尚未授权"
-            } else if a.access == Access::Offline {
-                "刷新失败"
-            } else {
-                "授权已失效"
-            },
+            w - if card { 45. } else { 125. },
+            title,
             13,
             fg,
             true,
         );
         if card {
-            c.t(
-                x + 12.,
-                y + 30.,
-                w - 24.,
-                if imported {
-                    "刷新或切换实例时验证并同步额度"
-                } else if pending {
-                    "首次授权后同步套餐与额度"
-                } else if retry {
-                    "暂时无法同步，稍后可重试"
-                } else {
-                    "唤醒和测智已暂停"
-                },
-                12,
-                SUB,
-                false,
-            )
+            c.t(x + 12., y + 30., w - 24., detail, 12, SUB, false)
+        }
+        if status.busy() {
+            return;
         }
         let (bx, by) = if card {
             (x + 12., y + 54.)
@@ -246,7 +250,9 @@ fn quota_pair(
             bx + 19.,
             by,
             64.,
-            if retry {
+            if a.access == Access::Offline {
+                "立即重试"
+            } else if retry {
                 "刷新验证"
             } else if pending {
                 "立即授权"
@@ -338,6 +344,7 @@ fn quota_pair(
 }
 pub struct Library<'a> {
     pub ids: &'a [usize],
+    pub tasks: &'a Tasks,
     pub authorizations: &'a std::collections::HashMap<String, crate::app::Authorization>,
     pub selected: &'a std::collections::HashSet<usize>,
     pub filter: usize,
@@ -429,6 +436,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
 fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     let Library {
         ids,
+        tasks,
         authorizations,
         selected: sel,
         filter,
@@ -589,6 +597,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
             continue;
         }
         let a = &m.accounts[k];
+        let status = Verification::for_account(m, a, tasks);
         let selected = sel.contains(&k);
         let r = Rect(
             x,
@@ -640,14 +649,15 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
                 k,
                 true,
                 authorizations.get(&a.id),
+                status,
             );
             c.fill(Rect(x + 16., y + 178., cw - 32., 1.), LINE, 0.);
             assignment(c, m, k, x + 16., y + 190., cw - 122.);
-            credit(c, k, a, x + cw - 16., y + 190., true)
+            credit(c, k, a, x + cw - 16., y + 190., true, status)
         } else {
             let split = x + width * 0.34;
             assignment(c, m, k, x + 15., y + 35., width * 0.34 - 118.);
-            credit(c, k, a, split - 16., y + 35., false);
+            credit(c, k, a, split - 16., y + 35., false, status);
             plan_line(c, Rect(split, y + 12., 166., 43.), a, false);
             let qx = split + 177.;
             quota_pair(
@@ -662,6 +672,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
                 k,
                 false,
                 authorizations.get(&a.id),
+                status,
             )
         }
     }
