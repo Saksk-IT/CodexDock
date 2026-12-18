@@ -469,18 +469,28 @@ async fn run_test(
     Ok(text)
 }
 
+pub(crate) struct Resume<'a> {
+    pub session: &'a crate::launch::Session,
+    pub prompt: &'a str,
+    pub trace: crate::diagnostics::recovery::Trace,
+}
+
 // Run one turn in the original project while the desktop/interactive CLI is
 // closed. Never put user prompts on a command line or in diagnostic output.
 pub(crate) async fn resume(
     exe: &Path,
     root: &Path,
     unit: &crate::model::Unit,
-    session: &crate::launch::Session,
+    request: Resume<'_>,
     route: Option<Route>,
-    prompt: &str,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<crate::model::RecoveryResult> {
     use crate::model::RecoveryResult;
+    let Resume {
+        session,
+        prompt,
+        trace,
+    } = request;
     let home = unit.home(root);
     let lease = Lease::open_for(route, Some(unit.number)).await?;
     let id = session.thread.to_string();
@@ -489,10 +499,18 @@ pub(crate) async fn resume(
         "没有待续跑的任务"
     );
     crate::launch::ensure_closed(&home)?;
-    ensure!(
-        crate::launch::Session::inspect(unit, root).as_ref() == Ok(session),
-        "会话已变化，未发送提示词"
-    );
+    match crate::launch::Session::inspect(unit, root) {
+        Ok(current) if &current == session => {}
+        result => {
+            recovery!(
+                trace,
+                "skip",
+                "续跑前复查未通过 · {} · 未发送提示词",
+                result.err().unwrap_or("会话或轮次已变化")
+            );
+            return Ok(RecoveryResult::Failed);
+        }
+    }
     if cancel.try_recv().is_ok() {
         return Ok(RecoveryResult::Cancelled);
     }
@@ -508,29 +526,72 @@ pub(crate) async fn resume(
             cmd.arg("--skip-git-repo-check");
         }
     }
-    let mut child = cmd.arg(&id).arg("-").spawn()?;
+    let mut child = cmd.arg(&id).arg("-").spawn().inspect_err(|e| {
+        recovery!(
+            trace,
+            "error",
+            "无法启动后台 CLI · 系统错误码 {}",
+            e.raw_os_error().unwrap_or_default()
+        );
+    })?;
+    recovery!(
+        trace,
+        "resume",
+        "会话复查通过，已启动后台 CLI · PID {}",
+        child.id().unwrap_or_default()
+    );
     let mut output = BufReader::new(child.stdout.take().context("无法读取续跑结果")?).lines();
     let mut input = child.stdin.take().context("无法写入续跑请求")?;
     let result = async {
         input.write_all(prompt.as_bytes()).await?;
         drop(input);
+        recovery!(trace, "prompt", "续跑提示词已交给 CLI，等待确认原会话");
         let mut matched = false;
         let mut complete = false;
         while let Some(line) = output.next_line().await? {
-            let event: Value = serde_json::from_str(&line)?;
+            let event: Value = serde_json::from_str(&line).inspect_err(|_| {
+                recovery!(trace, "error", "CLI 返回了无法解析的事件");
+            })?;
             match event["type"].as_str() {
                 Some("thread.started") => {
-                    ensure!(event["thread_id"] == id, "续跑会话不匹配");
+                    if event["thread_id"] != id {
+                        recovery!(trace, "error", "CLI 返回的会话与原会话不匹配，已停止");
+                        return Ok(RecoveryResult::Failed);
+                    }
                     matched = true;
+                    recovery!(trace, "resume", "已核对原会话，等待本轮任务完成");
                 }
                 Some("turn.completed") => complete = matched,
-                Some("turn.failed") => return Ok(RecoveryResult::Failed),
+                Some("turn.failed") => {
+                    let reason = event["error"]["message"].as_str().unwrap_or_default();
+                    recovery!(
+                        trace,
+                        "error",
+                        "CLI 报告任务失败 · {}",
+                        crate::diagnostics::category(reason)
+                    );
+                    return Ok(RecoveryResult::Failed);
+                }
                 _ => {}
             }
         }
-        Ok(if child.wait().await?.success() && complete {
+        let status = child.wait().await?;
+        Ok(if status.success() && complete {
             RecoveryResult::Completed
         } else {
+            recovery!(
+                trace,
+                "error",
+                "CLI 退出码 {} · {}",
+                status.code().unwrap_or(-1),
+                if !matched {
+                    "未确认原会话"
+                } else if !complete {
+                    "未收到任务完成事件"
+                } else {
+                    "进程异常退出"
+                }
+            );
             RecoveryResult::Failed
         })
     };

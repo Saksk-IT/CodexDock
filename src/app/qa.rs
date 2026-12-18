@@ -283,6 +283,7 @@ impl App {
             "editResumePrompt",
             "copyRulePrompt",
             "viewCandidates",
+            "recoveryLog",
             "refresh",
         ] {
             assert!(has(self, (key, 0)), "{key}");
@@ -306,6 +307,51 @@ impl App {
         });
         snapshot(self, "automation-active");
         self.data.units = previous;
+        self.click_visible(("recoveryLog", 0));
+        assert!(self.recovery_log.is_empty());
+        snapshot(self, "recovery-empty");
+        let mut log = String::new();
+        for (second, event) in [
+            "trigger unit=2 run=42 定时刷新 · 5 小时剩余 0%（阈值 5%） · 周剩余 42%（阈值 10%）",
+            "candidate unit=2 run=42 开始核验备用账号 · 核验任务 #43 · 5 小时 94% · 周 82%",
+            "verified unit=2 run=42 备用账号身份和额度复核通过 · 5 小时 94% · 周 82%",
+            "session unit=2 run=42 检查桌面版当前本地会话和同一实例的其他会话",
+            "close unit=2 run=42 确认任务因额度中断，准备关闭原实例",
+            "switch unit=2 run=42 已切换到核验通过的备用账号",
+            "prompt unit=2 run=42 续跑提示词已交给 CLI，等待确认原会话",
+            "resume unit=2 run=42 已核对原会话，等待本轮任务完成",
+            "resumed unit=2 run=42 原会话本轮任务已完成",
+            "restart unit=2 run=42 正在重新打开桌面版实例",
+            "reopened unit=2 run=42 实例已重新打开 · 已换号并续跑完成",
+            "trigger unit=1 run=46 定时刷新 · 5 小时剩余 0%（阈值 5%） · 周剩余 65%（阈值 10%）",
+            "candidate unit=1 run=46 开始核验备用账号 · 核验任务 #47 · 5 小时 96% · 周 86%",
+            "verified unit=1 run=46 备用账号身份和额度复核通过 · 5 小时 96% · 周 86%",
+            "session unit=1 run=46 检查桌面版当前本地会话和同一实例的其他会话",
+            "skip unit=1 run=46 其他会话也因额度中断，本轮未换号",
+        ]
+        .iter()
+        .enumerate()
+        {
+            log.push_str(&format!(
+                "2026-12-18T10:21:{second:02}.000+08:00 v0.4.14 pid=51 recovery.{event}\r\n"
+            ));
+        }
+        fs::write(self.root.join("logs/CodexDock.recovery.log"), log).unwrap();
+        self.click_visible(("recoveryLog", 0));
+        snapshot(self, "recovery-log");
+        assert_eq!(self.recovery_log.len(), 16);
+        assert!(self.sheet_end > 0. && has(self, ("exportLog", 0)));
+        self.scroll_by(1000.);
+        snapshot(self, "recovery-log-scrolled");
+        self.click_visible(("back", 0));
+        assert!(self.recovery_log.is_empty());
+        self.act(("scope", 1));
+        self.act(("recoveryLog", 0));
+        assert_eq!(self.recovery_log.len(), 5);
+        assert!(self.recovery_log.iter().all(|e| e.unit == 1));
+        self.dismiss();
+        self.act(("scope", 0));
+        self.draw().unwrap();
         self.click_visible(("recoveryMode", 0));
         assert!(!self.data.global.auto_resume && !self.data.global.quota_alert);
         self.act(("viewCandidates", 0));
@@ -1419,19 +1465,50 @@ fn automatic_switch_resumes_once_with_the_verified_account() {
         );
         return;
     }
-    exercise_automatic_switch(InstanceLaunchMode::Cli, RecoveryResult::Completed);
-    exercise_automatic_switch(InstanceLaunchMode::App, RecoveryResult::Completed);
-    exercise_automatic_switch(InstanceLaunchMode::Cli, RecoveryResult::Cancelled);
-    exercise_automatic_switch(InstanceLaunchMode::Cli, RecoveryResult::Switched);
+    let logs = tests::Sandbox::new();
+    recovery::init_isolated(&logs.0);
+    for (mode, expected) in [
+        (InstanceLaunchMode::Cli, RecoveryResult::Completed),
+        (InstanceLaunchMode::App, RecoveryResult::Completed),
+        (InstanceLaunchMode::Cli, RecoveryResult::Cancelled),
+        (InstanceLaunchMode::Cli, RecoveryResult::Switched),
+        (InstanceLaunchMode::Cli, RecoveryResult::Failed),
+    ] {
+        exercise_automatic_switch(mode, expected, &logs.0);
+    }
+    let report = logs.0.join("report.log");
+    crate::diagnostics::export(&logs.0, &report).unwrap();
+    let data = fs::read_to_string(report).unwrap();
+    assert!(
+        data.contains("recovery.trigger")
+            && data.contains("recovery.reopened")
+            && data.contains("instance.begin")
+    );
+    for secret in [
+        "@example.com",
+        "access_token",
+        "untrusted-response",
+        "续跑测试",
+        "请检查上次已完成的工作",
+        "auth.json",
+        "rollout-test-",
+    ] {
+        assert!(!data.contains(secret));
+    }
 }
 
-fn exercise_automatic_switch(mode: InstanceLaunchMode, expected: RecoveryResult) {
+fn exercise_automatic_switch(
+    mode: InstanceLaunchMode,
+    expected: RecoveryResult,
+    logs: &std::path::Path,
+) {
     use crate::tests;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use rusqlite::{params, Connection};
     use serde_json::json;
     use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
     let t = tests::Sandbox::new();
+    let previous = recovery::history(logs, None).unwrap().len();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
         let hwnd = crate::create_window().unwrap();
@@ -1531,6 +1608,31 @@ fn exercise_automatic_switch(mode: InstanceLaunchMode, expected: RecoveryResult)
             wait(a, |a| a.tasks.idle() || a.operating());
             a.schedule_recovery();
         };
+        if mode == InstanceLaunchMode::App {
+            a.job_error(
+                100,
+                Kind::Refresh,
+                &a.data.accounts[0].id.clone(),
+                anyhow::anyhow!("HTTP 401 fake@example.com untrusted-response"),
+            );
+            let entries = recovery::history(logs, None).unwrap();
+            assert_eq!(entries[0].event, "error");
+            assert!(entries[0].message.contains("auth"));
+            let allowed = [a.data.accounts[1].allowed, a.data.accounts[2].allowed];
+            a.data.accounts[1].allowed = Some(false);
+            a.data.accounts[2].allowed = Some(false);
+            refresh(&mut a);
+            for _ in 0..4 {
+                assert!(!a.schedule_recovery());
+            }
+            let entries = recovery::history(logs, None).unwrap();
+            assert_eq!(entries[0].event, "wait");
+            assert!(entries[0].message.contains("没有符合条件的备用账号"));
+            assert_eq!(entries[1].event, "trigger");
+            assert_eq!(a.data.units[0].profile.last_pid, pid);
+            a.data.accounts[1].allowed = allowed[0];
+            a.data.accounts[2].allowed = allowed[1];
+        }
         refresh(&mut a);
         // First candidate fails fresh verification. A live turn still protects
         // the original window after a second candidate has been found.
@@ -1542,6 +1644,42 @@ fn exercise_automatic_switch(mode: InstanceLaunchMode, expected: RecoveryResult)
         assert!(!home.join("resume.proof").exists());
         assert_eq!(a.data.accounts[1].allowed, Some(false));
         fs::write(&file, record("task_complete")).unwrap();
+        if mode == InstanceLaunchMode::App {
+            let other = uuid::Uuid::new_v4();
+            let sibling = home
+                .join("sessions")
+                .join(format!("rollout-test-{other}.jsonl"));
+            fs::write(&sibling, record("task_complete")).unwrap();
+            db.execute(
+                "INSERT INTO threads VALUES(?,0,?,?,?,?,'其他会话')",
+                params![
+                    other.to_string(),
+                    dir.to_string_lossy(),
+                    sibling.to_string_lossy(),
+                    now(),
+                    source
+                ],
+            )
+            .unwrap();
+            refresh(&mut a);
+            wait(&mut a, |a| {
+                a.idle() && matches!(a.data.units[0].recovery_check, RecoveryCheck::Waiting(_))
+            });
+            assert_eq!(a.data.units[0].profile.last_pid, pid);
+            assert_eq!(a.data.account(0), Some(0));
+            assert!(!home.join("resume.proof").exists());
+            let entries = recovery::history(logs, None).unwrap();
+            assert_eq!(entries[0].event, "skip");
+            assert!(entries[0].message.contains("其他会话也因额度中断"));
+            db.execute(
+                "UPDATE threads SET archived=1 WHERE id=?",
+                [other.to_string()],
+            )
+            .unwrap();
+        }
+        if expected == RecoveryResult::Failed {
+            fs::write(home.join("fail-resume"), "").unwrap();
+        }
         a.act(("checkSession", 0));
         wait(&mut a, |a| a.session_check.is_none());
         let preview = a.session_preview.as_ref().unwrap();
@@ -1552,8 +1690,14 @@ fn exercise_automatic_switch(mode: InstanceLaunchMode, expected: RecoveryResult)
             "上一轮已完成"
         }));
         refresh(&mut a);
-        assert_eq!(a.data.units[0].recovery_check, RecoveryCheck::Pending);
+        assert!(matches!(
+            a.data.units[0].recovery_check,
+            RecoveryCheck::Pending { .. }
+        ));
         assert!(a.operations.is_empty());
+        for _ in 0..3 {
+            assert!(!a.schedule_recovery());
+        }
         a.dismiss();
         assert!(a.session_preview.is_none() && !home.join("resume.proof").exists());
         if interrupted {
@@ -1612,6 +1756,50 @@ fn exercise_automatic_switch(mode: InstanceLaunchMode, expected: RecoveryResult)
         );
         assert_ne!(saved.units[0].profile.last_pid, pid);
         assert!(launch::running(&saved.units[0]).unwrap());
+        let mut entries = recovery::history(logs, None).unwrap();
+        entries.truncate(entries.len() - previous);
+        assert!(entries
+            .iter()
+            .any(|e| e.event == "skip" && e.message.contains("任务进行中")));
+        assert!(entries.iter().any(|e| e.event == "retry"));
+        assert_eq!(entries[0].event, "reopened");
+        assert!(entries[0].message.contains(expected.label()));
+        let ticket = entries[0].ticket;
+        let mut run = entries
+            .iter()
+            .filter(|e| e.ticket == ticket)
+            .collect::<Vec<_>>();
+        run.reverse();
+        let count = |event| run.iter().filter(|e| e.event == event).count();
+        assert_eq!(run[0].event, "trigger");
+        assert!(run.iter().all(|e| e.unit == a.data.units[0].number));
+        for kind in [
+            "candidate",
+            "verified",
+            "session",
+            "close",
+            "restart",
+            "reopened",
+            "wait",
+        ] {
+            assert_eq!(count(kind), 1, "{kind}");
+        }
+        assert_eq!(count("prompt"), usize::from(interrupted));
+        assert_eq!(
+            count("resumed"),
+            usize::from(expected == RecoveryResult::Completed)
+        );
+        assert_eq!(count("cancel") > 0, expected == RecoveryResult::Cancelled);
+        assert_eq!(count("error") > 0, expected == RecoveryResult::Failed);
+        if expected == RecoveryResult::Failed {
+            assert!(run.iter().any(|e| e.message.contains("rate_limited")));
+        }
+        let text = entries
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<String>();
+        assert!(!text.contains(&thread.to_string()) && !text.contains(&turn.to_string()));
+        assert!(!text.contains(&*t.0.to_string_lossy()));
         fs::remove_file(home.join("mock-launch")).unwrap();
         wait(&mut a, |a| !launch::running(&a.data.units[0]).unwrap());
         drop(a);

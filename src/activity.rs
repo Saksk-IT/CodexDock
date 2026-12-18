@@ -371,7 +371,7 @@ pub(super) fn test_history(
     end
 }
 
-fn scrollbar(c: &Canvas, body: Rect, offset: f32, end: f32) {
+pub(super) fn scrollbar(c: &Canvas, body: Rect, offset: f32, end: f32) {
     if end > 0. {
         let thumb = (body.3 * body.3 / (body.3 + end)).max(25.);
         let pos = body.1 + offset / end * (body.3 - thumb);

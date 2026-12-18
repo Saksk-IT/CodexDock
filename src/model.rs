@@ -450,8 +450,17 @@ impl Rule {
 pub enum RecoveryCheck {
     #[default]
     Idle,
-    Pending,
+    Pending {
+        ticket: u64,
+        wait: Option<&'static str>,
+    },
     Waiting(&'static str),
+}
+
+impl RecoveryCheck {
+    pub fn pending(ticket: u64) -> Self {
+        Self::Pending { ticket, wait: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

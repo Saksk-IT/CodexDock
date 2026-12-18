@@ -887,6 +887,14 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::RecoveryLog => {
+                    self.sheet_end = automation::history(
+                        c,
+                        &self.recovery_log,
+                        self.scope.map(|i| m.units[i].number),
+                        &mut self.sheet,
+                    );
+                }
                 Popup::CheckSession(i) => {
                     automation::check_session(
                         c,

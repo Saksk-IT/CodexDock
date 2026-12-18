@@ -53,6 +53,10 @@ impl FailureKind {
     }
 }
 
+struct Automatic {
+    rule: Rule,
+    trace: Trace,
+}
 pub struct Operation {
     pub title: &'static str,
     pub target: Option<String>, // None for stop and release.
@@ -62,7 +66,7 @@ pub struct Operation {
     retry_after: Option<std::time::Instant>,
     previous: Option<String>,
     restore: Option<String>,
-    automatic: Option<Rule>,
+    automatic: Option<Automatic>,
     session: Option<launch::Session>,
     pub run: bool,
     pub requested_close: bool,
@@ -76,12 +80,15 @@ impl Operation {
     pub fn cancel_resume(&mut self) {
         if let Phase::Resuming(_, cancel) = &mut self.phase {
             if let Some(tx) = cancel.take() {
+                if let Some(auto) = &self.automatic {
+                    recovery!(auto.trace, "cancel", "用户请求停止续跑");
+                }
                 let _ = tx.send(());
             }
         }
     }
-    pub fn automatic(&self) -> bool {
-        self.automatic.is_some()
+    fn trace(&self) -> Option<Trace> {
+        self.automatic.as_ref().map(|auto| auto.trace)
     }
     pub fn force_action(&self) -> Option<&'static str> {
         if self.failure().is_none() || self.release || self.step() < 3 {
@@ -151,13 +158,23 @@ impl Operation {
     pub fn reserves(&self, id: &str) -> bool {
         self.failure().is_none() && self.accounts().any(|a| a == id)
     }
-    fn close(app: &App, i: usize, force: bool, automatic: bool) -> Phase {
+    fn close(app: &App, i: usize, force: bool, trace: Option<Trace>) -> Phase {
         let unit = app.data.units[i].clone();
         let root = app.root.clone();
         let (tx, rx) = channel();
         app.runtime.spawn_blocking(move || {
             let close = || -> Result<CloseOutcome> {
-                let session = if automatic {
+                let session = if let Some(trace) = trace {
+                    recovery!(
+                        trace,
+                        "session",
+                        "检查{}和同一实例的其他会话",
+                        if unit.profile.launch_mode == InstanceLaunchMode::App {
+                            "桌面版当前本地会话"
+                        } else {
+                            "当前项目最近的 CLI 会话"
+                        }
+                    );
                     let session = match launch::Session::inspect(&unit, &root) {
                         Ok(session) => session,
                         Err(note) => return Ok(CloseOutcome::Skipped(note)),
@@ -168,6 +185,16 @@ impl Operation {
                     if !launch::running(&unit)? {
                         return Ok(CloseOutcome::Skipped("原实例已退出"));
                     }
+                    recovery!(
+                        trace,
+                        "close",
+                        "{}，准备关闭原实例",
+                        if session.interrupted {
+                            "确认任务因额度中断"
+                        } else {
+                            "上一轮已完成，仅换号"
+                        }
+                    );
                     Some(session)
                 } else {
                     None
@@ -185,6 +212,18 @@ impl Operation {
         let root = app.root.clone();
         let cli = app.cli.clone().context("未找到 Codex")?;
         let route = app.data.route(unit.launch_proxy())?;
+        if let Some(trace) = self.trace() {
+            recovery!(
+                trace,
+                "restart",
+                "正在重新打开{}",
+                if unit.profile.launch_mode == InstanceLaunchMode::App {
+                    "桌面版实例"
+                } else {
+                    "CLI 实例"
+                }
+            );
+        }
         let (tx, rx) = channel();
         app.runtime.spawn(async move {
             let _ = tx.send(launch::start(&unit, &account, &root, &cli, route).await);
@@ -218,10 +257,11 @@ impl Operation {
                         && app.data.identity_owner(k).is_none_or(|o| o == i),
                     "账号归属已发生变化"
                 );
-                if let Some(rule) = &self.automatic {
+                if let Some(Automatic { rule, trace }) = &self.automatic {
                     // A refresh can be stale by the time verification finishes.
                     // Do not touch a live instance if either side no longer fits.
                     if unit.profile.last_pid.is_none() {
+                        recovery!(*trace, "skip", "原实例已退出，取消换号");
                         app.data.units[i].recovery_check = RecoveryCheck::Idle;
                         return Ok(true);
                     }
@@ -232,21 +272,37 @@ impl Operation {
                             .account(i)
                             .is_some_and(|old| rule.should_switch(&app.data.accounts[old]))
                     {
+                        recovery!(*trace, "skip", "设置、额度或实例状态已变化，取消换号");
                         app.data.units[i].recovery_check =
                             RecoveryCheck::Waiting("设置或额度已变化");
                         return Ok(true);
                     }
                     if !app.data.accounts[k].eligible(rule) {
-                        app.data.units[i].recovery_check = RecoveryCheck::Pending;
+                        let a = &app.data.accounts[k];
+                        recovery!(
+                            *trace,
+                            "retry",
+                            "备用账号不再符合条件，重新选择 · 5 小时 {} · 周 {}",
+                            Percent(a.limit(false).map(|x| x.0)),
+                            Percent(a.limit(true).map(|x| x.0))
+                        );
+                        app.data.units[i].recovery_check = RecoveryCheck::pending(trace.ticket);
                         return Ok(true);
                     }
+                    recovery!(
+                        *trace,
+                        "verified",
+                        "备用账号身份和额度复核通过 · 5 小时 {} · 周 {}",
+                        Percent(app.data.accounts[k].limit(false).map(|x| x.0)),
+                        Percent(app.data.accounts[k].limit(true).map(|x| x.0))
+                    );
                     app.data.route(unit.launch_proxy())?;
                 }
                 // The worker rechecks the receipt and the actual profile on
                 // each attempt. Never abort verification on an obsolete PID.
                 if self.force || unit.profile.last_pid.is_some() {
                     self.requested_close = true;
-                    self.phase = Self::close(app, i, self.force, self.automatic());
+                    self.phase = Self::close(app, i, self.force, self.trace());
                 } else {
                     self.phase = Phase::Binding;
                 }
@@ -258,6 +314,9 @@ impl Operation {
                     Ok(result) => match result? {
                         CloseOutcome::Closed(session) => self.session = session,
                         CloseOutcome::Skipped(note) => {
+                            if let Some(trace) = self.trace() {
+                                recovery!(trace, "skip", "{}，本轮未换号", note);
+                            }
                             app.data.units[i].recovery_check = RecoveryCheck::Waiting(note);
                             return Ok(true);
                         }
@@ -267,6 +326,9 @@ impl Operation {
                 // The snapshot here can still refer to a recycled PID.
                 app.data.units[i].stopped();
                 app.commit()?;
+                if let Some(trace) = self.trace() {
+                    recovery!(trace, "switch", "原实例已关闭，准备切换绑定");
+                }
                 if self.release {
                     self.phase = Phase::Releasing(std::time::Instant::now());
                     return Ok(false);
@@ -303,7 +365,7 @@ impl Operation {
                 );
                 ensure!(!launch::running(unit)?, "请先退出原实例");
                 let cli = app.cli.clone().context("未找到 Codex")?;
-                if let Some(rule) = &self.automatic {
+                if let Some(Automatic { rule, .. }) = &self.automatic {
                     ensure!(
                         self.session.is_some() && app.data.accounts[k].eligible(rule),
                         "备用账号额度已变化，已保留原绑定"
@@ -318,10 +380,13 @@ impl Operation {
                 app.db
                     .bind(&app.root, &mut app.data, i, Some(k), self.run)?;
                 app.sync_quotas();
+                if let Some(trace) = self.trace() {
+                    recovery!(trace, "switch", "已切换到核验通过的备用账号");
+                }
                 if !self.run {
                     return Ok(true);
                 }
-                if let (Some(session), Some(rule)) = (
+                if let (Some(session), Some(Automatic { rule, trace })) = (
                     self.session.as_ref().filter(|s| s.interrupted),
                     &self.automatic,
                 ) {
@@ -339,6 +404,8 @@ impl Operation {
                     });
                     app.commit()?;
                     if send {
+                        let trace = *trace;
+                        recovery!(trace, "resume", "已保存防重发记录，准备核对原会话并续跑");
                         let (tx, rx) = channel();
                         let (cancel, stop) = tokio::sync::oneshot::channel();
                         let unit = app.data.units[i].clone();
@@ -346,14 +413,28 @@ impl Operation {
                         let session = session.clone();
                         let prompt = rule.prompt.clone();
                         app.runtime.spawn(async move {
-                            let result =
-                                codex::resume(&cli, &root, &unit, &session, route, &prompt, stop)
-                                    .await;
-                            let _ = tx.send(result.unwrap_or(RecoveryResult::Failed));
+                            let request = codex::Resume {
+                                session: &session,
+                                prompt: &prompt,
+                                trace,
+                            };
+                            let result = codex::resume(&cli, &root, &unit, request, route, stop)
+                                .await
+                                .unwrap_or_else(|err| {
+                                    recovery!(
+                                        trace,
+                                        "error",
+                                        "后台续跑出错 · {}",
+                                        crate::diagnostics::failure(&err)
+                                    );
+                                    RecoveryResult::Failed
+                                });
+                            let _ = tx.send(result);
                         });
                         self.phase = Phase::Resuming(rx, Some(cancel));
                         return Ok(false);
                     }
+                    recovery!(*trace, "cancel", "设置已变化，未发送提示词");
                 }
                 self.start(app, i, k)?;
             }
@@ -363,6 +444,23 @@ impl Operation {
                     Err(TryRecvError::Empty) => return Ok(false),
                     Err(_) => RecoveryResult::Unconfirmed,
                 };
+                if let Some(trace) = self.trace() {
+                    match result {
+                        RecoveryResult::Completed => {
+                            recovery!(trace, "resumed", "原会话本轮任务已完成")
+                        }
+                        RecoveryResult::Unconfirmed => {
+                            recovery!(trace, "unknown", "未收到续跑结果，不自动重发")
+                        }
+                        RecoveryResult::Failed => {
+                            recovery!(trace, "error", "续跑未完成，不自动重发")
+                        }
+                        RecoveryResult::Cancelled => {
+                            recovery!(trace, "cancel", "已停止续跑，不自动重发")
+                        }
+                        RecoveryResult::Switched => {}
+                    }
+                }
                 ensure!(
                     unit.profile.bind_account_id == self.target,
                     "续跑期间账号已变化"
@@ -431,6 +529,9 @@ impl Operation {
                             .bind(&app.root, &mut app.data, i, previous, false)
                             .with_context(|| format!("{err} 无法安全还原，已保留新绑定"))?;
                         app.sync_quotas();
+                        if let Some(trace) = self.trace() {
+                            recovery!(trace, "rollback", "窗口重开失败，已恢复原绑定");
+                        }
                         let detail = format!("{err} 已恢复原绑定。");
                         return Err(err.context(detail));
                     }
@@ -469,6 +570,13 @@ impl App {
                 || op.target.is_some() && unit.profile.bind_account_id == op.target,
             "账号绑定已变化，请回到工作台重新选择"
         );
+        if let Some(trace) = op.trace() {
+            recovery!(
+                trace,
+                "retry",
+                "用户选择手动重试实例操作，不会自动重新发送提示词"
+            );
+        }
         diagnostic!(
             "instance.retry",
             unit = unit.number,
@@ -518,7 +626,7 @@ impl App {
         k: usize,
         run: bool,
         force: bool,
-        automatic: Option<Rule>,
+        automatic: Option<Automatic>,
     ) -> Result<()> {
         self.check_unit(i)?;
         let u = &self.data.units[i];
@@ -561,6 +669,16 @@ impl App {
             .tasks
             .push(a.id.clone(), Job::Verify)
             .context("此账号正在校验")?;
+        if let Some(auto) = &automatic {
+            recovery!(
+                auto.trace,
+                "candidate",
+                "开始核验备用账号 · 核验任务 #{} · 5 小时 {} · 周 {}",
+                ticket,
+                Percent(a.limit(false).map(|x| x.0)),
+                Percent(a.limit(true).map(|x| x.0))
+            );
+        }
         diagnostic!(
             "instance.begin",
             unit = u.number,
@@ -596,20 +714,42 @@ impl App {
         Ok(())
     }
     pub(super) fn schedule_recovery(&mut self) -> bool {
-        if self.updater.restart
-            || self
-                .form
-                .as_ref()
-                .is_some_and(|f| !matches!(f.key.0, "view" | "interval"))
-        {
-            return false;
-        }
+        let editing = self
+            .form
+            .as_ref()
+            .is_some_and(|f| !matches!(f.key.0, "view" | "interval"));
         let mut changed = false;
         for i in 0..self.data.units.len() {
             let unit = &self.data.units[i];
-            if unit.recovery_check != RecoveryCheck::Pending
-                || self.operations.contains_key(&unit.profile.id)
-            {
+            let RecoveryCheck::Pending { ticket, wait } = unit.recovery_check else {
+                continue;
+            };
+            let trace = Trace {
+                unit: unit.number,
+                ticket,
+            };
+            // This scheduler runs every second. A waiting reason is only
+            // recorded when it changes or a new quota decision is made.
+            let defer = |app: &mut Self, reason: &'static str| {
+                if wait != Some(reason) {
+                    recovery!(trace, "wait", "{}", reason);
+                    app.data.units[i].recovery_check = RecoveryCheck::Pending {
+                        ticket,
+                        wait: Some(reason),
+                    };
+                }
+            };
+            if self.updater.restart || editing || self.operations.contains_key(&unit.profile.id) {
+                defer(
+                    self,
+                    if self.updater.restart {
+                        "等待程序更新"
+                    } else if editing {
+                        "等待当前编辑结束"
+                    } else {
+                        "实例有其他操作待处理"
+                    },
+                );
                 continue;
             }
             // Keep the instance stable during manual selection or inspection.
@@ -617,6 +757,7 @@ impl App {
             if matches!(self.popup, Some(Popup::Options(j) | Popup::Pick(j)
                 | Popup::Recover(j) | Popup::CheckSession(j) | Popup::Proxy(Target::Unit(j))) if j == i)
             {
+                defer(self, "正在查看或修改该实例，关闭弹窗后继续");
                 continue;
             }
             let rule = self.data.rule(i);
@@ -628,6 +769,14 @@ impl App {
                     .account(i)
                     .is_some_and(|k| rule.should_switch(&self.data.accounts[k]))
             {
+                let reason = if unit.profile.last_pid.is_none() {
+                    "实例已退出"
+                } else if unit.restore_from.is_some() {
+                    "实例等待恢复旧数据"
+                } else {
+                    unit.process_issue.unwrap_or("当前额度或设置不再满足条件")
+                };
+                recovery!(trace, "skip", "{}，取消本轮换号", reason);
                 self.data.units[i].recovery_check = RecoveryCheck::Idle;
                 changed = true;
                 continue;
@@ -636,9 +785,11 @@ impl App {
                 .bound()
                 .is_some_and(|id| self.tasks.busy(id) || self.reserved(id))
             {
+                defer(self, "当前账号正在执行其他操作");
                 continue;
             }
-            let candidate = self.data.available(i).into_iter().find(|&k| {
+            let candidates = self.data.available(i);
+            let candidate = candidates.iter().copied().find(|&k| {
                 let a = &self.data.accounts[k];
                 !self.tasks.busy(&a.id)
                     && !self
@@ -648,10 +799,28 @@ impl App {
                         .any(|b| self.reserved(&b.id) && b.same_identity(a))
             });
             // A later reply in this refresh batch may free a better account.
-            let Some(k) = candidate else { continue };
+            let Some(k) = candidate else {
+                defer(
+                    self,
+                    if candidates.is_empty() {
+                        "没有符合条件的备用账号，等待额度刷新"
+                    } else {
+                        "备用账号正在使用中，等待释放"
+                    },
+                );
+                continue;
+            };
             let rule = rule.clone();
             self.data.units[i].recovery_check = RecoveryCheck::Idle;
-            if self.begin_operation(i, k, true, false, Some(rule)).is_err() {
+            if let Err(err) =
+                self.begin_operation(i, k, true, false, Some(Automatic { rule, trace }))
+            {
+                recovery!(
+                    trace,
+                    "error",
+                    "无法开始换号 · {}",
+                    crate::diagnostics::failure(&err)
+                );
                 self.data.units[i].recovery_check =
                     RecoveryCheck::Waiting("无法开始换号，请检查账号");
             }
@@ -697,7 +866,7 @@ impl App {
                 },
                 run: false,
                 requested_close: true,
-                phase: Operation::close(self, i, force, false),
+                phase: Operation::close(self, i, force, None),
             },
         );
         Ok(())
@@ -711,15 +880,30 @@ impl App {
             if let Some(err) = failure {
                 // A candidate whose verification failed is no longer eligible.
                 // Try another available identity without closing the source.
-                if op.automatic()
-                    && op
-                        .account(&self.data)
+                if let Some(trace) = op.trace().filter(|_| {
+                    op.account(&self.data)
                         .is_ok_and(|k| !self.data.accounts[k].active())
-                {
+                }) {
+                    recovery!(
+                        trace,
+                        "retry",
+                        "备用账号核验失败 · 任务 #{} · {}",
+                        ticket,
+                        crate::diagnostics::failure(&err)
+                    );
                     op.phase = Phase::Verified;
                     return;
                 }
                 let kind = FailureKind::from_error(2, &err);
+                if let Some(trace) = op.trace() {
+                    recovery!(
+                        trace,
+                        "error",
+                        "备用账号核验失败，已停止换号 · 任务 #{} · {}",
+                        ticket,
+                        crate::diagnostics::failure(&err)
+                    );
+                }
                 let number = self
                     .data
                     .units
@@ -752,6 +936,9 @@ impl App {
                 return true;
             }
             let Some(i) = self.data.units.iter().position(|u| u.profile.id == *id) else {
+                if let Some(trace) = op.trace() {
+                    recovery!(trace, "skip", "实例已移除，结束本次恢复");
+                }
                 self.progress.remove(id);
                 return false;
             };
@@ -760,22 +947,25 @@ impl App {
             let number = self.data.units[i].number;
             match op.advance(self, i) {
                 Ok(true) => {
+                    self.progress.remove(id);
+                    if op.trace().is_some() && op.session.is_none() {
+                        // Deferred or rejected candidates have not switched.
+                        changed = true;
+                        return false;
+                    }
                     diagnostic!(
                         "instance.complete",
                         unit = number,
                         action = op.title,
                         client = self.data.units[i].profile.last_pid.unwrap_or_default()
                     );
-                    self.progress.remove(id);
-                    if op.automatic() && op.session.is_none() {
-                        changed = true;
-                        return false;
-                    }
-                    let action = if op.automatic() {
-                        self.data.units[i]
+                    let action = if let Some(trace) = op.trace() {
+                        let result = self.data.units[i]
                             .last_recovery
                             .as_ref()
-                            .map_or("已自动换号", |r| r.result.label())
+                            .map_or("已自动换号", |r| r.result.label());
+                        recovery!(trace, "reopened", "实例已重新打开 · {}", result);
+                        result
                     } else if op.release {
                         "已解绑，原账号保留在账号库中"
                     } else if op.run {
@@ -801,6 +991,14 @@ impl App {
                 Ok(false) => {}
                 Err(err) if step == 4 && op.binding_retries < 2 && file_busy(&err) => {
                     op.binding_retries += 1;
+                    if let Some(trace) = op.trace() {
+                        recovery!(
+                            trace,
+                            "retry",
+                            "登录文件被占用，第 {} 次重试切换绑定",
+                            u32::from(op.binding_retries)
+                        );
+                    }
                     diagnostic!(
                         "instance.binding_retry",
                         unit = number,
@@ -815,6 +1013,23 @@ impl App {
                 }
                 Err(err) => {
                     let kind = FailureKind::from_error(step, &err);
+                    if let Some(trace) = op.trace() {
+                        let binding = if self.data.units[i].profile.bind_account_id == op.target {
+                            "当前为新绑定"
+                        } else if self.data.units[i].profile.bind_account_id == op.previous {
+                            "当前为原绑定"
+                        } else {
+                            "绑定已变化"
+                        };
+                        recovery!(
+                            trace,
+                            "error",
+                            "操作失败 · {} · {} · {}",
+                            op.status(),
+                            binding,
+                            crate::diagnostics::failure(&err)
+                        );
+                    }
                     diagnostic!(
                         "instance.failed",
                         unit = number,

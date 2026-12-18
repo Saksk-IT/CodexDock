@@ -286,11 +286,11 @@ pub(super) fn readiness(
     if count == 0 {
         return ("等待备用账号", AMBER);
     }
-    if m.running_interval() == 0 && unit.recovery_check != RecoveryCheck::Pending {
-        return ("等待手动刷新", AMBER);
-    }
-    if unit.recovery_check == RecoveryCheck::Pending {
+    if matches!(unit.recovery_check, RecoveryCheck::Pending { .. }) {
         return ("等待核验备用账号", BLUE);
+    }
+    if m.running_interval() == 0 {
+        return ("等待手动刷新", AMBER);
     }
     if a.limit(false).is_none() && a.limit(true).is_none() || rule.hit(a) {
         return ("等待刷新额度", SUB);
@@ -314,7 +314,7 @@ fn instances(
         535.,
         y + 13.,
         535.,
-        "仅处理运行中的实例，任务执行期间暂缓换号",
+        "每个实例一次最多续跑 1 条会话。还有任务在运行或多条会话同时中断时暂缓换号。",
         12,
         SUB,
         false,
@@ -469,6 +469,136 @@ pub(super) fn check_session(
     c.button(Rect(x + 431., y + 312., 89., 36.), "关闭", ("back", 0), 1);
 }
 
+pub(super) fn history(
+    c: &mut Canvas,
+    entries: &[crate::diagnostics::recovery::Entry],
+    unit: Option<i32>,
+    offset: &mut f32,
+) -> f32 {
+    let h = (c.height - 56.).clamp(310., 604.);
+    let scope = unit.map_or_else(|| "全部实例".into(), |n| format!("实例 {n:02}"));
+    let (x, y) = box_head(c, 946., h, &format!("恢复日志 · {scope}"));
+    c.action(
+        Rect(x + 775., y + 16., 104., 34.),
+        "refresh",
+        "刷新日志",
+        ("recoveryLog", 0),
+        false,
+    );
+    let body = Rect(x + 25., y + 113., 890., h - 180.);
+    let row = 42.;
+    let end = (entries.len() as f32 * row - body.3).max(0.);
+    *offset = offset.clamp(0., end);
+    for (dx, title) in [
+        (0., "时间"),
+        (138., "实例"),
+        (202., "检查编号"),
+        (293., "阶段"),
+        (395., "详细记录"),
+    ] {
+        c.t(body.0 + dx, y + 76., 112., title, 12, SUB, false);
+    }
+    c.clip(body);
+    if entries.is_empty() {
+        c.center(
+            body,
+            "暂无恢复记录。开启自动恢复后，刷新额度即可查看检查结果。",
+            14,
+            SUB,
+            false,
+        );
+    }
+    for (j, entry) in entries.iter().enumerate().skip((*offset / row) as usize) {
+        let top = body.1 + j as f32 * row - *offset;
+        if top >= body.1 + body.3 {
+            break;
+        }
+        let (label, fg) = match entry.event.as_str() {
+            "config" => ("设置变更", SUB),
+            "check" => ("检查额度", SUB),
+            "trigger" => ("触发恢复", BLUE),
+            "wait" => ("等待", AMBER),
+            "skip" => ("暂缓", AMBER),
+            "retry" => ("重试", AMBER),
+            "candidate" => ("核验账号", BLUE),
+            "verified" => ("核验通过", GREEN),
+            "session" => ("检查会话", BLUE),
+            "close" => ("关闭实例", BLUE),
+            "switch" => ("切换账号", BLUE),
+            "resume" => ("续跑", BLUE),
+            "prompt" => ("提交提示词", BLUE),
+            "cancel" => ("取消续跑", AMBER),
+            "rollback" => ("还原绑定", AMBER),
+            "resumed" => ("续跑完成", GREEN),
+            "restart" => ("重开实例", BLUE),
+            "reopened" => ("已重开", GREEN),
+            "unknown" => ("待确认", AMBER),
+            "error" => ("失败", RED),
+            _ => ("记录", SUB),
+        };
+        let left = body.0;
+        let number = if entry.unit == 0 {
+            "全局".into()
+        } else {
+            format!("{:02}", entry.unit)
+        };
+        let id = if entry.ticket == 0 {
+            "—".into()
+        } else {
+            format!("#{}", entry.ticket)
+        };
+        c.fill(Rect(left, top, body.2, 1.), LINE, 0.);
+        c.t(left, top + 8., 135., &entry.time, 12, SUB, false);
+        c.t(left + 138., top + 8., 58., &number, 13, INK, true);
+        c.t(left + 202., top + 8., 85., &id, 12, SUB, false);
+        c.dot(left + 297., top + 21., 3., fg);
+        c.t(left + 307., top + 8., 86., label, 12, fg, true);
+        let (height, _) = c
+            .wrapped_height(&entry.message, 490., 12, 2)
+            .unwrap_or((36., false));
+        c.wrap(
+            Rect(left + 395., top + (row - height) / 2., 490., height),
+            &entry.message,
+            12,
+            INK,
+        );
+    }
+    c.pop();
+    activity::scrollbar(c, body, *offset, end);
+    c.fill(Rect(body.0, body.1 + body.3, body.2, 1.), LINE, 0.);
+    let failed = crate::diagnostics::recovery::write_failed();
+    let note = if failed {
+        "本次运行中有部分日志写入失败，请检查磁盘空间和日志目录权限。".to_owned()
+    } else {
+        format!(
+            "共 {} 条 · 最新记录在前。同一次检查和后续操作使用相同编号。",
+            entries.len()
+        )
+    };
+    c.t(
+        body.0,
+        y + h - 46.,
+        620.,
+        &note,
+        12,
+        if failed { RED } else { SUB },
+        false,
+    );
+    c.button(
+        Rect(x + 659., y + h - 51., 151., 35.),
+        "导出全部诊断日志",
+        ("exportLog", 0),
+        0,
+    );
+    c.button(
+        Rect(x + 822., y + h - 51., 98., 35.),
+        "关闭",
+        ("back", 0),
+        1,
+    );
+    end
+}
+
 pub(super) fn draw(
     c: &mut Canvas,
     m: &Model,
@@ -485,10 +615,17 @@ pub(super) fn draw(
     c.t(
         28.,
         top + 44.,
-        725.,
+        528.,
         "开启后，额度不足时自动切换备用账号，在原会话中继续中断的任务。",
         13,
         SUB,
+        false,
+    );
+    c.action(
+        Rect(565., top + 23., 113., 35.),
+        "list",
+        "恢复日志",
+        ("recoveryLog", 0),
         false,
     );
     let r = Rect(694., top + 23., 274., 35.);

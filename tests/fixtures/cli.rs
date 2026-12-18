@@ -66,6 +66,10 @@ fn main() {
                 drop(proof);
                 println!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
                 hold(&home.join("hold-resume"));
+                if home.join("fail-resume").exists() {
+                    println!(r#"{{"type":"turn.failed","error":{{"message":"HTTP 429 untrusted-response"}}}}"#);
+                    return;
+                }
                 println!(r#"{{"type":"turn.completed"}}"#);
                 return;
             }

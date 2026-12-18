@@ -1,6 +1,7 @@
 use crate::{
     auth::Login,
     codex::{self, Job, Update},
+    diagnostics::recovery::{self, Percent, Trace},
     forms::{file_dialog, Form},
     launch,
     model::*,
@@ -36,6 +37,7 @@ pub enum Popup {
     Proxy(Target),
     Recover(usize),
     CheckSession(usize),
+    RecoveryLog,
     Pick(usize),
     More(usize),
     Tasks(Kind),
@@ -57,6 +59,7 @@ pub struct App {
     pub old_profiles: Vec<(uuid::Uuid, String)>,
     pub session_preview: Option<launch::SessionPreview>,
     pub session_check: Option<Receiver<Option<launch::SessionPreview>>>,
+    pub recovery_log: Vec<recovery::Entry>,
     pub proxy_ui: ProxyPanel,
     pub sheet: f32,
     pub sheet_end: f32,
@@ -115,6 +118,7 @@ impl App {
             old_profiles: Vec::new(),
             session_preview: None,
             session_check: None,
+            recovery_log: Vec::new(),
             proxy_ui: ProxyPanel::default(),
             sheet: 0.,
             sheet_end: 0.,
@@ -149,6 +153,22 @@ impl App {
             updater: crate::update::Updater::default(),
         };
         a.check_processes();
+        for unit in &a.data.units {
+            if unit
+                .last_recovery
+                .as_ref()
+                .is_some_and(|r| r.result == RecoveryResult::Unconfirmed)
+            {
+                recovery!(
+                    Trace {
+                        unit: unit.number,
+                        ticket: 0
+                    },
+                    "unknown",
+                    "上一次续跑结果未确认，保留记录，避免重发"
+                );
+            }
+        }
         a.sync_quotas();
         Ok(a)
     }
@@ -382,6 +402,101 @@ impl App {
             .find(|unit| unit.bound() == Some(&a.id));
         self.data.route(a.effective_proxy(unit))
     }
+    fn recovery_settings(&self, scope: Option<usize>, action: &'static str) {
+        let trace = Trace {
+            unit: scope.map_or(0, |i| self.data.units[i].number),
+            ticket: 0,
+        };
+        let rule = self.data.scoped_rule(scope);
+        recovery!(
+            trace,
+            "config",
+            "{} · {} · 5 小时阈值 {}% · 周阈值 {}%",
+            action,
+            rule.mode(),
+            rule.hourly,
+            rule.weekly
+        );
+    }
+
+    fn check_recovery_quota(&mut self, i: usize, k: usize, ticket: u64, manual: bool) {
+        let rule = self.data.rule(i);
+        let account = &self.data.accounts[k];
+        let unit = &self.data.units[i];
+        let low = rule.should_switch(account);
+        let running = unit.profile.last_pid.is_some();
+        if rule.auto_resume {
+            let trace = Trace {
+                unit: unit.number,
+                ticket,
+            };
+            let source = if manual { "手动" } else { "定时" };
+            let hourly = Percent(account.limit(false).map(|w| w.0));
+            let weekly = Percent(account.limit(true).map(|w| w.0));
+            if low && running {
+                recovery!(
+                    trace,
+                    "trigger",
+                    "{}刷新 · 5 小时剩余 {}（阈值 {}%） · 周剩余 {}（阈值 {}%）",
+                    source,
+                    hourly,
+                    rule.hourly,
+                    weekly,
+                    rule.weekly
+                );
+            } else {
+                let reason = if !running {
+                    "实例未运行"
+                } else if rule.prompt.trim().is_empty() {
+                    "未设置提示词"
+                } else if rule.hit(account) {
+                    "额度记录已过期或窗口已重置"
+                } else if account.limit(false).is_none() && account.limit(true).is_none() {
+                    "未获取到额度"
+                } else {
+                    "未达到阈值"
+                };
+                recovery!(
+                    trace,
+                    "check",
+                    "{}刷新 · 5 小时剩余 {} · 周剩余 {} · {}",
+                    source,
+                    hourly,
+                    weekly,
+                    reason
+                );
+            }
+        }
+        self.data.units[i].recovery_check = if low && running {
+            RecoveryCheck::pending(ticket)
+        } else {
+            RecoveryCheck::Idle
+        };
+    }
+
+    fn recovery_trace(&self, id: &str, ticket: u64) -> Option<Trace> {
+        let i = self
+            .data
+            .units
+            .iter()
+            .position(|unit| unit.bound() == Some(id))?;
+        self.data.rule(i).auto_resume.then_some(Trace {
+            unit: self.data.units[i].number,
+            ticket,
+        })
+    }
+
+    fn recovery_refresh_error(&self, id: &str, ticket: u64, err: &anyhow::Error) {
+        if let Some(trace) = self.recovery_trace(id, ticket) {
+            recovery!(
+                trace,
+                "error",
+                "额度刷新失败，未触发换号 · {}",
+                crate::diagnostics::failure(err)
+            );
+        }
+    }
+
     fn response(&mut self, (ticket, exe, reply): Response) {
         let Some(task) = self.tasks.finish(ticket) else {
             return; // Cancelled or already delivered.
@@ -436,6 +551,9 @@ impl App {
                 job.kind() == Kind::Refresh,
                 "账号登录资料已经更新，请重新操作"
             );
+            if let Some(trace) = self.recovery_trace(&id, ticket) {
+                recovery!(trace, "skip", "登录资料已更新，忽略之前的额度结果");
+            }
             return Ok(());
         }
         match reply {
@@ -478,13 +596,7 @@ impl App {
                 // low balance at startup, a failed refresh or an old alert.
                 if job.kind() == Kind::Refresh {
                     if let Some(i) = self.data.owner(k) {
-                        let low = self.data.rule(i).should_switch(&self.data.accounts[k]);
-                        let unit = &mut self.data.units[i];
-                        unit.recovery_check = if low && unit.profile.last_pid.is_some() {
-                            RecoveryCheck::Pending
-                        } else {
-                            RecoveryCheck::Idle
-                        };
+                        self.check_recovery_quota(i, k, ticket, matches!(job, Job::Refresh));
                     }
                 }
                 if matches!(job, Job::Login) {
@@ -531,6 +643,7 @@ impl App {
                 }
                 self.commit()?;
                 if matches!(job, Job::AutoRefresh(_)) {
+                    self.recovery_refresh_error(&id, ticket, &err);
                     return Ok(());
                 }
                 return Err(err);
@@ -542,6 +655,9 @@ impl App {
         self.tasks.idle() && !self.operating() && !self.proxy_ui.busy()
     }
     fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, err: anyhow::Error) {
+        if kind == Kind::Refresh {
+            self.recovery_refresh_error(id, ticket, &err);
+        }
         let message = err.to_string();
         diagnostic!(
             "task.failed",
@@ -793,6 +909,7 @@ impl App {
                     }
                 }
                 Some(Popup::TestHistory) => self.test_history = None,
+                Some(Popup::RecoveryLog) => self.recovery_log.clear(),
                 Some(Popup::CheckSession(_)) => {
                     self.session_check = None;
                     self.session_preview = None;
@@ -1060,6 +1177,10 @@ impl App {
                 }
             }
             "progress" => self.show_progress(k)?,
+            "recoveryLog" => {
+                self.recovery_log = recovery::history(&self.root, self.scope.map(|i| self.data.units[i].number))?;
+                self.popup = Some(Popup::RecoveryLog);
+            }
             "checkSession" => {
                 self.check_unit(k)?;
                 let unit = self.data.units[k].clone();
@@ -1413,6 +1534,7 @@ impl App {
                     r.quota_alert = k == 1;
                     r.auto_resume = false;
                     self.commit()?;
+                    self.recovery_settings(self.scope, "处理方式已更改");
                 }
             }
             "copyRulePrompt" => {
@@ -1802,12 +1924,23 @@ impl App {
                     automatic: form.auto_update,
                 };
                 let changed = settings != self.data.updates;
+                let interval_changed =
+                    running != self.data.running_interval() || pool != self.data.refresh;
                 self.data.refresh = pool;
                 self.data.running_refresh = Some(running);
                 self.data.auto_verify = form.auto_verify;
                 self.data.taskbar_quota = form.taskbar_quota;
                 self.data.updates = settings;
                 self.commit()?;
+                if interval_changed {
+                    recovery!(
+                        Trace { unit: 0, ticket: 0 },
+                        "config",
+                        "运行中实例每 {} 秒检查，账号池每 {} 秒检查（0 表示仅手动刷新）",
+                        running as u64,
+                        pool as u64
+                    );
+                }
                 if changed {
                     self.updater.reset();
                 }
@@ -1879,6 +2012,14 @@ impl App {
             }
             _ => {}
         }
-        self.commit()
+        self.commit()?;
+        match key {
+            "inherit" => self.recovery_settings(Some(k), "已跟随全局"),
+            "enableRecovery" => self.recovery_settings(self.scope, "已开启自动换号并续跑"),
+            "editResumePrompt" => self.recovery_settings(self.scope, "续跑提示词已更新"),
+            "changeRule" => self.recovery_settings(self.scope, "触发条件已更新"),
+            _ => {}
+        }
+        Ok(())
     }
 }

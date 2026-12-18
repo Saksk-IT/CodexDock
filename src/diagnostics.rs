@@ -14,6 +14,7 @@ use std::{
 const LIMIT: u64 = 512 * 1024;
 const CURRENT: &str = "CodexDock.log";
 const PREVIOUS: &str = "CodexDock.previous.log";
+pub mod recovery;
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 tokio::task_local! { pub static TASK: u64; }
 
@@ -46,6 +47,17 @@ macro_rules! diagnostic {
             $($crate::diagnostics::field($value)),*
         ))
     };
+}
+
+// As for diagnostic!, keep account data, paths and CLI output out of both
+// the human-readable history and the exported log.
+macro_rules! recovery {
+    ($trace:expr, $event:literal, $message:literal $(, $value:expr)* $(,)?) => {{
+        let trace: $crate::diagnostics::recovery::Trace = $trace;
+        trace.record($event, || format!(
+            concat!($message), $($crate::diagnostics::field($value)),*
+        ))
+    }};
 }
 
 // A transport error can embed a complete URL or account response. Convert
@@ -99,7 +111,16 @@ pub fn category(text: &str) -> &'static str {
             ],
         ),
         ("forbidden", &["http 403", "forbidden"]),
-        ("rate_limited", &["http 429", "too many requests"]),
+        (
+            "rate_limited",
+            &[
+                "http 429",
+                "too many requests",
+                "usage limit",
+                "usage_limit_exceeded",
+                "rate_limit_exceeded",
+            ],
+        ),
         (
             "profile_busy",
             &["独立桌面已打开", "目录被占用", "后台进程仍在运行"],
@@ -171,8 +192,17 @@ fn guard(dir: &Path) -> io::Result<File> {
 }
 
 fn append(dir: &Path, event: &str, limit: u64) -> io::Result<()> {
+    append_pair(dir, event, limit, [PREVIOUS, CURRENT])
+}
+
+fn append_pair(
+    dir: &Path,
+    event: &str,
+    limit: u64,
+    [previous, current]: [&str; 2],
+) -> io::Result<()> {
     let _guard = guard(dir)?;
-    let path = dir.join(CURRENT);
+    let path = dir.join(current);
     let line = format!(
         "{} v{} pid={} {event}\r\n",
         Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z"),
@@ -180,7 +210,7 @@ fn append(dir: &Path, event: &str, limit: u64) -> io::Result<()> {
         std::process::id()
     );
     if fs::metadata(&path).is_ok_and(|m| m.len() + line.len() as u64 > limit) {
-        fs::rename(&path, dir.join(PREVIOUS))?;
+        fs::rename(&path, dir.join(previous))?;
     }
     File::options()
         .create(true)
@@ -195,25 +225,36 @@ pub fn record(event: impl FnOnce() -> String) {
     let _ = append(dir, &event(), LIMIT);
 }
 
+fn read_logs(root: &Path, names: &[&str]) -> Result<Vec<u8>> {
+    let dir = root.join("logs");
+    let mut data = Vec::new();
+    {
+        let _guard = guard(&dir).context("暂时无法读取诊断日志，请稍后重试")?;
+        for name in names {
+            let path = dir.join(name);
+            if path.try_exists()? {
+                let file = File::open(path)?;
+                ensure!(file.metadata()?.len() <= LIMIT, "日志文件过大");
+                if !data.is_empty() && !data.ends_with(b"\n") {
+                    data.push(b'\n');
+                }
+                file.take(LIMIT).read_to_end(&mut data)?;
+            }
+        }
+    }
+    Ok(data)
+}
+
 pub fn export(root: &Path, dest: &Path) -> Result<()> {
     ensure!(
         dest.extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("log")),
         "请将诊断日志另存为 .log 文件"
     );
-    let dir = root.join("logs");
-    let mut data = Vec::new();
-    {
-        let _guard = guard(&dir).context("暂时无法读取诊断日志，请稍后重试")?;
-        for name in [PREVIOUS, CURRENT] {
-            let path = dir.join(name);
-            if path.try_exists()? {
-                let file = File::open(path)?;
-                ensure!(file.metadata()?.len() <= LIMIT, "日志文件过大");
-                file.take(LIMIT).read_to_end(&mut data)?;
-            }
-        }
-    }
+    let data = read_logs(
+        root,
+        &[PREVIOUS, CURRENT, recovery::FILES[0], recovery::FILES[1]],
+    )?;
     ensure!(!data.is_empty(), "还没有诊断记录，请重试出错的操作后再导出");
     let mut file = File::create_new(dest).context("请选择新的日志文件名和可写入的位置")?;
     file.write_all(&data)?;
