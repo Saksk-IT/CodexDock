@@ -90,7 +90,7 @@ pub struct App {
     rx: Receiver<Response>,
     tx: Sender<Response>,
     cli: Option<PathBuf>,
-    runtime: tokio::runtime::Runtime,
+    pub(crate) runtime: tokio::runtime::Runtime,
     pub last_tick: i64,
     last_pool_sync: i64,
     last_running_sync: i64,
@@ -186,10 +186,24 @@ impl App {
         // Switch surfaces together. The manager icon is independent of both.
         if self.data.taskbar_quota {
             self.tray.sync(&[]);
+            self.update_session_monitor();
             self.quotas.sync(entries);
         } else {
             self.quotas = Default::default();
             self.tray.sync(&entries);
+        }
+    }
+    fn update_session_monitor(&mut self) {
+        let ops = &self.operations;
+        let failed = self
+            .quotas
+            .watch(&self.data, &self.root, &self.runtime, |id| {
+                ops.get(id)
+                    .is_some_and(|op| op.failure().is_none() && op.batch_progress().is_none())
+            });
+        if failed {
+            unsafe { crate::show_window(self.hwnd) };
+            self.toast("未能跳转，会话、账号或实例连接已变化，请重新查看任务栏");
         }
     }
     pub fn toast(&mut self, s: impl ToString) {
@@ -793,6 +807,9 @@ impl App {
             changed = true;
         }
         changed |= self.poll_operations();
+        if self.data.monitor_sessions() {
+            self.update_session_monitor();
+        }
         let second = self.last_tick != t;
         if second {
             self.last_tick = t;
@@ -907,6 +924,7 @@ impl App {
         if key.0 == "interval" {
             form.auto_update = self.data.updates.automatic;
             form.taskbar_quota = self.data.taskbar_quota;
+            form.taskbar_sessions = self.data.monitor_sessions();
             form.auto_verify = self.data.auto_verify;
         }
         self.form = Some(form);
@@ -1062,16 +1080,22 @@ impl App {
         }
         if matches!(
             key,
-            "autoUpdate" | "taskbarQuota" | "retryFailed" | "verifyImported"
+            "autoUpdate" | "taskbarQuota" | "taskbarSessions" | "retryFailed" | "verifyImported"
         ) {
             if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
                 let flag = match key {
                     "taskbarQuota" => &mut f.taskbar_quota,
+                    "taskbarSessions" => &mut f.taskbar_sessions,
                     "retryFailed" => &mut f.auto_verify.retry_failed,
                     "verifyImported" => &mut f.auto_verify.verify_imported,
                     _ => &mut f.auto_update,
                 };
                 *flag = !*flag;
+                if key == "taskbarSessions" && f.taskbar_sessions {
+                    f.taskbar_quota = true;
+                } else if key == "taskbarQuota" && !f.taskbar_quota {
+                    f.taskbar_sessions = false;
+                }
             }
             return Ok(());
         }
@@ -1987,6 +2011,7 @@ impl App {
                 self.data.running_refresh = Some(running);
                 self.data.auto_verify = form.auto_verify;
                 self.data.taskbar_quota = form.taskbar_quota;
+                self.data.taskbar_sessions = form.taskbar_sessions;
                 self.data.updates = settings;
                 self.commit()?;
                 if interval_changed {

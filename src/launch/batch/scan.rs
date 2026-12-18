@@ -333,10 +333,7 @@ impl Run {
     }
 
     pub fn open_thread(&self, id: Uuid) -> Result<()> {
-        self.authenticated()?;
-        let client = Client::open(&self.unit, &self.root)?;
-        ensure!(self.call(&client, json!({"op":"open","id":id}))?["opened"] == true);
-        Ok(())
+        threads::open(&self.unit, &self.account, &self.root, id)
     }
 
     pub fn prepare(&self, target: &Account) -> Result<Result<Plan, &'static str>> {

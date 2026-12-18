@@ -182,6 +182,7 @@ pub struct Form {
     model_picker: Option<HWND>,
     effort: &'static str,
     pub taskbar_quota: bool,
+    pub taskbar_sessions: bool,
     pub auto_verify: AutoVerify,
     pub auto_update: bool,
     other_prompt: String,
@@ -246,6 +247,7 @@ impl Form {
             model_picker: None,
             effort: TestSettings::default_effort(DEFAULT_TEST_MODEL),
             taskbar_quota: false,
+            taskbar_sessions: false,
             auto_verify: AutoVerify::default(),
             auto_update: false,
             other_prompt: String::new(),
@@ -793,16 +795,13 @@ impl Form {
             let quota = ("taskbarQuota", 0);
             crate::view::check(c, x + 27., y + 214., self.taskbar_quota, quota);
             c.t(x + 53., y + 209., 112., "任务栏显示额度", 13, INK, true);
-            c.t(
-                x + 168.,
-                y + 209.,
-                360.,
-                "关闭时使用编号托盘图标",
-                12,
-                SUB,
-                false,
-            );
-            c.hit(Rect(x + 49., y + 207., 278., 31.), quota);
+            c.t(x + 168., y + 209., 130., "关闭后移至托盘", 12, SUB, false);
+            c.hit(Rect(x + 49., y + 207., 235., 31.), quota);
+            let sessions = ("taskbarSessions", 0);
+            crate::view::check(c, x + 303., y + 214., self.taskbar_sessions, sessions);
+            c.t(x + 329., y + 209., 115., "任务栏会话状态", 13, INK, true);
+            c.t(x + 441., y + 209., 120., "重启桌面实例生效", 12, SUB, false);
+            c.hit(Rect(x + 325., y + 207., 233., 31.), sessions);
 
             for (left, checked, key, label) in [
                 (

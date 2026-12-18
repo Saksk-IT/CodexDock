@@ -58,6 +58,7 @@ pub(crate) mod batch;
 mod bridge_test;
 mod session;
 mod state;
+pub(crate) mod threads;
 #[cfg(test)]
 use control::stop;
 pub use control::{background, close_instance, focus};
@@ -429,14 +430,14 @@ async fn start_desktop(
     dir: &Path,
     cli: &Path,
     lease: Lease,
-    multi: bool,
+    with_link: bool,
 ) -> Result<Started> {
     let proxy = lease.endpoint();
     let port = proxy.map_or(0, Endpoint::port);
     let start = Instant::now();
     let data = home.join("desktop");
     std::fs::create_dir_all(&data)?;
-    let mut pipes = multi.then(bridge::Pipes::new).transpose()?;
+    let mut pipes = with_link.then(bridge::Pipes::new).transpose()?;
     let mut refreshed = false;
     let (exe, packaged, receipt, before) = loop {
         let desktop = resolve(cli)?;
@@ -668,7 +669,7 @@ pub async fn start(
     root: &Path,
     cli: &Path,
     route: Option<Route>,
-    multi: bool,
+    with_link: bool,
 ) -> Result<Started> {
     ensure!(u.bound() == Some(&a.id) && a.active(), "请验证并绑定账号");
     ensure!(!running(u)?, "实例已启动");
@@ -709,7 +710,7 @@ pub async fn start(
         InstanceLaunchMode::App => {
             ensure_closed(&home)?;
             state::prepare(&home)?;
-            return start_desktop(&home, &dir, cli, lease, multi).await;
+            return start_desktop(&home, &dir, cli, lease, with_link).await;
         }
         InstanceLaunchMode::Cli => {
             std::fs::create_dir_all(&home)?;

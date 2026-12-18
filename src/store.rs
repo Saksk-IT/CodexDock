@@ -127,6 +127,7 @@ impl Store {
             running_refresh: Some(m.running_interval()),
             auto_verify: m.auto_verify,
             taskbar_quota: m.taskbar_quota,
+            taskbar_sessions: m.taskbar_sessions,
             updates: m.updates.clone(),
             ..Model::default()
         };

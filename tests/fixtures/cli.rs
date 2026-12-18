@@ -210,6 +210,10 @@ fn serve_fixture_desktop(home: &Path) {
             let payload = if msg.contains(r#"\"op\":\"quit\""#) {
                 quit = true;
                 r#"{"quitting":true}"#.to_string()
+            } else if msg.contains(r#"\"op\":\"open\""#) {
+                let row = rows.iter().find(|r| msg.contains(r[0])).unwrap();
+                fs::write(home.join("opened-thread"), row[0]).unwrap();
+                r#"{"opened":true}"#.to_string()
             } else if msg.contains(r#"\"op\":\"start\""#) {
                 let j = rows.iter().position(|row| msg.contains(row[0])).unwrap();
                 assert!(!submitted[j] && msg.contains(rows[j][1]));

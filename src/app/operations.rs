@@ -242,7 +242,7 @@ impl Operation {
         let root = app.root.clone();
         let cli = app.cli.clone().context("未找到 Codex")?;
         let route = app.data.route(unit.launch_proxy())?;
-        let multi = app.data.rule(i).batch(&unit);
+        let with_link = app.data.needs_desktop_link(i);
         if let Some(trace) = self.trace() {
             recovery!(
                 trace,
@@ -257,7 +257,7 @@ impl Operation {
         }
         let (tx, rx) = channel();
         app.runtime.spawn(async move {
-            let _ = tx.send(launch::start(&unit, &account, &root, &cli, route, multi).await);
+            let _ = tx.send(launch::start(&unit, &account, &root, &cli, route, with_link).await);
         });
         self.phase = Phase::Starting(rx);
         Ok(())

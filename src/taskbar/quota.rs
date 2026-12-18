@@ -1,6 +1,8 @@
 //! A non-activating, per-pixel transparent strip over the free part of the
 //! primary taskbar. Never reparent Explorer windows or change their sizes.
 mod draw;
+mod flyout;
+mod monitor;
 #[cfg(test)]
 mod tests;
 mod tips;
@@ -169,11 +171,18 @@ pub struct QuotaBar {
     first: usize,
     page_since: Option<Instant>,
     hover: Option<usize>,
+    monitor: monitor::Monitor,
+    flyout: flyout::Flyout,
 }
 
 impl QuotaBar {
     pub fn sync(&mut self, items: Vec<Entry>) {
         if self.items == items {
+            // A monitor toggle can invalidate the strip even if all quota
+            // values stayed the same. Keep click targets valid immediately.
+            if self.layout.is_none() && !items.is_empty() {
+                self.position();
+            }
             return;
         }
         if !self
@@ -184,6 +193,7 @@ impl QuotaBar {
         {
             self.first = 0;
             self.page_since = None;
+            self.flyout.close();
         }
         self.items = items;
         self.redraw();
@@ -231,6 +241,8 @@ impl QuotaBar {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
             self.tips = None;
+            self.flyout.close();
+            self.hover = None;
             self.layout = None;
         }
     }
@@ -249,16 +261,26 @@ impl QuotaBar {
             None
         };
         let old = (self.first, self.hover);
-        self.hover = hover;
-        self.page(layout.count, Instant::now());
+        let now = Instant::now();
         self.first = self.first.min(self.items.len() - layout.count);
+        let monitoring = !self.monitor.slots.is_empty();
+        self.hover = if monitoring {
+            let page = &self.items[self.first..self.first + layout.count];
+            self.flyout.track(page, hover, pt, now)
+        } else {
+            self.flyout.close();
+            hover
+        };
+        self.page(layout.count, now);
         let page_changed = self.layout != Some(layout) || old.0 != self.first;
         if page_changed || old.1 != self.hover {
             let page = &self.items[self.first..self.first + layout.count];
-            draw::present(self.hwnd, layout, page, self.hover)?;
+            draw::present(self.hwnd, layout, page, self.hover, &self.monitor)?;
             if page_changed {
                 self.tips = None;
-                self.tips = tips::Tips::new(self.hwnd, layout, page).ok();
+                if !monitoring {
+                    self.tips = tips::Tips::new(self.hwnd, layout, page).ok();
+                }
             }
             self.layout = Some(layout);
         }
@@ -277,6 +299,22 @@ impl QuotaBar {
             )?;
         } else if !IsWindowVisible(self.hwnd).as_bool() {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        if let Some(slot) = self.hover.filter(|_| monitoring) {
+            if self
+                .flyout
+                .update(
+                    layout,
+                    slot,
+                    &self.items[self.first + slot],
+                    &self.monitor,
+                    page_changed,
+                    now,
+                )
+                .is_err()
+            {
+                self.flyout.close();
+            }
         }
         Ok(())
     }

@@ -1,6 +1,10 @@
 //! DirectWrite on a transparent bitmap lets the system taskbar material
 //! show through, without a color-key halo around the small glyphs.
-use super::{Entry, Layout, CELL};
+use super::{
+    monitor::{Feed, Monitor},
+    Entry, Layout, CELL,
+};
+use crate::launch::threads::Status;
 use crate::paint::{color, tone};
 use windows::{
     core::{w, Result},
@@ -16,11 +20,52 @@ use windows::{
     },
 };
 
+pub(super) fn light_theme() -> bool {
+    unsafe {
+        SHRegGetBoolUSValueW(
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            false,
+            true,
+        )
+        .as_bool()
+    }
+}
+
+pub(super) fn accents(light: bool) -> [u32; 3] {
+    if light {
+        [0x006e68, 0x6045be, 0xa24c0c]
+    } else {
+        [0x62e3d4, 0xc8baff, 0xffbb80]
+    }
+}
+
+pub(super) fn mark(status: Status, light: bool) -> (&'static str, &'static str, u32) {
+    let (symbol, label, day, night) = match status {
+        Status::Waiting => ("◆", "待处理", 0xb66400, 0xffc264),
+        Status::Failed => ("×", "已失败", 0xbd2637, 0xff8791),
+        Status::Running => ("●", "运行中", 0x0067be, 0x78bfff),
+        Status::Done => ("✓", "已完成", 0x067451, 0x5cd9a8),
+        Status::Stopped => ("■", "已停止", 0x586579, 0xb7c1cf),
+        Status::Unknown => ("?", "待确认", 0x586579, 0xb7c1cf),
+    };
+    (symbol, label, if light { day } else { night })
+}
+
+pub(super) fn mark_count(n: usize) -> usize {
+    match n {
+        0..=3 => n,
+        4..=11 => 2,
+        _ => 1,
+    }
+}
+
 pub(super) unsafe fn present(
     hwnd: HWND,
     layout: Layout,
     page: &[Entry],
     hover: Option<usize>,
+    monitor: &Monitor,
 ) -> Result<()> {
     let r = layout.rect;
     let size = SIZE {
@@ -48,7 +93,7 @@ pub(super) unsafe fn present(
     let dc = CreateCompatibleDC(None);
     let previous = SelectObject(dc, bitmap);
     let result = (|| {
-        paint(dc, size, layout.dpi, page, hover)?;
+        paint(dc, size, layout.dpi, page, hover, monitor)?;
         UpdateLayeredWindow(
             hwnd,
             None,
@@ -75,7 +120,14 @@ pub(super) unsafe fn present(
     result
 }
 
-unsafe fn paint(dc: HDC, size: SIZE, dpi: u32, page: &[Entry], hover: Option<usize>) -> Result<()> {
+pub(super) unsafe fn paint(
+    dc: HDC,
+    size: SIZE,
+    dpi: u32,
+    page: &[Entry],
+    hover: Option<usize>,
+    monitor: &Monitor,
+) -> Result<()> {
     let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
     let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -117,17 +169,18 @@ unsafe fn paint(dc: HDC, size: SIZE, dpi: u32, page: &[Entry], hover: Option<usi
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_TRAILING,
     )?;
-    let light = SHRegGetBoolUSValueW(
-        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-        w!("SystemUsesLightTheme"),
-        false,
-        true,
-    )
-    .as_bool();
-    let (ink, muted, accent, empty) = if light {
-        (0x17191d, 0x494c53, [0x006e68, 0x6045be, 0xa24c0c], 0xb42318)
+    let marker = font(10., DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    let count = font(
+        9.,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    )?;
+    let light = light_theme();
+    let accent = accents(light);
+    let (ink, muted, empty) = if light {
+        (0x17191d, 0x494c53, 0xb42318)
     } else {
-        (0xffffff, 0xd3d6dc, [0x62e3d4, 0xc8baff, 0xffbb80], 0xff9287)
+        (0xffffff, 0xd3d6dc, 0xff9287)
     };
     let brush = target.CreateSolidColorBrush(&color(ink, 1.), None)?;
     let text = |rect: D2D_RECT_F, s: &str, format: &IDWriteTextFormat, rgb| {
@@ -170,12 +223,50 @@ unsafe fn paint(dc: HDC, size: SIZE, dpi: u32, page: &[Entry], hover: Option<usi
             brush.SetColor(&color(ink, 0.18));
             target.FillRectangle(&rect(0., -12., 1., 12.), &brush);
         }
+        let slot = monitor.slots.get(&entry.number);
         text(
-            rect(4., -12., 28., 12.),
+            if slot.is_some() {
+                rect(3., -16., 29., 3.)
+            } else {
+                rect(4., -12., 28., 12.)
+            },
             &format!("{:02}", entry.number),
             &number,
             accent[tone(entry.number)],
         );
+        if let Some(slot) = slot {
+            let rows = slot.feed.rows();
+            if rows.is_empty() {
+                let symbol = match slot.feed {
+                    Feed::Ready(_) => "○",
+                    Feed::Checking => "…",
+                    Feed::Cli => "—",
+                    _ => "?",
+                };
+                text(rect(3., 1., 29., 15.), symbol, &marker, muted);
+            } else {
+                let n = mark_count(rows.len());
+                let overflow = rows.len() - n;
+                let mut left = if overflow == 0 {
+                    16. - n as f32 * 4.
+                } else {
+                    2.
+                };
+                for row in rows.iter().take(n) {
+                    let (symbol, _, rgb) = mark(row.status, light);
+                    text(rect(left - 1., 1., left + 9., 15.), symbol, &marker, rgb);
+                    left += 8.;
+                }
+                if overflow > 0 {
+                    let extra = if overflow > 99 {
+                        "99+".to_owned()
+                    } else {
+                        format!("+{overflow}")
+                    };
+                    text(rect(left - 1., 1., 30., 15.), &extra, &count, muted);
+                }
+            }
+        }
         for (row, title) in ["5h", "周"].iter().enumerate() {
             let y = row as f32 * 16. - 8.;
             text(rect(30., y - 8., 46., y + 8.), title, &label, muted);

@@ -338,11 +338,12 @@ fn native_window_and_controls() {
         a.act(("interval", 0));
         snapshot(&mut a, "update-settings-ready");
         let quota = ("taskbarQuota", 0);
+        let sessions = ("taskbarSessions", 0);
         let retry = ("retryFailed", 0);
         let imported = ("verifyImported", 0);
         let form = a.form.as_ref().unwrap();
         assert_eq!(form.values().unwrap(), ["120", "60", ""]);
-        assert!(!form.taskbar_quota && form.auto_update);
+        assert!(!form.taskbar_quota && !form.taskbar_sessions && form.auto_update);
         assert!(form.auto_verify.retry_failed && form.auto_verify.verify_imported);
         for (x, action) in [
             (35., retry),
@@ -361,7 +362,14 @@ fn native_window_and_controls() {
                 Some(quota)
             );
         }
-        a.act(quota);
+        for x in [311., 383.] {
+            assert_eq!(
+                a.canvas.which(form.rect.0 + x, form.rect.1 + 222.),
+                Some(sessions)
+            );
+        }
+        a.act(sessions);
+        assert!(a.form.as_ref().unwrap().taskbar_sessions && !a.data.taskbar_sessions);
         a.act(retry);
         a.act(imported);
         assert!(a.data.auto_verify.retry_failed && a.data.auto_verify.verify_imported);
@@ -369,18 +377,23 @@ fn native_window_and_controls() {
         a.act(("back", 0));
         a.act(("interval", 0));
         assert!(!a.form.as_ref().unwrap().taskbar_quota);
+        assert!(!a.form.as_ref().unwrap().taskbar_sessions);
         assert!(a.form.as_ref().unwrap().auto_verify.retry_failed);
         assert!(a.form.as_ref().unwrap().auto_verify.verify_imported);
         a.act(retry);
         a.act(quota);
+        a.act(sessions);
         snapshot(&mut a, "taskbar-quota-enabled");
         a.act(("submit", 0));
         assert!(a.data.taskbar_quota && a.updater.ready());
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert!(saved.taskbar_quota && saved.updates.automatic);
+        assert!(saved.monitor_sessions() && saved.needs_desktop_link(0));
+        assert!(!saved.rule(0).auto_resume && !saved.rule(0).multi);
         assert!(!saved.auto_verify.retry_failed && saved.auto_verify.verify_imported);
         a.act(("interval", 0));
         assert!(a.form.as_ref().unwrap().taskbar_quota);
+        assert!(a.form.as_ref().unwrap().taskbar_sessions);
         assert!(!a.form.as_ref().unwrap().auto_verify.retry_failed);
         a.act(imported);
         a.draw().unwrap();
@@ -425,6 +438,7 @@ fn native_window_and_controls() {
         a.act(("submit", 0));
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert!(!saved.taskbar_quota && saved.updates.automatic);
+        assert!(!saved.taskbar_sessions && !saved.needs_desktop_link(0));
         assert_eq!((saved.refresh, saved.running_interval()), (180, 30));
         assert_eq!(saved.updates.source, source.to_str().unwrap());
         // Restore the offline test source before any background checks run.
@@ -816,6 +830,7 @@ fn upgrade_keeps_prior_bindings_and_runs() {
     assert_eq!(m.running_interval(), 42);
     assert!(m.auto_verify.retry_failed && m.auto_verify.verify_imported);
     assert!(!m.taskbar_quota);
+    assert!(!m.taskbar_sessions);
     assert_eq!(m.owner(0), Some(0));
     assert_eq!(m.accounts[0].id, a.id);
     assert_eq!(m.units[0].profile.name, "旧实例");

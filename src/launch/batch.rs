@@ -1,6 +1,11 @@
 //! Desktop recovery is scoped to one verified instance, not the foreground tab.
 //! The encrypted journal is separate from diagnostic logs and survives rotation.
-use super::{bridge::Client, state, *};
+use super::{
+    bridge::Client,
+    state,
+    threads::{Current, Native, Snapshot},
+    *,
+};
 use crate::{
     diagnostics::recovery::Trace,
     model::{now, RecoveryResult, Rule},
@@ -351,68 +356,15 @@ pub struct Run {
     pub view: Live,
 }
 
-#[derive(Clone, Serialize, Deserialize, Default)]
-struct Current {
-    id: Uuid,
-    active: bool,
-    waiting: bool,
-    local: bool,
-    cwd: PathBuf,
-    project: Option<String>,
-    model: Option<String>,
-    turn: Option<Uuid>,
-    state: Option<String>,
-    completed: Option<i64>,
-    error: Option<String>,
-}
-type Snapshot = HashMap<Uuid, Current>;
-trait Native {
-    fn invoke(&self, request: Value) -> Result<Value>;
-}
-impl Native for Client {
-    fn invoke(&self, request: Value) -> Result<Value> {
-        self.call(request)
-    }
-}
 impl Run {
     fn authenticated(&self) -> Result<()> {
-        ensure!(
-            self.unit.bound() == Some(&self.account.id)
-                && self.unit.home(&self.root) == self.account.home(&self.root),
-            "账号绑定已变化"
-        );
-        transfer::checked_login(&self.account, &self.root)?;
-        Ok(())
+        threads::authenticated(&self.unit, &self.account, &self.root)
     }
-    fn call(&self, client: &impl Native, mut req: Value) -> Result<Value> {
-        req["email"] = json!(self.account.contact.email);
-        req["user"] = json!(self.account.uid);
-        req["workspace"] = json!(self.account.workspace.account_id);
-        let reply = client.invoke(req)?;
-        ensure!(reply["mismatch"] != true, "原生登录身份已变化");
-        Ok(reply)
+    fn call(&self, client: &impl Native, req: Value) -> Result<Value> {
+        threads::call(client, &self.account, req)
     }
     fn snapshot(&self, client: &impl Native, ids: &[Uuid]) -> Result<Snapshot> {
-        let mut state = HashMap::new();
-        for chunk in ids.chunks(40).chain(ids.is_empty().then_some(&[][..])) {
-            let mut res = self.call(client, json!({"op":"scan","ids":chunk}))?;
-            let rows: Vec<Current> = serde_json::from_value(res["rows"].take())?;
-            for row in rows {
-                if let Some(old) = state.insert(row.id, row.clone()) {
-                    ensure!(
-                        old.active == row.active
-                            && old.turn == row.turn
-                            && old.waiting == row.waiting,
-                        "会话状态正在变化"
-                    );
-                }
-            }
-        }
-        ensure!(
-            ids.iter().all(|i| state.contains_key(i)),
-            "原生会话清单不完整"
-        );
-        Ok(state)
+        threads::snapshot(client, &self.account, ids)
     }
     fn record(&self, plan: &Plan, row: &Row) {
         recovery!(

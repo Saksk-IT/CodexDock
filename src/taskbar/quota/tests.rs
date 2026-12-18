@@ -95,6 +95,8 @@ fn crowded_bar_rotates_and_keeps_the_hovered_target_stable() {
     let now = Instant::now();
     let mut bar = QuotaBar {
         tips: None,
+        monitor: Default::default(),
+        flyout: Default::default(),
         items: running().running_quotas(),
         layout: Layout::fit(
             RECT {

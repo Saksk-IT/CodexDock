@@ -644,9 +644,18 @@ pub struct Model {
     pub running_refresh: Option<i64>,
     pub auto_verify: AutoVerify,
     pub taskbar_quota: bool,
+    pub taskbar_sessions: bool,
     pub updates: crate::update::Settings,
 }
 impl Model {
+    pub fn monitor_sessions(&self) -> bool {
+        self.taskbar_quota && self.taskbar_sessions
+    }
+    pub fn needs_desktop_link(&self, i: usize) -> bool {
+        let unit = &self.units[i];
+        unit.profile.launch_mode == InstanceLaunchMode::App
+            && (self.monitor_sessions() || self.rule(i).batch(unit))
+    }
     pub fn running_interval(&self) -> i64 {
         // Older settings have one interval. Preserve manual mode and faster checks.
         self.running_refresh
