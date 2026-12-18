@@ -73,7 +73,7 @@ impl Stage {
             Approval => "等待审批或输入",
             Quota => "额度中断",
             StoppedForSwitch => "换号中断",
-            Queued => "排队中",
+            Queued => "已加入队列，正在核对会话",
             Sending => "准备发送",
             Submitted => "已提交，等待确认",
             Running => "已恢复 · 任务执行中",
@@ -82,7 +82,7 @@ impl Stage {
             Failed => "续跑失败",
             Interrupted => "已停止",
             Unknown => "待核对，不重发",
-            Native => "原生已接手",
+            Native => "Codex 已接手，未重发",
             Policy => "模型或权限不匹配",
             Depleted => "再次耗尽额度",
             Deferred => "等待下一次换号",
@@ -156,9 +156,34 @@ impl Row {
             .into_owned()
     }
 }
+// Live scheduling information only. Never replay a previous wait as a
+// current blocker when displaying or resuming a saved batch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueueWait {
+    SameDirectory(usize),
+    NeedsInput(usize),
+    Unconfirmed(usize),
+    DirectoryBusy,
+    Limit(usize),
+}
+
+impl std::fmt::Display for QueueWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SameDirectory(n) => write!(f, "同目录 · 等 #{n} 本轮结束"),
+            Self::NeedsInput(n) => write!(f, "等 #{n} 的审批或回复"),
+            Self::Unconfirmed(n) => write!(f, "同目录 · #{n} 状态待核对"),
+            Self::DirectoryBusy => f.write_str("等同目录的其他任务结束"),
+            Self::Limit(n) => write!(f, "已达并发上限（{n} 条）"),
+        }
+    }
+}
+impl crate::diagnostics::Field for QueueWait {}
+
 #[derive(Default)]
 pub struct View {
     pub rows: Vec<Row>,
+    pub waits: HashMap<Uuid, QueueWait>,
     pub note: &'static str,
     pub countdown: u8,
     pub paused: bool,

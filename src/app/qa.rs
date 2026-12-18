@@ -445,8 +445,9 @@ impl App {
         self.act(("recoveryMode", 3));
         assert_eq!(self.data.global, original);
         snapshot(self, "multi-options");
-        self.click_visible(("parallel", 0));
         self.click_visible(("serial", 0));
+        snapshot(self, "multi-options-serial");
+        self.click_visible(("parallel", 0));
         self.draw().unwrap();
         self.click_visible(("saveBatch", 0));
         assert_eq!(self.data.global.parallel, 4);
@@ -470,9 +471,9 @@ impl App {
             v.note = launch::batch::PROGRESS_NOTE;
             for (j, (project, title, stage)) in [
                 ("商城前端", "修复购物车数量更新", Running),
-                ("商城前端", "补充下单测试", Waiting),
+                ("商城前端", "补充下单测试", Queued),
                 ("订单服务", "核对退款逻辑", Done),
-                ("订单服务", "检查接口兼容性", Queued),
+                ("订单服务", "检查接口兼容性", Waiting),
                 ("数据报表", "修正日报汇总", Unknown),
             ]
             .into_iter()
@@ -488,12 +489,22 @@ impl App {
                 v.rows.push(row);
             }
         }
-        let rest = self.batch_view.lock().unwrap().rows.split_off(1);
+        let mut rest = self.batch_view.lock().unwrap().rows.split_off(1);
         snapshot(self, "multi-restored");
         assert!(has(self, ("stopRow", 0)) && !has(self, ("pauseBatch", 0)));
+        {
+            let mut v = self.batch_view.lock().unwrap();
+            let queued = rest.remove(0);
+            v.waits
+                .insert(queued.id, launch::batch::QueueWait::SameDirectory(1));
+            v.rows.push(queued);
+        }
+        snapshot(self, "multi-queue-directory");
+        assert!(has(self, ("stopRow", 1)) && has(self, ("pauseBatch", 0)));
         self.batch_view.lock().unwrap().rows.extend(rest);
         snapshot(self, "multi-progress");
         self.click_visible(("pauseBatch", 0));
+        snapshot(self, "multi-queue-paused");
         self.click_visible(("stopRow", 0));
         assert!(self.batch_view.lock().unwrap().paused);
         assert_eq!(self.batch_view.lock().unwrap().stop.len(), 1);

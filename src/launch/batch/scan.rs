@@ -392,7 +392,7 @@ impl Run {
             plan.rows.len(),
             usize::from(self.rule.parallel.clamp(1, 10)),
             if self.rule.serial_directory {
-                "同目录逐条"
+                "每个目录一次只运行 1 条会话"
             } else {
                 "允许同目录并行"
             }

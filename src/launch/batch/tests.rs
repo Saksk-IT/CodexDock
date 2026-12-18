@@ -14,6 +14,8 @@ struct Mock {
     exhaust: Option<Uuid>,
     stop: Option<(Uuid, Live)>,
     native: Option<Uuid>,
+    watch: Option<Live>,
+    observed: RefCell<Vec<(Uuid, QueueWait)>>,
 }
 impl Native for Mock {
     fn invoke(&self, v: Value) -> Result<Value> {
@@ -21,6 +23,15 @@ impl Native for Mock {
         let id = || serde_json::from_value::<Uuid>(v["id"].clone()).unwrap();
         match v["op"].as_str().unwrap() {
             "scan" => {
+                if let Some(view) = &self.watch {
+                    self.observed.borrow_mut().extend(
+                        view.lock()
+                            .unwrap()
+                            .waits
+                            .iter()
+                            .map(|(&id, &reason)| (id, reason)),
+                    );
+                }
                 let ids: Vec<Uuid> = serde_json::from_value(v["ids"].clone())?;
                 let result: Vec<_> = current
                     .values()
@@ -251,6 +262,85 @@ fn parallel_seven_stay_in_their_projects_and_release_slots() {
         !disk.contains("sensitive_title")
             && !disk.contains("Same Project")
             && !disk.contains(&saved.rows[0].id.to_string())
+    );
+}
+
+#[test]
+fn same_directory_names_the_blocker_then_releases_the_queued_session() {
+    let (_tmp, mut run, mut mock) = fixture(4);
+    let mut plan = queued(&run, &mock);
+    // The fixture sorts by cwd. Only the first two rows share a directory.
+    plan.rows.truncate(2);
+    assert_eq!(plan.rows[0].dir, plan.rows[1].dir);
+    let first = plan.rows[0].id;
+    let second = plan.rows[1].id;
+    run.rule.serial_directory = true;
+    mock.watch = Some(run.view.clone());
+    let result = run.run_queue(&mut plan, &mock).unwrap();
+    assert_eq!(result.result, RecoveryResult::Completed);
+    assert_eq!(*mock.sent.borrow(), [first, second]);
+    assert_eq!(*mock.peaks.borrow(), [1, 1]);
+    assert!(mock
+        .observed
+        .borrow()
+        .contains(&(second, QueueWait::SameDirectory(1))));
+    assert!(run.view.lock().unwrap().waits.is_empty());
+}
+
+#[test]
+fn an_existing_task_can_hold_the_first_slot_without_a_batch_number() {
+    let (_tmp, mut run, mut mock) = fixture(1);
+    let mut plan = queued(&run, &mock);
+    let id = plan.rows[0].id;
+    run.rule.serial_directory = true;
+    plan.show(&run.view, "等待原生客户端就绪");
+    mock.watch = Some(run.view.clone());
+    let mut other = mock.current.borrow()[&id].clone();
+    other.id = Uuid::new_v4();
+    other.active = true;
+    other.state = Some("inProgress".into());
+    mock.current.borrow_mut().insert(other.id, other);
+    run.run_queue(&mut plan, &mock).unwrap();
+    assert_eq!(*mock.observed.borrow(), [(id, QueueWait::DirectoryBusy)]);
+    assert_eq!(*mock.sent.borrow(), [id]);
+}
+
+#[test]
+fn queue_reasons_use_busy_slots_including_native_tasks_and_new_submissions() {
+    let (_tmp, run, mock) = fixture(4);
+    let mut plan = queued(&run, &mock);
+    let rows = &mut plan.rows;
+    let mut busy = HashMap::from([(rows[0].id, rows[0].dir.clone())]);
+    let reason = |rows: &[Row], index: usize, busy: &HashMap<Uuid, PathBuf>, serial, limit| {
+        dispatch::queue_wait(&rows[index], rows, busy, serial, limit)
+    };
+    rows[0].stage = Submitted;
+    assert_eq!(
+        reason(rows, 1, &busy, true, 5),
+        Some(QueueWait::SameDirectory(1))
+    );
+    assert_eq!(reason(rows, 1, &busy, false, 5), None);
+    assert_eq!(reason(rows, 2, &busy, true, 5), None);
+    assert_eq!(reason(rows, 2, &busy, true, 1), Some(QueueWait::Limit(1)));
+    rows[0].stage = Waiting;
+    assert_eq!(
+        reason(rows, 1, &busy, true, 5),
+        Some(QueueWait::NeedsInput(1))
+    );
+    rows[0].stage = Unknown;
+    assert_eq!(
+        reason(rows, 1, &busy, true, 5),
+        Some(QueueWait::Unconfirmed(1))
+    );
+    busy.insert(Uuid::new_v4(), rows[0].dir.clone());
+    assert_eq!(
+        reason(rows, 1, &busy, true, 5),
+        Some(QueueWait::DirectoryBusy)
+    );
+    busy.remove(&rows[0].id);
+    assert_eq!(
+        reason(rows, 1, &busy, true, 5),
+        Some(QueueWait::DirectoryBusy)
     );
 }
 

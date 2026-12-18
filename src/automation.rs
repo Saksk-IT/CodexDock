@@ -265,10 +265,12 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
         );
         let msg = format!(
             "{}   ·   {}   ·   已排除 {} 个目录",
-            if rule.serial_directory {
-                "同目录逐条恢复"
+            if rule.parallel == 1 {
+                "所有目录合计一次只运行 1 条"
+            } else if rule.serial_directory {
+                "同一工作目录一次只运行 1 条"
             } else {
-                "允许同目录并行"
+                "同一工作目录可同时运行多条"
             },
             if rule.allow_interrupt {
                 "允许倒计时中断"

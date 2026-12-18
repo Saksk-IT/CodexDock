@@ -1,5 +1,7 @@
 //! Local-only recovery dialogs. Session titles and paths are never log fields.
 use super::*;
+use crate::launch::batch::{QueueWait, Row, PROGRESS_NOTE};
+
 fn clip_hits(c: &mut Canvas, start: usize, body: Rect) {
     for (r, _) in &mut c.hits[start..] {
         let bottom = (r.1 + r.3).min(body.1 + body.3);
@@ -10,8 +12,8 @@ fn clip_hits(c: &mut Canvas, start: usize, body: Rect) {
 
 fn option(c: &mut Canvas, x: f32, y: f32, label: &str, yes: bool, key: &'static str) {
     check(c, x, y + 4., yes, (key, 0));
-    c.t(x + 29., y, 335., label, 13, INK, true);
-    c.hit(Rect(x + 23., y - 3., 320., 31.), (key, 0));
+    c.t(x + 29., y, 252., label, 13, INK, true);
+    c.hit(Rect(x + 23., y - 3., 258., 31.), (key, 0));
 }
 
 pub(in crate::view) fn batch_settings(
@@ -21,7 +23,7 @@ pub(in crate::view) fn batch_settings(
     scope: Option<usize>,
     offset: &mut f32,
 ) -> f32 {
-    let h = (c.height - 54.).clamp(416., 468.);
+    let h = (c.height - 54.).clamp(416., 508.);
     let label = scope.map_or_else(
         || "跟随全局的桌面实例".into(),
         |i| format!("实例 {:02}", m.units[i].number),
@@ -29,7 +31,7 @@ pub(in crate::view) fn batch_settings(
     let (x, y) = box_head(c, 800., h, &format!("多会话恢复 · {label}"));
     let left = x + 26.;
     let body = Rect(left, y + 70., 746., h - 145.);
-    let end = (310. - body.3).max(0.);
+    let end = (350. - body.3).max(0.);
     *offset = offset.clamp(0., end);
     let hit_start = c.hits.len();
     c.clip(body);
@@ -48,7 +50,7 @@ pub(in crate::view) fn batch_settings(
         left + 286.,
         top + 5.,
         435.,
-        "各项目轮流获得名额，超出上限的会话自动排队",
+        "所有目录共用这个上限。各目录轮流获得名额，超出的会话排队。",
         13,
         SUB,
         false,
@@ -57,27 +59,44 @@ pub(in crate::view) fn batch_settings(
         c,
         left,
         top + 51.,
-        "同一工作目录逐条恢复",
+        "同一工作目录一次只运行 1 条会话",
         rule.serial_directory,
         "serial",
     );
+    let example = if rule.parallel == 1 {
+        "并发上限为 1，所有目录的会话都要逐条运行。想让多条会话同时运行，请先调高上限。".into()
+    } else if rule.serial_directory {
+        format!(
+            "即使上限为 {} 条，同一目录也只能先运行 1 条。前一条本轮结束后，下一条会自动开始。",
+            rule.parallel
+        )
+    } else {
+        "同一目录的会话可以同时运行。如果它们会修改同一批文件，建议勾选左侧选项，避免互相覆盖。"
+            .into()
+    };
+    c.wrap(Rect(left + 286., top + 44., 442., 50.), &example, 13, SUB);
     option(
         c,
-        left + 363.,
-        top + 51.,
-        "允许倒计时 8 秒后中断运行中的任务",
+        left,
+        top + 111.,
+        "允许换号时中断任务（倒计时 8 秒）",
         rule.allow_interrupt,
         "interrupt",
     );
-    c.fill(Rect(left, top + 86., 734., 55.), BG, 7.);
-    c.wrap(Rect(left+14.,top+94.,700.,42.),if rule.allow_interrupt{
-        "换号会打断正在执行的任务，命令可能已经产生外部影响。仅在确认由本次切换中断后续跑。等待审批或输入时保留整个窗口。"
-    }else{
-        "默认等待运行中的任务结束。换号后重开原生 Codex，只继续因额度中断的任务。等待审批或输入时保留整个窗口。"
-    },13,if rule.allow_interrupt{AMBER}else{SUB});
+    c.wrap(
+        Rect(left + 286., top + 104., 442., 66.),
+        if rule.allow_interrupt {
+            "中断不会撤销已执行的命令。换号后仅续跑因额度或本次换号中断的任务。有会话等待审批或输入时暂不换号。"
+        } else {
+            "等任务结束后再换号，只续跑因额度中断的任务。有会话等待审批或输入时暂不换号。"
+        },
+        13,
+        if rule.allow_interrupt { AMBER } else { SUB },
+    );
+    c.fill(Rect(left, top + 173., 734., 1.), LINE, 0.);
     c.t(
         left,
-        top + 153.,
+        top + 193.,
         350.,
         "备用账号跟随工作台推荐",
         15,
@@ -86,14 +105,14 @@ pub(in crate::view) fn batch_settings(
     );
     if !rule.excluded_projects.is_empty() {
         c.button(
-            Rect(left + 535., top + 149., 198., 32.),
+            Rect(left + 535., top + 189., 198., 32.),
             &format!("取消 {} 个项目排除项", rule.excluded_projects.len()),
             ("includeAll", 0),
             4,
         );
     }
-    c.wrap(Rect(left,top+187.,722.,49.),"从账号库自动选择空闲、有效且两项额度均高于阈值的账号，排除已标记降智的账号。换号前再次核验，暂无可用账号时自动等待。",13,SUB);
-    c.wrap(Rect(left,top+238.,722.,55.),"新加入的账号也会参与推荐。换入的账号可访问本实例的本地会话，排除项目只能阻止自动续跑。续跑会执行真实任务并消耗额度。",13,SUB);
+    c.wrap(Rect(left,top+227.,722.,49.),"从账号库自动选择空闲、有效且两项额度均高于阈值的账号，排除已标记降智的账号。换号前再次核验，暂无可用账号时自动等待。",13,SUB);
+    c.wrap(Rect(left,top+278.,722.,55.),"新加入的账号也会参与推荐。换入的账号可访问本实例的本地会话，排除项目只能阻止自动续跑。续跑会执行真实任务并消耗额度。",13,SUB);
     c.pop();
     clip_hits(c, hit_start, body);
     activity::scrollbar(c, body, *offset, end);
@@ -102,7 +121,7 @@ pub(in crate::view) fn batch_settings(
         left,
         y + h - 48.,
         464.,
-        "仅支持桌面实例。退出 CodexDock 后，原窗口和任务会保留。",
+        "仅支持桌面实例。并发设置从下一批生效。退出后原窗口和任务会保留。",
         12,
         SUB,
         false,
@@ -120,6 +139,76 @@ pub(in crate::view) fn batch_settings(
         1,
     );
     end
+}
+
+fn status_text(v: &View, row: &Row) -> String {
+    if v.active && (v.cancel || v.stop.contains(&row.id)) && row.stage.stoppable() {
+        return "已请求停止".into();
+    }
+    if row.stage != Stage::Queued {
+        return row.stage.label().into();
+    }
+    if v.history || !v.active || v.handoff || v.settings_changed {
+        return "未发送续跑指令".into();
+    }
+    if v.paused {
+        return "已暂停派发".into();
+    }
+    if !v.dispatching {
+        return "等待 Codex 就绪".into();
+    }
+    v.waits
+        .get(&row.id)
+        .map_or_else(|| "正在核对会话".into(), ToString::to_string)
+}
+
+fn progress_note(v: &View, progress: Progress) -> String {
+    if v.cancel && v.active {
+        return "已请求停止，正在核对结果".into();
+    }
+    if v.countdown > 0 {
+        return format!(
+            "{} 秒后中断运行中的任务，可点「取消换号」保留原窗口",
+            v.countdown
+        );
+    }
+    if v.paused && v.active && progress.queued > 0 {
+        return "已暂停发送续跑指令。点击右上角「继续派发」即可恢复，已开始的任务不受影响。".into();
+    }
+    if !v.active || v.handoff || v.settings_changed || v.note != PROGRESS_NOTE || progress.stopping
+    {
+        return v.note.into();
+    }
+    // Surface anything that needs the user's attention before routine waits.
+    let Some((row, reason)) = v
+        .rows
+        .iter()
+        .filter(|r| r.stage == Stage::Queued)
+        .filter_map(|r| v.waits.get(&r.id).map(|reason| (r, reason)))
+        .min_by_key(|(_, reason)| {
+            !matches!(reason, QueueWait::NeedsInput(_) | QueueWait::Unconfirmed(_))
+        })
+    else {
+        return v.note.into();
+    };
+    match reason {
+        QueueWait::SameDirectory(n) if progress.queued == 1 => format!(
+            "同一工作目录一次只运行 1 条会话。#{n} 本轮结束后，#{} 会自动开始，无需手动重发。",
+            row.number
+        ),
+        QueueWait::SameDirectory(_) | QueueWait::DirectoryBusy => {
+            "同一工作目录一次只运行 1 条会话。该目录的任务结束后，下一条会自动开始。".into()
+        }
+        QueueWait::NeedsInput(n) => {
+            format!("请打开 #{n} 处理审批或回复提问。它本轮结束后，同目录的下一条会话会自动开始。")
+        }
+        QueueWait::Unconfirmed(n) => {
+            format!("请打开 #{n} 核对任务状态。确认它已结束前，同目录的会话会继续排队。")
+        }
+        QueueWait::Limit(n) => {
+            format!("这个实例最多同时运行 {n} 条会话。有空位后，下一条会自动开始，无需手动重发。")
+        }
+    }
 }
 
 pub(in crate::view) fn batch_dialog(
@@ -231,18 +320,7 @@ pub(in crate::view) fn batch_dialog(
             4,
         );
     }
-    let note = if v.cancel && v.active {
-        "已请求停止，正在核对结果".into()
-    } else if v.countdown > 0 {
-        format!(
-            "{} 秒后中断运行中的任务，可点「取消换号」保留原窗口",
-            v.countdown
-        )
-    } else if v.paused && v.active && progress.queued > 0 {
-        "已暂停派发，运行中的任务将继续".into()
-    } else {
-        v.note.to_string()
-    };
+    let note = progress_note(v, progress);
     c.t(
         l,
         y + 110.,
@@ -352,11 +430,7 @@ pub(in crate::view) fn batch_dialog(
                 l + 438.,
                 yy + 8.,
                 184.,
-                if v.stop.contains(&row.id) && row.stage.stoppable() {
-                    "已请求停止"
-                } else {
-                    row.stage.label()
-                },
+                &status_text(v, row),
                 13,
                 color,
                 true,
@@ -411,4 +485,43 @@ pub(in crate::view) fn batch_dialog(
         1,
     );
     end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_queue_explains_what_to_wait_for_and_when_to_act() {
+        let mut row = Row::default();
+        row.number = 2;
+        row.stage = Stage::Queued;
+        let mut v = View {
+            active: true,
+            dispatching: true,
+            note: PROGRESS_NOTE,
+            rows: vec![row.clone()],
+            ..Default::default()
+        };
+        let note = |v: &View| progress_note(v, v.progress());
+        v.waits.insert(row.id, QueueWait::SameDirectory(1));
+        assert_eq!(status_text(&v, &row), "同目录 · 等 #1 本轮结束");
+        assert!(note(&v).contains("#1 本轮结束后，#2 会自动开始"));
+
+        v.waits.insert(row.id, QueueWait::Limit(5));
+        assert!(status_text(&v, &row).contains("上限（5 条）"));
+        assert!(note(&v).contains("有空位后"));
+        v.waits.insert(row.id, QueueWait::NeedsInput(1));
+        assert!(note(&v).contains("打开 #1 处理审批"));
+        v.paused = true;
+        assert_eq!(status_text(&v, &row), "已暂停派发");
+        assert!(note(&v).contains("继续派发"));
+        v.stop.insert(row.id);
+        assert_eq!(status_text(&v, &row), "已请求停止");
+        v.active = false;
+        v.history = true;
+        v.note = "上次记录";
+        assert_eq!(status_text(&v, &row), "未发送续跑指令");
+        assert_eq!(note(&v), "上次记录");
+    }
 }

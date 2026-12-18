@@ -60,6 +60,34 @@ fn occupied(snapshot: &Snapshot, rows: &[Row]) -> HashMap<Uuid, PathBuf> {
     }
     busy
 }
+
+// Use the same occupied slots for the decision and its explanation. They
+// include native tasks outside this batch and starts made in this pass.
+pub(super) fn queue_wait(
+    row: &Row,
+    rows: &[Row],
+    busy: &HashMap<Uuid, PathBuf>,
+    serial_directory: bool,
+    limit: usize,
+) -> Option<QueueWait> {
+    if serial_directory {
+        let mut same = busy.iter().filter(|(_, dir)| same_directory(dir, &row.dir));
+        if let Some((id, _)) = same.next() {
+            // Only name a specific session if it is the sole blocker here.
+            if same.next().is_some() {
+                return Some(QueueWait::DirectoryBusy);
+            }
+            return Some(match rows.iter().find(|r| r.id == *id) {
+                Some(r) if r.stage == Waiting => QueueWait::NeedsInput(r.number),
+                Some(r) if r.stage == Unknown => QueueWait::Unconfirmed(r.number),
+                Some(r) => QueueWait::SameDirectory(r.number),
+                None => QueueWait::DirectoryBusy,
+            });
+        }
+    }
+    (busy.len() >= limit).then_some(QueueWait::Limit(limit))
+}
+
 fn summarize(rows: &[Row]) -> Summary {
     let has = |s| rows.iter().any(|r| r.stage == s);
     let result = if has(Unknown) || has(Sending) {
@@ -146,6 +174,9 @@ impl Run {
         if plan.rows[index].stage == stage {
             return Ok(());
         }
+        if plan.rows[index].stage == Queued {
+            self.view.lock().unwrap().waits.remove(&plan.rows[index].id);
+        }
         plan.rows[index].stage = stage;
         self.record(plan, &plan.rows[index]);
         self.publish(plan, PROGRESS_NOTE)
@@ -157,7 +188,12 @@ impl Run {
         let mut sent = HashMap::<Uuid, Instant>::new();
         let mut lost = 0;
         let limit = self.rule.parallel.clamp(1, 10) as usize;
-        self.view.lock().unwrap().dispatching = true;
+        {
+            // Even the first item may have to wait for an existing Codex task.
+            let mut view = self.view.lock().unwrap();
+            view.dispatching = true;
+            view.note = PROGRESS_NOTE;
+        }
         for &i in &order {
             self.record(plan, &plan.rows[i])
         }
@@ -305,11 +341,25 @@ impl Run {
                     self.transition(plan, i, if stop { Interrupted } else { Deferred })?;
                     continue;
                 }
-                if pause
-                    || busy.len() >= limit
-                    || self.rule.serial_directory
-                        && busy.values().any(|dir| same_directory(dir, &row.dir))
+                if pause {
+                    continue;
+                }
+                if let Some(reason) =
+                    queue_wait(row, &plan.rows, &busy, self.rule.serial_directory, limit)
                 {
+                    let previous = self.view.lock().unwrap().waits.insert(row.id, reason);
+                    if previous != Some(reason) {
+                        recovery!(
+                            self.trace,
+                            "thread",
+                            "批次 {} · 项目 {} · 会话 {} · 排队中 · {} · {} 秒",
+                            plan.batch,
+                            row.project_no,
+                            row.number,
+                            reason,
+                            now().abs_diff(plan.started)
+                        );
+                    }
                     continue;
                 }
                 if !row.still_valid(&self.unit, &self.root) {
