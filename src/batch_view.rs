@@ -1,6 +1,7 @@
 //! Local-only recovery dialogs. Session titles and paths are never log fields.
 use super::*;
 use crate::launch::batch::{QueueWait, Row, PROGRESS_NOTE};
+use crate::launch::threads::Status;
 
 fn clip_hits(c: &mut Canvas, start: usize, body: Rect) {
     for (r, _) in &mut c.hits[start..] {
@@ -142,11 +143,22 @@ pub(in crate::view) fn batch_settings(
 }
 
 fn status_text(v: &View, row: &Row) -> String {
+    if let Some(status) = v.later_turn(row) {
+        return match status {
+            Status::Running => "新一轮 · 执行中",
+            Status::Waiting => "新一轮 · 等待交互",
+            Status::Done => "新一轮 · 已完成",
+            Status::Failed => "新一轮 · 执行失败",
+            Status::Stopped => "新一轮 · 已停止",
+            Status::Unknown => "新一轮 · 待核对",
+        }
+        .into();
+    }
     if v.active && (v.cancel || v.stop.contains(&row.id)) && row.stage.stoppable() {
         return "已请求停止".into();
     }
     if row.stage != Stage::Queued {
-        return row.stage.label().into();
+        return v.display_stage(row).label().into();
     }
     if v.history || !v.active || v.handoff || v.settings_changed {
         return "未发送续跑指令".into();
@@ -220,7 +232,7 @@ pub(in crate::view) fn batch_dialog(
 ) -> f32 {
     let h = (c.height - 54.).clamp(339., 624.);
     let unit = &m.units[i];
-    let progress = v.progress();
+    let progress = v.display_progress();
     let title = if v.history {
         "上次恢复"
     } else if v.active && progress.tracking() {
@@ -418,7 +430,7 @@ pub(in crate::view) fn batch_dialog(
                 false,
             );
             c.t(l + 62., yy + 8., 351., label, 13, INK, false);
-            let color = match row.stage {
+            let color = match v.display_stage(row) {
                 Stage::Done | Stage::Finished | Stage::Running => GREEN,
                 Stage::Failed | Stage::Missing | Stage::Unknown | Stage::Policy => RED,
                 Stage::Approval | Stage::Waiting | Stage::Depleted => AMBER,
@@ -446,7 +458,7 @@ pub(in crate::view) fn batch_dialog(
             if v.batch > 0 {
                 c.button(Rect(l + 717., yy + 5., 73., 32.), "日志", ("rowLog", j), 4);
             }
-            if v.active && row.stage.stoppable() {
+            if v.can_stop(row) {
                 c.button(Rect(l + 798., yy + 5., 77., 32.), "停止", ("stopRow", j), 2);
             }
             c.fill(Rect(l + 12., yy + 43., 863., 1.), LINE, 0.);
@@ -461,7 +473,9 @@ pub(in crate::view) fn batch_dialog(
         l,
         y + h - 45.,
         606.,
-        if v.batch > 0 {
+        if v.rows.iter().any(|r| v.later_turn(r).is_some()) {
+            "「新一轮」表示原会话有后续任务，计入上方统计，不受「停止本批」影响。"
+        } else if v.batch > 0 {
             "只停止本批发起的轮次。状态不明时不会自动重发。"
         } else {
             "已完成、手动停止、已归档和其他实例的会话不会收到续跑指令。"

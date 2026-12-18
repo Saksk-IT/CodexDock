@@ -3,6 +3,7 @@
 mod draw;
 mod flyout;
 mod monitor;
+pub(crate) use monitor::ProgressWatch;
 #[cfg(test)]
 mod tests;
 mod tips;

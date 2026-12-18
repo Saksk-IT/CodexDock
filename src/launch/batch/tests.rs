@@ -208,6 +208,75 @@ fn matching_native_turn_resumes_before_its_reply_finishes() {
 }
 
 #[test]
+fn later_turns_change_visible_counts_without_acquiring_control() {
+    let original = Uuid::new_v4();
+    let sent = Uuid::new_v4();
+    let row = Row {
+        id: Uuid::new_v4(),
+        turn: original,
+        new_turn: Some(sent),
+        stage: Done,
+        ..Default::default()
+    };
+    let mut v = View {
+        rows: vec![row.clone()],
+        active: true,
+        dispatching: true,
+        ..Default::default()
+    };
+    let mut latest = Thread {
+        id: row.id,
+        title: String::new(),
+        project: String::new(),
+        updated: now(),
+        status: Status::Running,
+        turn: Some(original),
+    };
+    for turn in [None, Some(original), Some(sent)] {
+        latest.turn = turn;
+        v.observe(Some(std::slice::from_ref(&latest)));
+        assert_eq!(v.display_stage(&row), Done);
+        assert_eq!(v.later_turn(&row), None);
+    }
+    latest.turn = Some(Uuid::new_v4());
+    latest.id = Uuid::new_v4();
+    v.observe(Some(std::slice::from_ref(&latest)));
+    assert_eq!(v.display_progress().running, 0);
+    latest.id = row.id;
+    v.observe(Some(std::slice::from_ref(&latest)));
+    assert_eq!(v.display_progress().running, 1);
+    assert_eq!(v.display_progress().done, 0);
+    assert_eq!(v.progress().done, 1);
+    // A stale button cannot stop the new turn even if the worker still
+    // considers the submitted turn active.
+    v.rows[0].stage = Running;
+    assert!(!v.can_stop(&v.rows[0]));
+    v.rows[0].stage = Done;
+    assert!(v.observe(None));
+    assert_eq!(v.display_progress().unknown, 1);
+    assert_eq!(v.display_progress().done, 0);
+    for (status, expected) in [
+        (Status::Waiting, Waiting),
+        (Status::Done, Done),
+        (Status::Running, Running),
+        (Status::Stopped, Interrupted),
+        (Status::Failed, Failed),
+    ] {
+        if status == Status::Running {
+            latest.turn = Some(Uuid::new_v4());
+        }
+        latest.status = status;
+        v.observe(Some(std::slice::from_ref(&latest)));
+        assert_eq!(v.display_stage(&row), expected);
+        assert_eq!(v.progress().done, 1);
+    }
+    v.observe(Some(&[]));
+    assert_eq!(v.display_stage(&row), Failed);
+    assert!(v.clear_activity());
+    assert_eq!(v.display_stage(&row), Done);
+}
+
+#[test]
 fn progress_does_not_count_unconfirmed_or_queued_turns_as_running() {
     let mut v = View {
         dispatching: true,

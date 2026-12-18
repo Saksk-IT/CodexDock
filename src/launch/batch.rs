@@ -3,7 +3,7 @@
 use super::{
     bridge::Client,
     state,
-    threads::{Current, Native, Snapshot},
+    threads::{Current, Native, Snapshot, Status, Thread},
     *,
 };
 use crate::{
@@ -183,6 +183,7 @@ impl crate::diagnostics::Field for QueueWait {}
 #[derive(Default)]
 pub struct View {
     pub rows: Vec<Row>,
+    pub(crate) activity: Activity,
     pub waits: HashMap<Uuid, QueueWait>,
     pub note: &'static str,
     pub countdown: u8,
@@ -199,6 +200,15 @@ pub struct View {
     pub shown: bool,
     pub history: bool,
     pub resumable: bool,
+}
+
+// Only the dialog consumes this data. A later turn in a known thread
+// never becomes a submission, claim or cancellation target of this batch.
+#[derive(Default)]
+pub(crate) struct Activity {
+    target: String,
+    home: String,
+    latest: HashMap<Uuid, (Uuid, Status)>,
 }
 
 // A successful turn/start only acknowledges submission. Once the matching
@@ -220,7 +230,81 @@ pub struct Progress {
 }
 
 impl View {
+    pub fn watching(&self, unit: &Unit) -> bool {
+        self.batch != 0
+            && (self.dispatching || self.done)
+            && !self.rows.is_empty()
+            && unit.bound() == Some(self.activity.target.as_str())
+            && unit.profile.user_data_dir == self.activity.home
+    }
+
+    pub fn clear_activity(&mut self) -> bool {
+        let changed = !self.activity.latest.is_empty();
+        self.activity.latest.clear();
+        changed
+    }
+
+    pub fn observe(&mut self, threads: Option<&[Thread]>) -> bool {
+        let mut next: HashMap<_, _> = threads
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| Some((t.id, (t.turn?, t.status))))
+            .collect();
+        // Only recent terminal replies are in the feed. Losing sight of
+        // a follow-up is not evidence that the old result is current again.
+        for row in &self.rows {
+            if let Some(&(turn, status)) = self.activity.latest.get(&row.id) {
+                next.entry(row.id).or_insert((
+                    turn,
+                    match status {
+                        Status::Running | Status::Waiting => Status::Unknown,
+                        other => other,
+                    },
+                ));
+            }
+        }
+        if next == self.activity.latest {
+            return false;
+        }
+        self.activity.latest = next;
+        true
+    }
+
+    pub fn later_turn(&self, row: &Row) -> Option<Status> {
+        let &(turn, status) = self.activity.latest.get(&row.id)?;
+        (turn != row.turn && Some(turn) != row.new_turn).then_some(status)
+    }
+
+    pub fn display_stage(&self, row: &Row) -> Stage {
+        let status = self.later_turn(row).or_else(|| {
+            // A saved running turn can finish while history is open.
+            let &(turn, status) = self.activity.latest.get(&row.id)?;
+            (self.done && row.stage.owned() && row.new_turn == Some(turn)).then_some(status)
+        });
+        match status {
+            Some(Status::Running) => Running,
+            Some(Status::Waiting) => Waiting,
+            Some(Status::Done) => Done,
+            Some(Status::Stopped) => Interrupted,
+            Some(Status::Failed) => Failed,
+            Some(Status::Unknown) => Unknown,
+            None => row.stage,
+        }
+    }
+
+    pub fn can_stop(&self, row: &Row) -> bool {
+        self.active && row.stage.stoppable() && self.later_turn(row).is_none()
+    }
+
+    pub fn display_progress(&self) -> Progress {
+        self.counts(|row| self.display_stage(row))
+    }
+
     pub fn progress(&self) -> Progress {
+        self.counts(|row| row.stage)
+    }
+
+    fn counts(&self, stage: impl Fn(&Row) -> Stage) -> Progress {
         let mut p = Progress {
             dispatching: self.dispatching,
             paused: self.paused,
@@ -228,7 +312,7 @@ impl View {
             ..Default::default()
         };
         for row in &self.rows {
-            match row.stage {
+            match stage(row) {
                 Queued => p.queued += 1,
                 Sending => p.sending += 1,
                 Submitted => p.submitted += 1,
@@ -390,6 +474,10 @@ impl Plan {
     }
     pub fn show(&self, live: &Live, note: &'static str) {
         let mut v = live.lock().unwrap();
+        if self.switched && self.batch != 0 {
+            v.activity.target.clone_from(&self.target);
+            v.activity.home.clone_from(&self.home);
+        }
         v.rows = self.rows.clone();
         v.note = note;
         v.batch = self.batch;

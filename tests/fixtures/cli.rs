@@ -242,12 +242,16 @@ fn serve_fixture_desktop(home: &Path) {
                 format!(r#"{{"started":"{}"}}"#, rows[j][2])
             } else {
                 let complete = home.join("complete-turns").exists();
+                let manual = fs::read_to_string(home.join("manual-turn")).ok();
+                let has_manual = |id: &str| manual.as_ref().is_some_and(|t| t.contains(id));
                 let states = rows
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| msg.contains(r[0]))
+                    .filter(|(_, r)| msg.contains(r[0]) || has_manual(r[0]))
                     .map(|(i, r)| {
-                        if let Some(s)=interrupted.as_deref().filter(|_| i==0) {
+                        if has_manual(r[0]) {
+                            manual.as_deref().unwrap()
+                        } else if let Some(s)=interrupted.as_deref().filter(|_| i==0) {
                             s
                         } else if !submitted[i] {
                             r[3]

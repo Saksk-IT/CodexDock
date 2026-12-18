@@ -277,7 +277,7 @@ impl Run {
             let note = if plan.rows.is_empty() {
                 "还没有多会话恢复记录"
             } else {
-                "上次记录 · 仅展示已保存的状态"
+                "按上次恢复的会话显示。新一轮任务单独标注，原恢复结果可在本批日志中查看。"
             };
             let ids = plan
                 .rows

@@ -122,6 +122,7 @@ impl Current {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Thread {
     pub id: Uuid,
+    pub turn: Option<Uuid>,
     pub title: String,
     pub project: String,
     pub updated: i64,
@@ -180,6 +181,7 @@ fn collect(
         }
         rows.push(Thread {
             id: t.id,
+            turn: t.turn,
             title: if title.is_empty() {
                 format!("会话 {}", &t.id.to_string()[..8])
             } else {

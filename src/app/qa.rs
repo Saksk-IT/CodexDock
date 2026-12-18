@@ -493,7 +493,27 @@ impl App {
         snapshot(self, "multi-restored");
         assert!(has(self, ("stopRow", 0)) && !has(self, ("pauseBatch", 0)));
         {
+            use launch::threads::{Status, Thread};
             let mut v = self.batch_view.lock().unwrap();
+            let mut row = rest[0].clone();
+            row.stage = launch::batch::Stage::Finished;
+            v.observe(Some(&[Thread {
+                id: row.id,
+                turn: Some(uuid::Uuid::new_v4()),
+                title: row.title.clone(),
+                project: row.project_name(),
+                updated: now(),
+                status: Status::Running,
+            }]));
+            v.rows.push(row);
+            assert_eq!(v.display_progress().running, 2);
+        }
+        snapshot(self, "multi-follow-up");
+        assert!(has(self, ("stopRow", 0)) && !has(self, ("stopRow", 1)));
+        {
+            let mut v = self.batch_view.lock().unwrap();
+            v.rows.pop();
+            v.observe(Some(&[]));
             let queued = rest.remove(0);
             v.waits
                 .insert(queued.id, launch::batch::QueueWait::SameDirectory(1));
@@ -1649,6 +1669,7 @@ fn consecutive_multi_switches() {
 
 fn exercise_multi_switch(chain: bool) {
     use crate::tests;
+    use launch::batch::Stage;
     use rusqlite::{params, Connection};
     use serde_json::json;
     use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
@@ -1685,7 +1706,8 @@ fn exercise_multi_switch(chain: bool) {
         db.execute_batch("CREATE TABLE threads(id TEXT,archived INTEGER,cwd TEXT,rollout_path TEXT,source TEXT,originator TEXT,thread_source TEXT,attached_thread_parent_id TEXT,agent_nickname TEXT,agent_role TEXT,model_provider TEXT,approval_mode TEXT,sandbox_policy TEXT,model TEXT,title TEXT,updated_at INTEGER)").unwrap();
         let mut config = String::new();
         let stamp = now();
-        for j in 0..5 {
+        let mut manual = json!(null);
+        for j in 0..if chain { 5 } else { 6 } {
             let dir = temp.0.join(format!("{}/Same", j % 3));
             fs::create_dir_all(&dir).unwrap();
             let id = new_id();
@@ -1703,7 +1725,11 @@ fn exercise_multi_switch(chain: bool) {
                 "error":failed.then_some("usageLimitExceeded"),"model":"test"})
             };
             let mut running = state(&new, false);
-            config += &format!("{id}|{old}|{new}|{}|{running}", state(&old, true));
+            // The sixth thread was already finished at the time of the switch.
+            if j == 5 {
+                manual = running.clone();
+            }
+            config += &format!("{id}|{old}|{new}|{}|{running}", state(&old, j < 5));
             // Leave one long-running task in native Codex after the others finish.
             if j == 0 {
                 running["active"] = json!(true);
@@ -1744,6 +1770,48 @@ fn exercise_multi_switch(chain: bool) {
         a.act(("progress", 0));
         assert!(a.popup == Some(Popup::Batch(0)));
         assert!(a.batch_view.lock().unwrap().active);
+        let write_turn = |turn: &serde_json::Value| {
+            crate::transfer::write_atomic(&home.join("manual-turn"), turn.to_string().as_bytes())
+                .unwrap();
+        };
+        if !chain {
+            assert!(!a.data.monitor_sessions());
+            let index = a
+                .batch_view
+                .lock()
+                .unwrap()
+                .rows
+                .iter()
+                .position(|r| r.stage == Stage::Finished)
+                .unwrap();
+            manual["active"] = json!(true);
+            manual["state"] = json!("inProgress");
+            manual["completed"] = json!(null);
+            write_turn(&manual);
+            wait(&mut a, |a| {
+                a.batch_view.lock().unwrap().display_progress().running == 2
+            });
+            a.act(("stopRow", index));
+            {
+                let v = a.batch_view.lock().unwrap();
+                assert_eq!(v.display_stage(&v.rows[index]), Stage::Running);
+                assert_eq!(v.rows[index].stage, Stage::Finished);
+                assert_eq!(v.progress().running, 1);
+                assert!(v.stop.is_empty());
+            }
+            // The taskbar now supplies the very same view, including input waits.
+            manual["waiting"] = json!(true);
+            write_turn(&manual);
+            a.data.taskbar_quota = true;
+            a.data.taskbar_sessions = true;
+            wait(&mut a, |a| {
+                a.batch_view.lock().unwrap().display_progress().waiting == 1
+            });
+            let v = a.batch_view.lock().unwrap();
+            assert_eq!(v.display_progress().running, 1);
+            assert_eq!(v.progress().waiting, 0);
+            assert_eq!(a.operations[&id].status(), "监测中");
+        }
         let account = a.data.accounts[1].id.clone();
         assert!(a.reserved(&account));
         assert!(!a.refresh_blocked(&a.data.accounts[0].id));
@@ -1846,11 +1914,46 @@ fn exercise_multi_switch(chain: bool) {
         );
         assert_ne!(a.data.units[0].profile.last_pid, pid);
         let plan = launch::batch::Plan::read(&temp.0, &a.data.units[0]).unwrap();
-        assert_eq!(plan.rows.len(), if chain { 1 } else { 5 });
-        for (j, row) in plan.rows.iter().enumerate() {
-            assert_eq!(row.stage, launch::batch::Stage::Done, "{}", a.notice);
+        assert_eq!(plan.rows.len(), if chain { 1 } else { 6 });
+        if !chain {
+            assert_eq!(
+                plan.rows
+                    .iter()
+                    .filter(|r| r.stage == Stage::Finished)
+                    .count(),
+                1
+            );
+            assert!(!home.join("submitted-5").exists());
+            // A new reply must also stay visible after the worker has exited.
+            a.dismiss();
+            a.act(("batchLast", 0));
+            wait(&mut a, |a| {
+                let v = a.batch_view.lock().unwrap();
+                v.history && v.done && v.display_progress().waiting == 1
+            });
+            manual["waiting"] = json!(false);
+            manual["active"] = json!(false);
+            manual["state"] = json!("completed");
+            manual["completed"] = json!(now());
+            db.execute(
+                "UPDATE threads SET updated_at=? WHERE id=?",
+                params![now(), manual["id"].as_str()],
+            )
+            .unwrap();
+            write_turn(&manual);
+            wait(&mut a, |a| {
+                a.batch_view.lock().unwrap().display_progress().done == 6
+            });
+            assert_eq!(a.batch_view.lock().unwrap().progress().done, 5);
+            a.dismiss();
+        }
+        for j in 0..if chain { 1 } else { 5 } {
             assert!(home.join(format!("submitted-{j}")).exists());
         }
+        assert_eq!(
+            plan.rows.iter().filter(|r| r.stage == Stage::Done).count(),
+            if chain { 1 } else { 5 }
+        );
         assert!(!home.join("resume.proof").exists());
         launch::close_instance(&a.data.units[0], &temp.0, true).unwrap();
         drop(a);

@@ -1,5 +1,6 @@
 //! Keep the manager separate even when launched from a packaged Codex session.
 mod quota;
+pub(crate) use quota::ProgressWatch;
 pub use quota::{QuotaBar, QUOTA_EVENT};
 
 use windows::{

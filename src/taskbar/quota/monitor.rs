@@ -92,6 +92,24 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    fn new(u: &Unit, now: Instant) -> Self {
+        Self {
+            source: Source::new(u).unwrap(),
+            feed: Feed::Checking,
+            pending: None,
+            next: now,
+        }
+    }
+    fn start(&mut self, m: &Model, i: usize, k: usize, root: &Path, runtime: &Runtime) {
+        let unit = m.units[i].clone();
+        let account = m.accounts[k].clone();
+        let root = root.to_owned();
+        let (tx, rx) = channel();
+        self.pending = Some(rx);
+        runtime.spawn_blocking(move || {
+            let _ = tx.send(threads::monitor(&unit, &account, &root).ok());
+        });
+    }
     #[cfg(test)]
     pub(super) fn sample(u: &Unit, rows: Vec<Thread>) -> Self {
         Self {
@@ -156,12 +174,7 @@ impl Monitor {
             let Some(k) = m.account(i) else { continue };
             let slot = self.slots.entry(u.number).or_insert_with(|| {
                 dirty = true;
-                Slot {
-                    source: Source::new(u).unwrap(),
-                    feed: Feed::Checking,
-                    pending: None,
-                    next: now,
-                }
+                Slot::new(u, now)
             });
             let blocked = if u.profile.launch_mode == InstanceLaunchMode::Cli {
                 Some(Feed::Cli)
@@ -189,15 +202,8 @@ impl Monitor {
         }
         due.sort_unstable();
         for (_, i, k) in due.into_iter().take(PARALLEL.saturating_sub(active)) {
-            let u = m.units[i].clone();
-            let slot = self.slots.get_mut(&u.number).unwrap();
-            let account = m.accounts[k].clone();
-            let root = root.to_owned();
-            let (tx, rx) = channel();
-            slot.pending = Some(rx);
-            runtime.spawn_blocking(move || {
-                let _ = tx.send(threads::monitor(&u, &account, &root).ok());
-            });
+            let slot = self.slots.get_mut(&m.units[i].number).unwrap();
+            slot.start(m, i, k, root, runtime);
         }
         dirty
     }
@@ -238,6 +244,47 @@ impl Monitor {
         }
         self.jump = None;
         !matches!(result, Ok(true))
+    }
+}
+
+// Reuse the taskbar feed when enabled. Otherwise watch only the open
+// progress dialog, without populating any taskbar slots or jump targets.
+#[derive(Default)]
+pub(crate) struct ProgressWatch(Option<Slot>);
+
+impl ProgressWatch {
+    pub fn read<'a>(
+        &'a mut self,
+        bar: &'a QuotaBar,
+        m: &Model,
+        i: usize,
+        root: &Path,
+        runtime: &Runtime,
+    ) -> Option<&'a [Thread]> {
+        let u = &m.units[i];
+        let slot = if m.monitor_sessions() {
+            self.0 = None;
+            bar.monitor
+                .slots
+                .get(&u.number)
+                .filter(|s| s.source.matches(u))?
+        } else {
+            if self.0.as_ref().is_some_and(|s| !s.source.matches(u)) {
+                self.0 = None;
+            }
+            let k = m.account(i)?;
+            let now = Instant::now();
+            let slot = self.0.get_or_insert_with(|| Slot::new(u, now));
+            slot.poll(now);
+            if slot.pending.is_none() && now >= slot.next {
+                slot.start(m, i, k, root, runtime);
+            }
+            slot
+        };
+        match &slot.feed {
+            Feed::Ready(rows) => Some(rows),
+            _ => None,
+        }
     }
 }
 

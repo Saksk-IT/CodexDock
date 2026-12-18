@@ -1,4 +1,4 @@
-# CodexDock 0.4.19 署名与改动
+# CodexDock 0.4.21 署名与改动
 
 CodexDock 移植并改编了 jlcodes99 及贡献者的 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/tree/d62beb45f1e4376b00e54615595e9ec087fa0d02) 中的部分代码。上游版本为 `d62beb45f1e4376b00e54615595e9ec087fa0d02`。本项目沿用 [CC BY-NC-SA 4.0 署名－非商业性使用－相同方式共享](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。其他依赖遵循各自的许可证。
 

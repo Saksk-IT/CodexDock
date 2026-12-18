@@ -64,6 +64,7 @@ pub struct App {
     pub session_check: Option<Receiver<Option<launch::SessionPreview>>>,
     pub recovery_log: Vec<recovery::Entry>,
     pub batch_view: launch::batch::Live,
+    progress_watch: crate::taskbar::ProgressWatch,
     pub batch_rule: Rule,
     pub log_details: bool,
     pub log_run: Option<recovery::RunKey>,
@@ -144,6 +145,7 @@ impl App {
             session_check: None,
             recovery_log: Vec::new(),
             batch_view: launch::batch::live(),
+            progress_watch: Default::default(),
             batch_rule: Rule::default(),
             log_filter: None,
             log_run: None,
@@ -857,6 +859,7 @@ impl App {
         if self.data.monitor_sessions() {
             self.update_session_monitor();
         }
+        changed |= self.update_batch_activity();
         let second = self.last_tick != t;
         if second {
             self.last_tick = t;

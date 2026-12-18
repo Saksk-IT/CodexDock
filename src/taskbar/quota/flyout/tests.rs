@@ -230,6 +230,7 @@ fn sample() -> (Monitor, Vec<Entry>) {
             .enumerate()
             .map(|(j, (status, title))| Thread {
                 id: Uuid::new_v4(),
+                turn: Some(Uuid::new_v4()),
                 title: title.into(),
                 project: ["order-api", "auth-service", "api-docs"][j].into(),
                 status,

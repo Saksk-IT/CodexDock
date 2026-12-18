@@ -2,6 +2,32 @@ use super::*;
 use launch::batch::{self, Stage};
 
 impl App {
+    pub(super) fn update_batch_activity(&mut self) -> bool {
+        let Some(Popup::Batch(i)) = self.popup else {
+            self.progress_watch = Default::default();
+            return false;
+        };
+        let mut view = self.batch_view.lock().unwrap();
+        let Some(unit) = self.data.units.get(i).filter(|u| view.watching(u)) else {
+            self.progress_watch = Default::default();
+            return view.clear_activity();
+        };
+        if unit.process_issue.is_some()
+            || !launch::connected(unit)
+            || self
+                .operations
+                .get(&unit.profile.id)
+                .is_some_and(|op| op.failure().is_none() && op.batch_progress().is_none())
+        {
+            self.progress_watch = Default::default();
+            return view.observe(None);
+        }
+        let rows = self
+            .progress_watch
+            .read(&self.quotas, &self.data, i, &self.root, &self.runtime);
+        view.observe(rows)
+    }
+
     pub(super) fn batch_settings(&mut self, key: &str, k: usize) -> Result<()> {
         let r = &mut self.batch_rule;
         match key {
@@ -125,7 +151,7 @@ impl App {
                 recovery!(trace, "cancel", "批次 {} · 取消本批恢复", batch);
             }
             "stopRow" if v.active => {
-                if let Some(r) = v.rows.get(k).filter(|r| r.stage.stoppable()) {
+                if let Some(r) = v.rows.get(k).filter(|r| v.can_stop(r)) {
                     let id = r.id;
                     recovery!(
                         trace,
