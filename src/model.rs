@@ -676,9 +676,14 @@ pub struct Model {
     pub auto_verify: AutoVerify,
     pub taskbar_quota: bool,
     pub taskbar_sessions: bool,
+    /// Older installations inherit the existing automatic check preference.
+    pub desktop_checks: Option<bool>,
     pub updates: crate::update::Settings,
 }
 impl Model {
+    pub fn check_desktop_updates(&self) -> bool {
+        self.desktop_checks.unwrap_or(self.updates.automatic)
+    }
     pub fn monitor_sessions(&self) -> bool {
         self.taskbar_quota && self.taskbar_sessions
     }

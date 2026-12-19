@@ -57,12 +57,14 @@ pub(crate) mod batch;
 #[cfg(test)]
 mod bridge_test;
 mod session;
+mod skydive;
 mod state;
 pub(crate) mod threads;
 #[cfg(test)]
 use control::stop;
 pub use control::{background, close_instance, focus};
 pub(crate) use session::{Session, SessionPreview};
+pub(crate) use skydive::check_storage as check_desktop_storage;
 pub use state::old_profiles;
 fn clean_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
     let mut cmd = Command::new(exe);
@@ -88,8 +90,11 @@ fn clean_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -
 }
 
 fn desktop_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
+    // The literal home is part of Skydive's storage identity. A short name
+    // for the same folder can select a different task history.
     let data = home.join("desktop");
     let mut cmd = clean_command(exe, home, dir, proxy);
+    skydive::isolate(&mut cmd);
     if let Some(endpoint) = proxy {
         cmd.args(endpoint.browser_args());
     }
@@ -661,6 +666,9 @@ pub async fn start(
     ensure!(!running(u)?, "实例已启动");
     let home = u.home(root);
     ensure!(a.home(root) == home, "登录目录与实例不一致");
+    if u.profile.launch_mode == InstanceLaunchMode::App {
+        check_desktop_storage(&home)?;
+    }
     let dir = u.project_dir(root);
     if u.profile.working_dir.is_none() {
         std::fs::create_dir_all(&dir)?;

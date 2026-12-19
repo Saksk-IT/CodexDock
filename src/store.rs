@@ -128,6 +128,7 @@ impl Store {
             auto_verify: m.auto_verify,
             taskbar_quota: m.taskbar_quota,
             taskbar_sessions: m.taskbar_sessions,
+            desktop_checks: m.desktop_checks,
             updates: m.updates.clone(),
             ..Model::default()
         };

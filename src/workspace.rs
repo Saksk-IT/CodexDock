@@ -1,6 +1,7 @@
 //! Dimensions follow the workbench canvas: mast 73, hero 77, identity 48,
 //! footer 39. A completely unbound card uses its own 275px empty state.
 use super::*;
+use crate::desktop::{State, Versions};
 use chrono::NaiveDate;
 const TITLE: [u32; 3] = [0x08655e, 0x514398, 0x924917];
 const TAB: u32 = 0x2853d8;
@@ -179,6 +180,7 @@ fn unit(
     r: Rect,
     op: Option<&crate::app::Operation>,
     tasks: &Tasks,
+    versions: &Versions,
 ) {
     let Rect(x, y, w, _) = r;
     let u = &m.units[i];
@@ -442,14 +444,135 @@ fn unit(
             c.center(button, label, 13, ink, true);
         }
         c.fill(Rect(end - 55., row + 7., 1., 12.), LINE, 0.);
+        if p.launch_mode == InstanceLaunchMode::App {
+            let button = Rect(l, row + 27., inner, 25.);
+            let behind = versions.behind(u);
+            let fg = if behind { 0xa65312 } else { SUB };
+            c.hit(button, ("desktopUpdates", 0));
+            if c.over(button) {
+                c.fill(button, LIGHT, 5.);
+            }
+            c.t(
+                l + 4.,
+                button.1,
+                inner - 88.,
+                &versions.client_label(u),
+                12,
+                fg,
+                false,
+            );
+            c.right(
+                end - 83.,
+                button.1,
+                64.,
+                if behind { "待重启" } else { "查看版本" },
+                12,
+                TAB,
+                false,
+            );
+            c.glyph("right", end - 16., button.1 + 7., 12., TAB);
+        }
     }
 }
+
+pub(super) fn desktop_updates(c: &mut Canvas, m: &Model, versions: &Versions) {
+    let (x, y) = box_head(c, 562., 404., "ChatGPT 版本与更新");
+    let l = x + 26.;
+    let state = versions.state(m);
+    for (offset, label, value) in [
+        (81., "本机商店版", versions.installed_label()),
+        (118., "官方发布版本", versions.latest_label()),
+    ] {
+        c.t(l, y + offset, 128., label, 14, SUB, false);
+        c.right(l + 130., y + offset, 380., &value, 14, INK, true);
+    }
+    let (status, message, ink) = match state {
+        State::Checking => (
+            "正在检查更新",
+            "正在查询 OpenAI 的商店版本。可以关闭此窗口，检查会在后台继续。",
+            TAB,
+        ),
+        State::Staged => (
+            "新版已下载，尚未对当前用户生效",
+            "保存工作，退出全部 ChatGPT 和 Skydive 后重开。若版本不变，请检查商店。",
+            TAB,
+        ),
+        State::Available => (
+            "有可用更新",
+            "多个实例共用商店版。请先保存工作，再到 Microsoft Store 更新 ChatGPT。",
+            TAB,
+        ),
+        State::Restart => (
+            "部分实例仍在使用旧版本",
+            "请保存工作，退出仍在运行的旧版窗口，再从实例卡片启动。",
+            0xa65312,
+        ),
+        State::Current => (
+            "未发现更新",
+            "各实例共用商店版。卡片上的版本来自正在运行的桌面进程。",
+            GREEN,
+        ),
+        State::Unknown => (
+            "商店版更新",
+            "点击「检查更新」查询 OpenAI 发布的商店版本，也可直接打开商店查看。",
+            SUB,
+        ),
+    };
+    c.fill(Rect(l, y + 159., 510., 98.), BG, 9.);
+    c.dot(l + 18., y + 183., 3.5, ink);
+    c.t(l + 30., y + 170., 458., status, 14, ink, true);
+    c.wrap(Rect(l + 15., y + 202., 480., 47.), message, 13, SUB);
+    let auto = ("desktopAuto", 0);
+    check(c, l + 1., y + 278., m.check_desktop_updates(), auto);
+    c.hit(Rect(l + 24., y + 270., 445., 31.), auto);
+    c.t(
+        l + 27.,
+        y + 273.,
+        477.,
+        "启动时和每小时检查 ChatGPT 更新，仅提醒",
+        13,
+        INK,
+        true,
+    );
+    let (tip, color) = if versions.skydive_hint(m) {
+        (
+            "若 Skydive 加载任务时反复提示 Retry，请更新 ChatGPT 后完整退出再重开。",
+            0xa65312,
+        )
+    } else {
+        (
+            "只查询公开版本清单。安装由 Microsoft Store 处理，CodexDock 不会关闭实例。",
+            SUB,
+        )
+    };
+    c.t(l, y + 302., 515., tip, 12, color, false);
+    let refresh = Rect(x + 242., y + 346., 128., 36.);
+    if versions.checking() {
+        c.center(refresh, "检查中…", 13, SUB, false);
+    } else {
+        c.action(refresh, "refresh", "检查更新", ("checkDesktop", 0), false);
+    }
+    let available = state == State::Available;
+    c.action(
+        Rect(x + 380., y + 346., 156., 36.),
+        "outside",
+        if available {
+            "前往商店更新"
+        } else {
+            "打开微软商店"
+        },
+        ("desktopStore", 0),
+        available,
+    );
+}
+
 pub fn draw(
     c: &mut Canvas,
     m: &Model,
     top: f32,
     operations: &std::collections::HashMap<String, crate::app::Operation>,
     tasks: &Tasks,
+    versions: &Versions,
 ) -> f32 {
     let width = WIDTH + 2. * c.left;
     let l = 1. + (width * 0.0245).clamp(14., 28.) - c.left;
@@ -472,6 +595,39 @@ pub fn draw(
         SUB,
         false,
     );
+    let (label, highlight) = match versions.state(m) {
+        State::Available => ("ChatGPT 有更新", true),
+        State::Staged => ("ChatGPT 已下载", true),
+        State::Restart => ("ChatGPT 待重启", true),
+        _ => ("ChatGPT 版本", false),
+    };
+    let desktop = Rect(end - 364., top + 19., 142., 35.);
+    c.hit(desktop, ("desktopUpdates", 0));
+    let bg = if c.over(desktop) {
+        0xdce8ff
+    } else if highlight {
+        LIGHT
+    } else {
+        PAPER
+    };
+    c.fill(desktop, bg, 8.);
+    c.outline(
+        Rect(desktop.0 + 0.5, desktop.1 + 0.5, 141., 34.),
+        if highlight { 0xc2d5fc } else { LINE },
+        7.5,
+    );
+    let ink = if highlight { TAB } else { INK };
+    if highlight {
+        c.dot(desktop.0 + 12., desktop.1 + 17.5, 3., TAB);
+    }
+    c.center(
+        Rect(desktop.0 + 12., desktop.1, 114., 35.),
+        label,
+        13,
+        ink,
+        highlight,
+    );
+    c.glyph("right", desktop.0 + 117., desktop.1 + 11., 13., ink);
     c.action(
         Rect(end - 214., top + 19., 103., 35.),
         "refresh",
@@ -509,14 +665,18 @@ pub fn draw(
     }
     for start in (0..m.units.len()).step_by(3) {
         let ids = start..(start + 3).min(m.units.len());
-        let h = if ids
+        let h = ids
             .clone()
-            .any(|i| m.account(i).is_none() || m.units[i].profile.last_pid.is_some())
-        {
-            498.
-        } else {
-            461.2
-        };
+            .map(|i| {
+                let p = &m.units[i].profile;
+                let base = if m.account(i).is_none() { 498. } else { 461.2 };
+                base + match (p.last_pid, &p.launch_mode) {
+                    (Some(_), InstanceLaunchMode::App) => 52.,
+                    (Some(_), InstanceLaunchMode::Cli) => 36.8,
+                    _ => 0.,
+                }
+            })
+            .fold(0., f32::max);
         if y < c.height && y + h >= crate::frame::HEIGHT {
             for i in ids {
                 unit(
@@ -526,6 +686,7 @@ pub fn draw(
                     Rect(l + (i % 3) as f32 * (cw + gap), y, cw, h),
                     operations.get(&m.units[i].profile.id),
                     tasks,
+                    versions,
                 );
             }
         }

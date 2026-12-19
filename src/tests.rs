@@ -360,6 +360,22 @@ fn native_window_and_controls() {
             }
         };
         snapshot(&mut a, "empty");
+        a.click_visible(("desktopUpdates", 0));
+        a.draw().unwrap();
+        let auto = a.data.check_desktop_updates();
+        a.click_visible(("desktopAuto", 0));
+        assert_ne!(
+            Store::open(&t.0)
+                .unwrap()
+                .read()
+                .unwrap()
+                .check_desktop_updates(),
+            auto
+        );
+        a.click_visible(("desktopAuto", 0));
+        assert_eq!(a.data.check_desktop_updates(), auto);
+        a.click_visible(("back", 0));
+        a.draw().unwrap();
         for (x, act) in [
             (43., "caption"),
             (192., "nav"),
@@ -628,8 +644,29 @@ fn native_window_and_controls() {
         a.act(("back", 0));
         a.data.units[0].profile.last_pid = Some(12345);
         a.data.units[1].profile.last_pid = Some(12346);
+        a.data.units[0].birth = 100;
+        a.data.units[1].birth = 100;
+        a.desktop = desktop::Versions::fixture();
         a.data.units[1].background = true;
         snapshot(&mut a, "active-controls");
+        let updates = ("desktopUpdates", 0);
+        assert_eq!(
+            a.canvas.hits.iter().filter(|(_, k)| *k == updates).count(),
+            3
+        );
+        a.click_visible(updates);
+        snapshot(&mut a, "desktop-updates");
+        for key in ["checkDesktop", "desktopStore", "desktopAuto"] {
+            assert!(a.canvas.hits.iter().any(|(_, k)| *k == (key, 0)));
+        }
+        assert!(!a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, k)| k.0 == "stop" || k.0 == "restartUpdate"));
+        a.click_visible(("back", 0));
+        a.desktop = Default::default();
+        a.draw().unwrap();
         for key in ["focus", "restart", "stop"] {
             for index in [0, 1] {
                 assert!(a.canvas.hits.iter().any(|(_, k)| *k == (key, index)));

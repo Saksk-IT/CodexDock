@@ -5,6 +5,7 @@ mod app;
 mod auth;
 mod codex;
 mod credits;
+mod desktop;
 mod forms;
 mod frame;
 mod launch;

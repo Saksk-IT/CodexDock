@@ -11,6 +11,7 @@ use windows::{
 
 const FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
 pub const HELPER: &str = "--codexdock-package-launch";
+pub(crate) mod version;
 
 fn package_string(query: impl FnOnce(&mut u32, PWSTR) -> WIN32_ERROR) -> Result<String> {
     let mut data = vec![0u16; 32768];
@@ -27,6 +28,10 @@ fn package_string(query: impl FnOnce(&mut u32, PWSTR) -> WIN32_ERROR) -> Result<
 // The current user's registration is authoritative, including after a Store
 // update. Never guess a version directory or run the compatibility stub.
 pub fn installed_root() -> Result<Option<PathBuf>> {
+    Ok(installed()?.map(|(_, root)| root))
+}
+
+fn installed() -> Result<Option<(version::Build, PathBuf)>> {
     let family = HSTRING::from(FAMILY);
     let (mut count, mut size) = (0, 0);
     unsafe {
@@ -54,13 +59,7 @@ pub fn installed_root() -> Result<Option<PathBuf>> {
         let mut roots = Vec::new();
         for name in names.iter().take(count as usize) {
             let full = name.to_string()?;
-            let version = full
-                .split('_')
-                .nth(1)
-                .unwrap_or_default()
-                .split('.')
-                .filter_map(|s| s.parse::<u32>().ok())
-                .collect::<Vec<_>>();
+            let version = version::Build::package(&full).context("无法读取商店包版本")?;
             let root = PathBuf::from(package_string(|n, p| {
                 GetPackagePathByFullName(*name, n, p)
             })?);
@@ -68,10 +67,7 @@ pub fn installed_root() -> Result<Option<PathBuf>> {
                 roots.push((version, root));
             }
         }
-        Ok(roots
-            .into_iter()
-            .max_by_key(|(v, _)| v.clone())
-            .map(|(_, r)| r))
+        Ok(roots.into_iter().max_by_key(|(v, _)| *v))
     }
 }
 

@@ -34,6 +34,7 @@ pub use results::TestHistory;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
+    DesktopUpdates,
     BatchSettings,
     Batch(usize),
     Options(usize),
@@ -101,6 +102,7 @@ pub struct App {
     pub tray: crate::tray::Tray,
     pub quotas: crate::taskbar::QuotaBar,
     pub updater: crate::update::Updater,
+    pub desktop: crate::desktop::Versions,
 }
 impl Drop for App {
     fn drop(&mut self) {
@@ -182,6 +184,7 @@ impl App {
             tray: crate::tray::Tray::new(hwnd),
             quotas: crate::taskbar::QuotaBar::default(),
             updater: crate::update::Updater::default(),
+            desktop: Default::default(),
         };
         a.check_processes();
         for unit in &a.data.units {
@@ -863,6 +866,9 @@ impl App {
         let second = self.last_tick != t;
         if second {
             self.last_tick = t;
+            changed |= self
+                .desktop
+                .tick(&self.data, !cfg!(test) && self.data.check_desktop_updates());
             if matches!(self.popup, Some(Popup::Batch(_))) {
                 changed = true;
             }
@@ -1113,6 +1119,28 @@ impl App {
         if key == "back" {
             self.dismiss();
             return Ok(());
+        }
+        if key == "desktopUpdates" {
+            self.desktop.rescan();
+            self.popup = Some(Popup::DesktopUpdates);
+            self.sheet = 0.;
+            self.sheet_end = 0.;
+            return Ok(());
+        }
+        if self.popup == Some(Popup::DesktopUpdates) {
+            return match key {
+                "checkDesktop" => self.desktop.check(),
+                "desktopAuto" => {
+                    self.data.desktop_checks = Some(!self.data.check_desktop_updates());
+                    self.commit()
+                }
+                "desktopStore" => {
+                    crate::desktop::open_store(self.hwnd)?;
+                    self.desktop.rescan();
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
         }
         if key == "includePrivate" {
             if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "backup") {

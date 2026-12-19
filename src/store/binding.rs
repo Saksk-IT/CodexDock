@@ -111,6 +111,13 @@ impl Store {
         }
         next.assign(i, k)?;
         let dest = next.units[i].home(root);
+        // Reject an unsafe target before committing a switch or a restore.
+        // The launcher rechecks it after the asynchronous handoff.
+        if launching
+            && next.units[i].profile.launch_mode == crate::upstream::InstanceLaunchMode::App
+        {
+            launch::check_desktop_storage(&dest)?;
+        }
         let was = model.account(i);
         let switching_home = dest != unit.home(root);
         if !switching_home && was == k {
@@ -215,6 +222,21 @@ mod tests {
     }
 
     #[test]
+    fn desktop_storage_failure_keeps_the_original_binding_and_login() {
+        let (t, mut db, mut m) = fixture();
+        db.bind(&t.0, &mut m, 0, Some(0), false).unwrap();
+        let home = m.units[0].home(&t.0);
+        fs::create_dir_all(home.join("skydive")).unwrap();
+        fs::write(home.join("skydive/tasks"), b"keep").unwrap();
+        let err = db.bind(&t.0, &mut m, 0, Some(1), true).unwrap_err();
+        assert!(err.to_string().contains("Skydive"));
+        assert_eq!(m.account(0), Some(0));
+        assert_eq!(db.read().unwrap().account(0), Some(0));
+        assert_eq!(value(&home), "account-0");
+        assert_eq!(fs::read(home.join("skydive/tasks")).unwrap(), b"keep");
+    }
+
+    #[test]
     fn three_instances_keep_history_and_the_live_login_across_restarts_and_swaps() {
         let (t, mut db, mut m) = fixture();
         for i in 0..3 {
@@ -222,7 +244,9 @@ mod tests {
             let home = m.units[i].home(&t.0);
             fs::create_dir_all(home.join("sessions")).unwrap();
             fs::create_dir_all(home.join("desktop")).unwrap();
+            fs::create_dir_all(home.join("skydive/tasks")).unwrap();
             for file in [
+                "skydive/tasks/marker",
                 "sessions/thread.jsonl",
                 "desktop/Preferences",
                 "config.toml",
@@ -255,6 +279,7 @@ mod tests {
         assert_eq!(value(&m.units[2].home(&t.0)), "account-2");
         for (i, unit) in m.units.iter().enumerate() {
             for file in [
+                "skydive/tasks/marker",
                 "sessions/thread.jsonl",
                 "desktop/Preferences",
                 "config.toml",

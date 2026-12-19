@@ -817,7 +817,7 @@ impl App {
             foot - crate::frame::HEIGHT,
         ));
         let end = match self.page {
-            0 => workspace::draw(c, m, top, &self.operations, &self.tasks),
+            0 => workspace::draw(c, m, top, &self.operations, &self.tasks, &self.desktop),
             1 => library::draw(
                 c,
                 m,
@@ -899,6 +899,7 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::DesktopUpdates => workspace::desktop_updates(c, m, &self.desktop),
                 Popup::BatchSettings => {
                     self.sheet_end = automation::batch_settings(
                         c,

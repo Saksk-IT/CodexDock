@@ -1,4 +1,4 @@
-# CodexDock 0.4.22
+# CodexDock 0.4.23
 
 Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理账号资料和导入、导出 JSON 可离线完成。验证登录、查询额度、唤醒和测试需要本机 Codex 客户端以及可用的网络。桌面模式还需要安装 Codex 桌面版。
 
@@ -69,6 +69,18 @@ Windows x64 免安装版。双击 `dist\CodexDock.exe` 打开工作台。管理�
 工作台先验证绑定账号，再启动独立的 Codex 桌面或 CLI。每个实例固定使用自己的 `CODEX_HOME`，桌面版的 `CODEX_ELECTRON_USER_DATA_PATH` 和 `--user-data-dir` 同时指向其中的 `desktop` 子目录。商店版通过当前用户的注册包和应用清单启动。默认窗口和 Cockpit Tools 实例保持独立。
 
 商店更新可能关闭正在运行的窗口。更新完成后，可在工作台点击原卡片的 **启动实例**。从 0.4.22 起，CodexDock 会跳过 Skydive 等带专用启动参数的入口。如果仍有多个默认桌面入口，程序会停止启动并保留实例数据。
+
+**ChatGPT 版本与更新**　从 0.4.23 起，工作台顶部的 **ChatGPT 版本** 可查看本机商店版和 [OpenAI 公布的商店版本](https://persistent.oaistatic.com/codex-app-prod/windows-store-update.json)。点 **检查更新** 可立即查询。有新版时点 **前往商店更新** 打开 Microsoft Store 中的 ChatGPT 页面，在商店确认安装。请先保存工作。一次更新适用于这台电脑上当前 Windows 用户的所有商店版实例。
+
+运行中的桌面实例卡片显示对应进程的版本。若卡片显示 **待重启**，请退出该旧版实例再打开。若全局显示 **ChatGPT 已下载**，说明 Windows 已暂存新版但当前用户尚未用上。退出全部 ChatGPT 和 Skydive 后重开并核对版本。自定义非商店版只显示可读取的文件版本，CLI 实例不参与桌面版本比较。
+
+在版本窗口可单独开关自动检查。首次沿用 CodexDock 的自动更新偏好。启用后，检测到已安装商店版时，启动工作台及每小时通过默认网络查询一次公开版本清单，不发送账号、实例或任务数据。检查只提醒，不会主动安装或关闭窗口。离线时仍可查看本地版本。CodexDock 自身的更新源与此功能分开。
+
+**Skydive 多实例切换**　可以同时保留多个 ChatGPT 窗口。先退出 A 实例的 Skydive，再从 B 实例的 ChatGPT 侧栏打开 Skydive。返回 A 时仍使用 A 的任务目录。
+
+从 0.4.23 起，CodexDock 在启动桌面实例前检查实例和 Skydive 任务目录，遇到目录联接等重定向会暂停启动并提示检查。新窗口使用该实例固定的 `CODEX_HOME`，由 ChatGPT 单独创建 Skydive 设置连接。无需搬动数据库、修改系统权限或重新绑定账号。
+
+**反复提示 “Couldn’t load saved tasks”**　如果使用 Windows 版 ChatGPT 26.1215.4371.0，请在 Microsoft Store 更新 ChatGPT。保存工作，退出所有 ChatGPT 和 Skydive 实例，包括后台窗口，再打开 ChatGPT 并确认版本。已有[用户报告](https://github.com/openai/codex/issues/69243)在 26.1215.5372.0 恢复正常。只更新 CodexDock 无法替换 ChatGPT 自带的 Skydive。
 
 如果 Windows 返回的商店安装路径与注册路径不同，CodexDock 会核对本次启动回执中的进程编号和创建时间、商店包身份、桌面程序入口及实例目录。核对通过时，诊断日志显示 `image=store_receipt`。已分配代理的实例还会单独核对代理端口。
 
