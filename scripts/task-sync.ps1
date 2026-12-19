@@ -25,13 +25,27 @@ if ($remote) {
     Invoke-DockGit merge-base --is-ancestor $remote HEAD
     $old = Get-DockCheckpoint $remote
     if ($old.issue -ne $issue) { throw '远端交接记录不匹配' }
+    if (!(Invoke-DockGit rev-list -1 $remote --not origin/main)) { throw '任务已合入 main，请核对发布状态' }
     if ($Retry -and $head -eq $remote -and $old.owner -eq $owner) {
         Assert-DockClean
         Sync-DockRecord $branch $head $old
         return
     }
-    if ($old.state -eq 'Paused' -or $old.owner -ne $owner) { throw '本机已交接或其他设备持有此任务' }
-} elseif (!$Retry) { throw '远端任务分支不存在，请检查初次推送是否中断' }
+    if ($old.state -eq 'Paused') {
+        # Only retry this worktree's interrupted, direct claim on the same pause.
+        $claim = Get-DockCheckpoint HEAD
+        if (!$Retry -or $claim.state -ne 'Active' -or $claim.owner -ne $owner -or
+            (Invoke-DockGit rev-parse 'HEAD^') -ne $remote -or
+            (Invoke-DockGit diff --name-only $remote HEAD) -or
+            (Invoke-DockGit log -1 --format=%s) -ne "chore: resume task #$issue") {
+            throw '本机已暂停，仅可通过 task-resume 领取'
+        }
+        $pr = Get-DockTaskPr $branch
+        if ($pr.head.sha -ne $remote -or !$pr.body.Contains($remote)) { throw '暂停记录未核实' }
+    } elseif ($old.owner -ne $owner) { throw '其他设备持有此任务' }
+} elseif (!$Retry -or (Invoke-DockGit log -1 --format=%s) -ne "chore: start task #$issue") {
+    throw '远端任务分支不存在，请检查初次推送是否中断'
+}
 $base = if ($remote) { $remote } else { 'origin/main' }
 foreach ($commit in @(Invoke-DockGit rev-list "$base..HEAD" --not origin/main)) {
     Assert-DockPatch @("$commit^",$commit)

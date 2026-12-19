@@ -37,6 +37,8 @@ jobs:
           }
       - name: Task handoff between two clones
         run: ./scripts/test-workflow.ps1
+      - name: Release integrity and retry
+        run: ./scripts/test-release.ps1
       - name: Formatting
         run: cargo fmt --all --check
       - name: Locked dependencies

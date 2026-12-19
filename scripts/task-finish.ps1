@@ -17,6 +17,8 @@ if (!$state -or $state.issue -ne $issue -or $state.owner -ne (Get-DockOwner) -or
 Invoke-DockGit merge-base --is-ancestor origin/main HEAD
 $pr = Get-DockTaskPr $branch
 if (!$pr -or $pr.head.sha -ne $sha -or !$pr.body.Contains($sha)) { throw 'PR 与交接记录不一致' }
+& "$PSScriptRoot/test-workflow.ps1"
+& "$PSScriptRoot/test-release.ps1"
 foreach ($cmd in @('test --locked','test --locked --example publish','build --locked')) {
     $params = $cmd.Split(' ')
     & "$PSScriptRoot/../dev.ps1" @params
@@ -24,6 +26,7 @@ foreach ($cmd in @('test --locked','test --locked --example publish','build --lo
 }
 Assert-DockClean
 Wait-DockChecks $sha $branch
+Wait-DockChecks $sha $branch -Event pull_request
 if (!$Merge) { Write-Host "本机和远端检查通过，未合并 $($pr.html_url)"; return }
 if ((Get-DockRemoteHead main) -ne (Invoke-DockGit rev-parse origin/main) -or
     (Get-DockRemoteHead $branch) -ne $sha) { throw '远端已变化，请重新同步、复测' }
