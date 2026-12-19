@@ -1,0 +1,230 @@
+//! Per-kind process limits. Only operations sharing a writable CODEX_HOME
+//! exclude each other. Completion belongs to a ticket, never a list index.
+use crate::codex::Job;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Kind {
+    Login,
+    Verify,
+    Local,
+    Redeem,
+    Wake,
+    Test,
+    Refresh,
+}
+
+impl Kind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Login => "授权",
+            Self::Verify => "校验",
+            Self::Local => "本机",
+            Self::Redeem => "用卡",
+            Self::Wake => "唤醒",
+            Self::Test => "测试",
+            Self::Refresh => "刷新",
+        }
+    }
+    fn limit(self) -> usize {
+        match self {
+            Self::Refresh => 4,
+            Self::Wake | Self::Test => 2,
+            _ => 1,
+        }
+    }
+}
+
+impl Job {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Login => Kind::Login,
+            Self::Local => Kind::Local,
+            Self::Verify => Kind::Verify,
+            Self::Refresh => Kind::Refresh,
+            Self::Redeem(_) => Kind::Redeem,
+            Self::Message { wake: true, .. } => Kind::Wake,
+            Self::Message { .. } => Kind::Test,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Task {
+    pub ticket: u64,
+    pub id: String,
+    pub job: Job,
+    cancelled: bool,
+}
+
+#[derive(Default)]
+struct Lane {
+    ids: HashSet<String>,
+    pending: VecDeque<Task>,
+    running: Vec<Task>,
+}
+
+#[derive(Default)]
+pub struct Tasks {
+    next: u64,
+    lanes: BTreeMap<Kind, Lane>,
+}
+
+impl Tasks {
+    pub fn idle(&self) -> bool {
+        self.lanes
+            .values()
+            .all(|q| q.running.is_empty() && q.pending.is_empty())
+    }
+    pub fn contains(&self, kind: Kind, id: &str) -> bool {
+        self.lanes.get(&kind).is_some_and(|q| q.ids.contains(id))
+    }
+    pub fn busy(&self, id: &str) -> bool {
+        self.lanes.values().any(|q| q.ids.contains(id))
+    }
+    pub fn counts(&self) -> impl Iterator<Item = (Kind, usize, usize)> + '_ {
+        self.lanes.iter().filter_map(|(&kind, lane)| {
+            let active = lane.running.iter().filter(|t| !t.cancelled).count();
+            (!lane.ids.is_empty()).then_some((kind, active, lane.pending.len()))
+        })
+    }
+    pub fn list(&self, kind: Kind) -> impl Iterator<Item = (&str, bool)> {
+        self.lanes.get(&kind).into_iter().flat_map(|lane| {
+            lane.running
+                .iter()
+                .filter(|t| !t.cancelled)
+                .map(|t| (t.id.as_str(), true))
+                .chain(lane.pending.iter().map(|t| (t.id.as_str(), false)))
+        })
+    }
+    pub fn push(&mut self, id: String, job: Job) {
+        let kind = job.kind();
+        if kind == Kind::Refresh && self.busy(&id) {
+            return;
+        }
+        let lane = self.lanes.entry(kind).or_default();
+        if lane.ids.insert(id.clone()) {
+            self.next += 1;
+            lane.pending.push_back(Task {
+                ticket: self.next,
+                id,
+                job,
+                cancelled: false,
+            });
+        }
+    }
+    pub fn start(&mut self) -> Option<Task> {
+        let (kind, pos) = self.lanes.iter().find_map(|(&kind, lane)| {
+            if lane.running.len() >= kind.limit() {
+                return None;
+            }
+            lane.pending
+                .iter()
+                .position(|t| {
+                    !self
+                        .lanes
+                        .values()
+                        .any(|l| l.running.iter().any(|r| r.id == t.id))
+                })
+                .map(|pos| (kind, pos))
+        })?;
+        let lane = self.lanes.get_mut(&kind)?;
+        let task = lane.pending.remove(pos)?;
+        lane.running.push(task.clone());
+        Some(task)
+    }
+    pub fn cancel_login(&mut self) {
+        if let Some(lane) = self.lanes.get_mut(&Kind::Login) {
+            lane.pending.clear();
+            lane.ids.clear();
+            // Keep the port and profile reserved until the old child exits.
+            for task in &mut lane.running {
+                task.cancelled = true;
+            }
+        }
+    }
+    pub fn finish(&mut self, ticket: u64) -> Option<Task> {
+        for lane in self.lanes.values_mut() {
+            if let Some(index) = lane.running.iter().position(|t| t.ticket == ticket) {
+                let task = lane.running.swap_remove(index);
+                if task.cancelled {
+                    return None;
+                }
+                lane.ids.remove(&task.id);
+                return Some(task);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn message(wake: bool) -> Job {
+        Job::Message {
+            label: String::new(),
+            prompt: String::new(),
+            wake,
+        }
+    }
+    #[test]
+    fn saturated_refresh_does_not_block_other_kinds_and_results_can_reorder() {
+        let mut tasks = Tasks::default();
+        for i in 0..8 {
+            tasks.push(i.to_string(), Job::Refresh);
+            tasks.push(i.to_string(), Job::Refresh);
+        }
+        let mut running = std::iter::from_fn(|| tasks.start()).collect::<Vec<_>>();
+        assert_eq!(running.len(), 4);
+        for (id, job) in [
+            ("auth", Job::Login),
+            ("wake", message(true)),
+            ("test", message(false)),
+            ("switch", Job::Verify),
+            ("card", Job::Redeem(String::new())),
+            ("", Job::Local),
+        ] {
+            tasks.push(id.into(), job);
+            let task = tasks.start().unwrap();
+            assert_eq!(task.id, id);
+            running.push(task);
+        }
+        assert_eq!(tasks.counts().count(), 7);
+        for task in running.iter().rev() {
+            assert_eq!(tasks.finish(task.ticket).unwrap().id, task.id);
+            assert!(tasks.finish(task.ticket).is_none());
+        }
+        assert_eq!(tasks.counts().collect::<Vec<_>>(), [(Kind::Refresh, 0, 4)]);
+    }
+    #[test]
+    fn profile_exclusion_and_cancelled_attempt_cannot_steal_retry() {
+        let mut tasks = Tasks::default();
+        tasks.push("a".into(), Job::Refresh);
+        let refresh = tasks.start().unwrap();
+        tasks.push("a".into(), Job::Login);
+        tasks.push("a".into(), message(false));
+        tasks.push("b".into(), message(false));
+        let b = tasks.start().unwrap();
+        assert_eq!(b.id, "b");
+        assert!(tasks.start().is_none());
+        tasks.cancel_login();
+        tasks.finish(refresh.ticket);
+        let test = tasks.start().unwrap();
+        assert_eq!(test.job.kind(), Kind::Test);
+        tasks.finish(test.ticket);
+        tasks.push("a".into(), Job::Login);
+        let first = tasks.start().unwrap();
+        tasks.cancel_login();
+        tasks.push("a".into(), Job::Login);
+        assert!(tasks.start().is_none());
+        assert!(tasks.finish(first.ticket).is_none());
+        let retry = tasks.start().unwrap();
+        assert_ne!(retry.ticket, first.ticket);
+        assert!(tasks.finish(first.ticket).is_none());
+        assert!(tasks.busy("a"));
+        tasks.finish(retry.ticket);
+        tasks.finish(b.ticket);
+        assert!(tasks.idle());
+    }
+}

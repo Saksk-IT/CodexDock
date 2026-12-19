@@ -1,0 +1,506 @@
+use super::*;
+use crate::transfer::parse_backup;
+use crate::{model::*, store::Store, upstream::quota_from_protocol};
+use serde_json::json;
+
+pub(crate) struct Sandbox(pub(crate) PathBuf);
+impl Sandbox {
+    pub(crate) fn new() -> Self {
+        Self(std::env::temp_dir().join(new_id()))
+    }
+}
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+pub(crate) fn account(i: usize) -> Account {
+    let mut a = Account::new(Contact {
+        email: format!(
+            "{}@example.com",
+            [
+                "lin.dev", "remy.lab", "mika.dev", "alex.lab", "nova.dev", "kai.lab", "noah.dev",
+                "sage.dev", "iris.lab"
+            ][i]
+        ),
+        plan: "Plus".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    a.updated = now();
+    a.access = Access::Verified;
+    a.quota=Some(quota_from_protocol(&json!({"primary":{"usedPercent":([24,0,58,9,22,14,3,0,0][i]),"windowDurationMins":300,"resetsAt":now()+7300},"secondary":{"usedPercent":34,"windowDurationMins":10080,"resetsAt":now()+195000}})).unwrap());
+    a
+}
+#[test]
+fn exclusive_binding_and_reopen() {
+    let t = Sandbox::new();
+    let mut db = Store::open(&t.0).unwrap();
+    let mut m = db.read().unwrap();
+    m.accounts.push(account(0));
+    m.assign(0, Some(0)).unwrap();
+    m.units[0].stopped();
+    assert!(m.assign(1, Some(0)).is_err());
+    db.save(&m).unwrap();
+    m.units[1].profile.bind_account_id = Some(m.accounts[0].id.clone());
+    assert!(db.save(&m).is_err());
+    drop(db);
+    let mut m = Store::open(&t.0).unwrap().read().unwrap();
+    assert_eq!(m.owner(0), Some(0));
+    m.assign(0, None).unwrap();
+    m.assign(1, Some(0)).unwrap();
+}
+#[test]
+fn blocked_candidates() {
+    let mut m = Model::fresh();
+    m.accounts = (0..6).map(account).collect();
+    m.assign(0, Some(0)).unwrap();
+    m.accounts[1].contact.tags.push("降智".into());
+    m.accounts[2].access = Access::Offline;
+    m.accounts[3].updated -= 800;
+    m.accounts[4].allowed = Some(false);
+    assert_eq!(m.available(0), vec![5]);
+    m.accounts[5].quota.as_mut().unwrap().weekly_percentage = 10;
+    assert!(m.available(0).is_empty());
+}
+#[test]
+fn pending_and_legacy_backups() {
+    let t = Sandbox::new();
+    let mut m = Model::fresh();
+    let pending = Account::new(account(1).contact).unwrap();
+    let bytes = transfer::export(&[&pending, &pending], &t.0, false).unwrap();
+    let raw = std::str::from_utf8(&bytes).unwrap();
+    assert!(!raw.contains("uid") && !raw.contains("access"));
+    assert_eq!(
+        transfer::import(&mut m, parse_backup(raw).unwrap(), &t.0).unwrap(),
+        (1, 0)
+    );
+    assert!(!m.accounts[0].active());
+    assert_eq!(
+        transfer::import(&mut m, parse_backup(raw).unwrap(), &t.0).unwrap(),
+        (0, 0)
+    );
+    assert!(parse_backup(
+        r#"{"version":1,"accounts":[{"email":"a@example.com","password":"fake"}]}"#
+    )
+    .is_err());
+    let bad = Contact {
+        email: "a@example.com----invalid".into(),
+        ..Default::default()
+    };
+    assert!(m.import(vec![account(0).contact, bad]).is_err());
+    assert_eq!(m.accounts.len(), 1);
+}
+#[test]
+fn windows_profile_flag_once() {
+    let args = upstream::build_codex_windows_profile_args(
+        &[
+            "--user-data-dir".into(),
+            "old".into(),
+            "--user-data-dir=x".into(),
+        ],
+        Some(std::path::Path::new("new")),
+    );
+    assert_eq!(args, vec!["--user-data-dir=new"]);
+}
+#[test]
+fn store_history_and_deletion() {
+    let t = Sandbox::new();
+    let mut db = Store::open(&t.0).unwrap();
+    let mut m = db.read().unwrap();
+    m.accounts.push(account(0));
+    let id = m.accounts[0].id.clone();
+    db.save(&m).unwrap();
+    db.record(&id, "测试", "内容").unwrap();
+    m.units.clear();
+    db.save(&m).unwrap();
+    assert_eq!(db.last(&id).unwrap().unwrap().2, "内容");
+    m.accounts.clear();
+    db.save(&m).unwrap();
+    assert!(db.last(&id).unwrap().is_none());
+    assert!(db.read().unwrap().units.is_empty());
+}
+#[test]
+fn native_window_and_controls() {
+    let t = Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = create_window().unwrap();
+        taskbar::verify(hwnd);
+        let mut a = app::App::open(
+            hwnd,
+            paint::Canvas::create(hwnd, 1120, 768).unwrap(),
+            t.0.clone(),
+        )
+        .unwrap();
+        let dc = CreateCompatibleDC(None);
+        let mut data = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(
+            dc,
+            &BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 1120,
+                    biHeight: -768,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            DIB_RGB_COLORS,
+            &mut data,
+            None,
+            0,
+        )
+        .unwrap();
+        let previous = SelectObject(dc, bitmap);
+        a.canvas.bind_test_dc(dc).unwrap();
+        let snapshot = |a: &mut app::App, name: &str| {
+            a.draw().unwrap();
+            let _ = GdiFlush();
+            let pixels = std::slice::from_raw_parts(data.cast::<u8>(), 1120 * 768 * 4);
+            assert!(pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| c[2] < 60 && c[0] > 160));
+            if let Ok(path) = std::env::var("CODEXDOCK_TEST_IMAGES") {
+                std::fs::write(PathBuf::from(path).join(format!("{name}.bgra")), pixels).unwrap()
+            }
+        };
+        snapshot(&mut a, "empty");
+        for (x, act) in [
+            (43., "caption"),
+            (192., "nav"),
+            (300., "nav"),
+            (814., "caption"),
+            (962., "interval"),
+            (1017., "minimize"),
+            (1054., "maximize"),
+            (1091., "close"),
+        ] {
+            assert_eq!(a.canvas.which(x, 29.).map(|v| v.0), Some(act));
+        }
+        assert_eq!(a.canvas.which(245., 595.), Some(("pick", 0)));
+        assert_eq!(a.canvas.which(602., 595.), Some(("pick", 1)));
+        assert_eq!(a.canvas.which(994., 595.), Some(("pick", 2)));
+        assert!(GetClassLongPtrW(hwnd, GCLP_HICON) != 0);
+        assert!(GetClassLongPtrW(hwnd, GCLP_HICONSM) != 0);
+        a.act(("interval", 0));
+        snapshot(&mut a, "update-settings");
+        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
+        a.act(("autoUpdate", 0));
+        a.act(("submit", 0));
+        assert!(!a.data.updates.automatic);
+        a.act(("interval", 0));
+        a.act(("autoUpdate", 0));
+        a.act(("submit", 0));
+        assert!(Store::open(&t.0).unwrap().read().unwrap().updates.automatic);
+        a.act(("add", 0));
+        snapshot(&mut a, "add");
+        a.act(("files", 0));
+        snapshot(&mut a, "files");
+        let fixture = t.0.join("fixture.json");
+        let raw = r#"[{"email":"First@example.com","tags":["B","A"],"group_name":"demo","account_structure":"personal"},{"email":"Second@example.com","account_note":"note"}]"#;
+        std::fs::write(&fixture, raw).unwrap();
+        let files = std::slice::from_ref(&fixture);
+        a.import_files(files).unwrap();
+        assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.op.is_none());
+        assert_eq!(a.page, 1);
+        assert_eq!(a.data.accounts.len(), 2);
+        assert!(!t.0.join("profiles").exists());
+        assert_eq!(std::fs::read_to_string(&fixture).unwrap(), raw);
+        let stored = Store::open(&t.0).unwrap().read().unwrap();
+        let first = &stored.accounts[0].contact;
+        assert_eq!(first.email, "First@example.com");
+        assert_eq!(first.tags, ["B", "A"]);
+        assert_eq!(first.structure, "personal");
+        assert_eq!(first.group, "demo");
+        a.import_files(files).unwrap();
+        assert_eq!(a.data.accounts.len(), 2);
+        std::fs::write(
+            &fixture,
+            r#"[{"email":"first@example.com","account_name":"Updated name","tags":["A","B"]}]"#,
+        )
+        .unwrap();
+        a.import_files(files).unwrap();
+        assert_eq!(a.data.accounts[0].contact.alias, "Updated name");
+        assert_eq!(a.data.accounts[0].contact.tags, ["A", "B"]);
+        assert_eq!(a.data.accounts[0].id, stored.accounts[0].id);
+        std::fs::write(&fixture, r#"[{"email":"other@example.com"},{}]"#).unwrap();
+        assert!(a.import_files(files).is_err());
+        assert_eq!(a.data.accounts.len(), 2);
+        assert!(a.idle() && a.op.is_none());
+        std::fs::write(&fixture,r#"[{"type":"codex","email":"third@example.com","id_token":"demo","access_token":"fake","account_id":"workspace","refresh_token":"fixture"}]"#).unwrap();
+        a.act(("files", 0));
+        a.import_files(files).unwrap();
+        assert_eq!(a.data.accounts[2].access, Access::Imported);
+        assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.op.is_none());
+        assert!(!t.0.join("profiles").exists());
+        snapshot(&mut a, "imported");
+        a.act(("backup", 0));
+        assert_eq!(a.form.as_ref().unwrap().key, ("backup", 0));
+        a.act(("includePrivate", 0));
+        assert_eq!(a.form.as_ref().unwrap().key, ("backup", 1));
+        snapshot(&mut a, "backup");
+        a.dismiss();
+        a.act(("nav", 0));
+        a.act(("pick", 0));
+        snapshot(&mut a, "import-switch");
+        assert!(a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("candidate", 2)));
+        a.dismiss();
+        a.act(("add", 0));
+        a.act(("text", 0));
+        assert!(a.form.is_some());
+        snapshot(&mut a, "text");
+        let input = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
+        SetWindowTextW(
+            input,
+            w!("alpha@example.com\r\nbeta@example.com----private"),
+        )
+        .unwrap();
+        a.act(("submit", 0));
+        assert_eq!(a.data.accounts.len(), 3);
+        assert!(a
+            .form
+            .as_ref()
+            .is_some_and(|form| form.error.contains("第 2 行") && !form.error.contains("private")));
+        SetWindowTextW(
+            input,
+            w!("alpha@example.com\r\nbeta@example.com----pass@#----EXAMPLE2345"),
+        )
+        .unwrap();
+        a.act(("submit", 0));
+        assert!(a.form.is_none());
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert_eq!(saved.accounts.len(), 5);
+        assert!(saved.accounts[4].portable.is_some());
+        assert!(saved.accounts.iter().all(|a| !a.active()));
+        let another = t.0.join("另一份 导出.json");
+        let invalid = t.0.join("bad.json");
+        std::fs::write(&another, r#"{"email":"fourth@example.com"}"#).unwrap();
+        std::fs::write(&invalid, "invalid-json").unwrap();
+        a.import_files(&[fixture, another, invalid]).unwrap();
+        assert_eq!(a.form.as_ref().unwrap().key.0, "view");
+        assert!(a.form.as_ref().unwrap().values().unwrap()[0].contains("bad.json"));
+        assert_eq!(a.data.accounts.len(), 6);
+        assert!(!t.0.join("profiles").exists());
+        assert_eq!(Store::open(&t.0).unwrap().read().unwrap().accounts.len(), 6);
+        a.dismiss();
+        a.act(("nav", 0));
+        a.data.accounts = (0..9).map(account).collect();
+        for i in 0..3 {
+            a.data.assign(i, Some(i)).unwrap()
+        }
+        a.data.accounts[4].access = Access::Pending;
+        a.data.accounts[5].contact.tags.push("降智".into());
+        a.data.accounts[2].cards = Some(2);
+        a.data.accounts[7].quota.as_mut().unwrap().hourly_reset_time = None;
+        let today = chrono::Local::now().date_naive();
+        for (i, a) in a.data.accounts.iter_mut().enumerate() {
+            for j in 0..7 {
+                a.daily.insert(
+                    (today - chrono::Duration::days(j)).to_string(),
+                    [7600, 6800, 3300, 7400, 5200, 4300, 5500][j as usize] * (i as u64 + 1),
+                );
+            }
+        }
+        snapshot(&mut a, "work");
+        a.data.units[0].profile.last_pid = Some(12345);
+        a.data.units[1].profile.last_pid = Some(12346);
+        a.data.units[1].background = true;
+        snapshot(&mut a, "active-controls");
+        for key in ["focus", "restart", "stop"] {
+            for index in [0, 1] {
+                assert!(a.canvas.hits.iter().any(|(_, k)| *k == (key, index)));
+            }
+        }
+        for key in ["restart", "stop"] {
+            a.act((key, 1));
+            assert_eq!(a.form.as_ref().unwrap().key, (key, 1));
+            a.dismiss();
+        }
+        a.data.units[0].stopped();
+        a.data.units[1].stopped();
+        a.act(("pick", 1));
+        snapshot(&mut a, "switch");
+        a.dismiss();
+        for i in 1..6 {
+            a.act(("nav", i));
+            snapshot(&mut a, &format!("page{i}"));
+            if i == 3 || i == 4 {
+                assert!(a
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, action)| action.0 == "history"));
+                a.act(("history", 0));
+                assert_eq!(a.form.as_ref().unwrap().key.0, "view");
+                a.dismiss();
+                a.act((if i == 3 { "all" } else { "reserve" }, 0));
+                if i == 3 {
+                    assert_eq!(a.selected.iter().copied().collect::<Vec<_>>(), [7]);
+                } else {
+                    assert_eq!(a.selected.len(), 5);
+                }
+                a.act(("send", 0));
+                assert_eq!(a.form.as_ref().unwrap().key.0, "send");
+                a.dismiss();
+                assert!(a.idle());
+            } else if i == 5 {
+                assert!(a
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, action)| action.0 == "usageDetail"));
+                a.act(("usageDetail", 0));
+                assert_eq!(a.form.as_ref().unwrap().key.0, "view");
+                a.dismiss();
+            }
+        }
+        a.act(("nav", 1));
+        a.act(("layout", 1));
+        snapshot(&mut a, "list");
+        a.act(("layout", 0));
+        a.act(("all", 0));
+        assert_eq!(a.selected.len(), 9);
+        a.act(("remove", 0));
+        a.act(("submit", 0));
+        assert_eq!(a.data.accounts.len(), 3);
+        a.act(("credit", 2));
+        a.act(("submit", 0));
+        assert_eq!(a.form.as_ref().unwrap().key.0, "redeem");
+        assert!(a.idle());
+        a.dismiss();
+        a.verify_parallel_tasks(snapshot);
+        a.act(("nav", 0));
+        let old_home = a.data.accounts[1].home(&t.0);
+        std::fs::create_dir_all(old_home.join("desktop")).unwrap();
+        a.act(("options", 0));
+        a.draw().unwrap();
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("recover", 0)));
+        a.act(("recover", 0));
+        snapshot(&mut a, "recover");
+        assert_eq!(a.old_profiles.len(), 1);
+        a.act(("chooseRestore", 0));
+        assert_eq!(a.form.as_ref().unwrap().key, ("queueRestore", 0));
+        a.act(("submit", 0));
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert_eq!(
+            saved.units[0].restore_from.unwrap().to_string(),
+            saved.accounts[1].id
+        );
+        assert_ne!(saved.units[0].home(&t.0), old_home);
+        a.act(("cancelRestore", 0));
+        assert!(Store::open(&t.0).unwrap().read().unwrap().units[0]
+            .restore_from
+            .is_none());
+        a.act(("editUnit", 0));
+        a.act(("submit", 0));
+        assert!(a.form.is_none());
+        // Exercise real non-client layout and command dispatch on the hidden test HWND.
+        SetWindowPos(hwnd, None, 60, 60, 1120, 768, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+        assert_eq!(size(hwnd).unwrap(), (1120, 768));
+        snapshot(&mut a, "frame");
+        APP.with(|cell| *cell.borrow_mut() = Some(a));
+        let screen = |x: i32, y: i32| {
+            let mut p = POINT { x, y };
+            assert!(ClientToScreen(hwnd, &mut p).as_bool());
+            LPARAM(((p.y as isize) << 16) | (p.x as u16 as isize))
+        };
+        for (x, y, part) in [
+            (30, 25, HTCAPTION),
+            (820, 32, HTCAPTION),
+            (300, 30, HTCLIENT),
+            (1054, 29, HTMAXBUTTON),
+            (1017, 29, HTCLIENT),
+            (1091, 29, HTCLIENT),
+            (2, 2, HTTOPLEFT),
+        ] {
+            let actual = SendMessageW(hwnd, WM_NCHITTEST, WPARAM(0), screen(x, y));
+            assert_eq!(actual.0 as u32, part, "point {x}, {y}");
+        }
+        for (x, cmd) in [(1017, SC_MINIMIZE), (1054, SC_MAXIMIZE), (1091, SC_CLOSE)] {
+            let lp = LPARAM((29 << 16) | x as isize);
+            if cmd == SC_MAXIMIZE {
+                SendMessageW(
+                    hwnd,
+                    WM_NCLBUTTONDOWN,
+                    WPARAM(HTMAXBUTTON as usize),
+                    screen(x, 29),
+                );
+            } else {
+                SendMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), lp);
+            }
+            SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), lp);
+            let mut msg = MSG::default();
+            assert!(
+                PeekMessageW(&mut msg, hwnd, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE).as_bool()
+            );
+            assert_eq!(msg.wParam.0 as u32, cmd);
+        }
+        APP.with(|cell| *cell.borrow_mut() = None);
+        SelectObject(dc, previous);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(dc);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+    }
+}
+
+#[test]
+fn upgrade_keeps_prior_bindings_and_runs() {
+    use rusqlite::{params, Connection};
+    let t = Sandbox::new();
+    std::fs::create_dir_all(&t.0).unwrap();
+    let old = Connection::open(t.0.join("codexdock.sqlite3")).unwrap();
+    old.execute_batch("PRAGMA foreign_keys=ON;
+        CREATE TABLE settings (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT COLLATE NOCASE UNIQUE NOT NULL, uid TEXT UNIQUE, data TEXT NOT NULL);
+        CREATE TABLE units (id TEXT PRIMARY KEY, num INTEGER UNIQUE NOT NULL, account_id TEXT UNIQUE REFERENCES accounts(id) ON DELETE RESTRICT, data TEXT NOT NULL);
+        CREATE TABLE runs (id INTEGER PRIMARY KEY, account_id TEXT, label TEXT NOT NULL, at INTEGER, result TEXT NOT NULL, FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE);").unwrap();
+    let a = account(0);
+    let mut data = json!(a);
+    data.as_object_mut().unwrap().remove("workspace");
+    let mut unit = Unit::new(2, "旧实例".into(), None);
+    unit.profile.user_data_dir = unit.profile.id.clone();
+    unit.profile.bind_account_id = Some(a.id.clone());
+    old.execute(
+        "INSERT INTO settings VALUES('prefs',?)",
+        [r#"{"refresh":42}"#],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO accounts VALUES(?,?,NULL,?)",
+        params![a.id, a.contact.email, data.to_string()],
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO units VALUES(?,2,?,?)",
+        params![unit.profile.id, a.id, json!(unit).to_string()],
+    )
+    .unwrap();
+    old.execute("INSERT INTO runs VALUES(1,?,'test',1,'ok')", [&a.id])
+        .unwrap();
+    drop(old);
+    let mut db = Store::open(&t.0).unwrap();
+    let mut m = db.read().unwrap();
+    assert_eq!(m.refresh, 42);
+    assert_eq!(m.owner(0), Some(0));
+    assert_eq!(m.accounts[0].id, a.id);
+    assert_eq!(m.units[0].profile.name, "旧实例");
+    assert_eq!(m.units[0].home(&t.0), a.home(&t.0));
+    db.save(&m).unwrap();
+    drop(db);
+    let mut db = Store::open(&t.0).unwrap();
+    assert_eq!(db.last(&a.id).unwrap().unwrap().2, "ok");
+    m.assign(0, None).unwrap();
+    m.accounts.clear();
+    db.save(&m).unwrap();
+    assert!(db.last(&a.id).unwrap().is_none());
+}
