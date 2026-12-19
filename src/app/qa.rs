@@ -631,6 +631,21 @@ impl App {
             }
         };
         ready(self);
+        if std::env::var_os("CODEXDOCK_TEST_IMAGES").is_some() {
+            // Draw only the dummy account, before any callback has been entered.
+            let auth = &self.authorizations[&self.data.accounts[3].id];
+            assert_eq!(self.data.accounts[3].contact.email, "demo@example.com");
+            self.canvas.start();
+            self.canvas.fill(
+                auth.window.as_ref().unwrap().form.rect,
+                crate::paint::PAPER,
+                0.,
+            );
+            auth.login
+                .draw(&auth.window.as_ref().unwrap().form, &mut self.canvas);
+            self.canvas.finish().unwrap();
+            snapshot(self, "authorization");
+        }
         self.draw().unwrap();
         assert!(!self.canvas.hits.iter().any(|(_, k)| k.0 == "copyUrl"));
         // Capture the exact text sent by each button in the hidden EDIT control

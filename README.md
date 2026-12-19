@@ -1,12 +1,19 @@
 # CodexDock
 
-Windows x64 上的 Codex 多实例工作台。用一个窗口启动独立的桌面版或 CLI 实例，查看各自的账号、剩余额度与会话进度。
+**额度用完，接着原会话做。登录多个账号，在各自的授权窗口里一键复制。** CodexDock 是一款 Windows x64 免安装工作台，支持多实例管理、跨项目会话恢复和授权便携粘贴板。
 
 [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
-![工作台展示三个彼此独立的实例及各自的额度和用量](docs/images/workspace.png)
+## 两个特色功能
+
+| [会话恢复](docs/使用手册.md#自动恢复会话) | [授权便携粘贴板](docs/使用手册.md#授权和后台任务) |
+| --- | --- |
+| 额度不足时先提醒，也可按需切换可用账号，接着原会话继续。多个项目可以并行恢复，同目录排队显示等待原因。 | 账号、密码、当前 2FA 验证码各有复制按钮。导入相应资料后，验证码在本机每 30 秒更新。最多同时授权 4 个账号，按窗口编号核对。 |
+| [![查看跨项目会话恢复进度、排队原因及等待交互的任务](docs/images/progress.png)](docs/images/progress.png) | [![授权便携粘贴板，使用演示账号及虚构密钥](docs/images/authorization.png)](docs/images/authorization.png) |
+
+截图使用虚构数据，点击可放大。跨账号恢复会通过接替账号发送原会话上下文和提示词。复制的内容会进入系统剪贴板，粘贴前请核对登录页面与账号，用完后请及时清空。
 
 ## 第一次运行
 
@@ -30,16 +37,16 @@ Windows x64 上的 Codex 多实例工作台。用一个窗口启动独立的桌�
 <details>
 <summary>查看账号、会话恢复与代理界面（使用虚构测试数据）</summary>
 
+![多实例工作台](docs/images/workspace.png)
 ![账号库](docs/images/accounts.png)
 ![恢复条件](docs/images/recovery.png)
-![跨项目恢复进度](docs/images/progress.png)
 ![代理节点选路](docs/images/proxy.png)
 
 </details>
 
 ## 数据与使用范围
 
-账号和实例资料保存在本机。**导出的 JSON 可能含可直接登录的明文凭据**，请勿公开上传。跨账号恢复会通过接替账号发送原会话上下文和提示词。恢复、唤醒和测试会发出真实请求，可能消耗额度。
+账号和实例资料保存在本机。**导出的 JSON 可能含可直接登录的明文凭据**，请勿公开上传。恢复、唤醒和测试会发出真实请求，可能消耗额度。
 
 [数据存放与备份](docs/使用手册.md#本机数据) · [从旧版升级](docs/使用手册.md#自动更新) · [从源码构建与贡献](CONTRIBUTING.md)
 

@@ -347,7 +347,9 @@ fn native_window_and_controls() {
         let previous = SelectObject(dc, bitmap);
         a.canvas.bind_test_dc(dc).unwrap();
         let snapshot = |a: &mut app::App, name: &str| {
-            a.draw().unwrap();
+            if name != "authorization" {
+                a.draw().unwrap();
+            }
             let _ = GdiFlush();
             let pixels = std::slice::from_raw_parts(data.cast::<u8>(), 1120 * 768 * 4);
             assert!(pixels
@@ -356,7 +358,18 @@ fn native_window_and_controls() {
                 .iter()
                 .any(|c| c[2] < 60 && c[0] > 160));
             if let Ok(path) = std::env::var("CODEXDOCK_TEST_IMAGES") {
-                std::fs::write(PathBuf::from(path).join(format!("{name}.bgra")), pixels).unwrap()
+                let output = PathBuf::from(path).join(format!("{name}.bgra"));
+                if name == "authorization" {
+                    let (w, h) = forms::AUTH_SIZE;
+                    let panel: Vec<_> = pixels
+                        .chunks_exact(1120 * 4)
+                        .take(h as usize)
+                        .flat_map(|row| row[..w as usize * 4].iter().copied())
+                        .collect();
+                    std::fs::write(output, panel).unwrap();
+                } else {
+                    std::fs::write(output, pixels).unwrap();
+                }
             }
         };
         snapshot(&mut a, "empty");
