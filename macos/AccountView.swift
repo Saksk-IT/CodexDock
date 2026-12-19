@@ -1,0 +1,195 @@
+import Charts
+import SwiftUI
+
+func percent(_ value: Double?) -> String {
+    guard let value else { return "—" }
+    return value.formatted(.number.precision(.fractionLength(0...2))) + "%"
+}
+
+func countdown(_ timestamp: Double?, now: Date) -> String {
+    guard let timestamp, timestamp > 0 else { return "" }
+    let seconds = timestamp - now.timeIntervalSince1970
+    if seconds <= 0 { return "待刷新" }
+    let minutes = Int(min(seconds / 60, 525600).rounded(.up))
+    if minutes >= 1440 { return "\(minutes / 1440) 天 \(minutes / 60 % 24) 小时" }
+    return "\(minutes / 60) 小时 \(minutes % 60) 分"
+}
+
+struct QuotaMeter: View {
+    let label: String
+    let value: Double?
+    let reset: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label)
+                Spacer()
+                Text(percent(value)).font(.title2.weight(.semibold)).monospacedDigit()
+            }
+            ProgressView(value: value ?? 0, total: 100)
+                .tint((value ?? 100) <= 10 ? Color.orange : Color.accentColor)
+                .accessibilityLabel(label + "剩余 " + percent(value))
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                let text = countdown(reset, now: tick.date)
+                Text(text.isEmpty ? "未提供重置时间" : (text == "待刷新" ? "已到重置时间，请刷新" : "\(text)后重置"))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .help(reset.map { Date(timeIntervalSince1970: $0).formatted() } ?? "")
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct AccountView: View {
+    @ObservedObject var workspace: Workspace
+    let item: Instance
+    @State private var model = ""
+    @State private var effort = "medium"
+    @State private var action = ""
+    @State private var confirming = false
+    @State private var identity: [String: String] = [:]
+
+    private var account: Account? { workspace.accounts[item.id] }
+    private var job: String? { workspace.jobs[item.id] }
+    private var offline: Bool { workspace.state?.cli == nil }
+    private var commands: [String: String] {
+        ["test": "账号测智", "wake": "唤醒账号", "redeem": "使用一张重置卡", "logout": "退出登录"]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(account?.email ?? (item.hasLogin ? "已检测到登录文件" : "尚未确认登录"))
+                                .font(.headline).textSelection(.enabled).lineLimit(1)
+                            Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer()
+                        if let job {
+                            ProgressView().controlSize(.small)
+                            Text(job)
+                        } else {
+                            Button("刷新额度") { workspace.enqueue([item]) }.disabled(offline)
+                            Menu("授权") {
+                                Button("登录 ChatGPT…") { workspace.run(["terminal-login", item.id]) }
+                                Button("退出登录…") { request("logout") }
+                            }.fixedSize().disabled(offline)
+                        }
+                    }
+                    if let warning = workspace.issues[item.id] ?? workspace.state?.cliError {
+                        Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                    HStack(spacing: 18) {
+                        QuotaMeter(label: "5 小时剩余", value: account?.limits?.short, reset: account?.limits?.shortReset)
+                        Divider()
+                        QuotaMeter(label: "本周剩余", value: account?.limits?.week, reset: account?.limits?.weekReset)
+                    }
+                    if let info = account {
+                        HStack {
+                            Text("更新于 \(Date(timeIntervalSince1970: info.updated).formatted())")
+                            Spacer()
+                            if let count = info.limits?.credits {
+                                Text("重置卡 \(count) 张").help(info.limits?.expiry.map {
+                                    "最近到期 " + Date(timeIntervalSince1970: $0).formatted()
+                                } ?? "")
+                                if count > 0 { Button("使用…") { request("redeem") }.disabled(job != nil) }
+                            }
+                        }.font(.callout).foregroundStyle(.secondary)
+                        if info.limits?.allowed == false { Text("当前普通请求不可用").foregroundStyle(.orange) }
+                    } else if !offline {
+                        Text("授权会打开系统终端。完成登录后返回工作台，点击“刷新额度”核对账号。")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(10)
+            }
+            if let days = account?.daily, !days.isEmpty { usage(days) }
+            if account != nil { tasks.disabled(job != nil || offline) }
+            HStack {
+                Label(item.options.route, systemImage: "network").lineLimit(1)
+                if !item.options.group.isEmpty { Label(item.options.group, systemImage: "folder") }
+                if item.options.flagged { Label("降智", systemImage: "flag.fill").foregroundStyle(.orange) }
+                Spacer()
+                Button("目录与会话文件") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: item.home, isDirectory: true))
+                }.disabled(!FileManager.default.fileExists(atPath: item.home))
+            }.foregroundStyle(.secondary)
+            if !item.options.note.isEmpty {
+                Text(item.options.note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .confirmationDialog(commands[action] ?? "确认操作", isPresented: $confirming, titleVisibility: .visible) {
+            Button(commands[action] ?? "继续") {
+                if action == "logout" { workspace.run(["terminal-logout", item.id]) }
+                else {
+                    let verb = action, parameters = identity
+                    Task { await workspace.execute(verb, item: item, parameters: parameters) }
+                }
+            }
+        } message: {
+            let name = identity["email"] ?? item.name
+            if action == "logout" { Text("将在终端退出 \(name)。该实例可能需要重新登录。") }
+            else if action == "redeem" { Text("确认给 \(name) 使用一张重置卡？使用后无法撤销。") }
+            else { Text("将以 \(name) 发送一次只读任务，消耗该账号的模型额度。") }
+        }
+    }
+
+    private var subtitle: String {
+        if let account {
+            return [account.plan, account.workspace].compactMap { $0 }.joined(separator: " · ")
+        }
+        return item.hasLogin ? "刷新后查看套餐和用量" : "可在桌面版或终端中登录"
+    }
+
+    private func request(_ verb: String) {
+        action = verb
+        identity = ["key": UUID().uuidString, "model": model, "effort": effort]
+        identity["email"] = account?.email
+        identity["workspace"] = account?.workspace
+        confirming = true
+    }
+
+    private var tasks: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("账号任务").font(.headline)
+                    Spacer()
+                    Button("唤醒…") { request("wake") }.disabled(item.options.flagged)
+                }
+                HStack {
+                    Picker("模型", selection: $model) {
+                        Text("选择模型").tag("")
+                        ForEach(workspace.state?.models ?? [], id: \.self) { Text($0).tag($0) }
+                    }
+                    Picker("强度", selection: $effort) {
+                        ForEach(workspace.state?.efforts ?? [], id: \.self) { Text($0).tag($0) }
+                    }.frame(maxWidth: 150)
+                    Button("测智…") { request("test") }.disabled(model.isEmpty)
+                }
+                Text("唤醒前会复核 5 小时额度。测智使用鹈鹕骑车绘图题，回复保存在本次任务记录中。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.padding(10)
+        }
+    }
+
+    private func usage(_ days: [UsageDay]) -> some View {
+        let recent = Array(days.sorted { $0.date < $1.date }.suffix(14))
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("近期用量").font(.headline)
+                    Spacer()
+                    Text("\(recent.reduce(0.0) { $0 + Double($1.tokens) }.formatted()) tokens").monospacedDigit()
+                }
+                Chart(recent, id: \.date) { row in
+                    BarMark(x: .value("日期", String(row.date.suffix(5))), y: .value("用量", row.tokens))
+                        .cornerRadius(3)
+                }.frame(height: 112)
+            }.padding(10)
+        }
+    }
+}

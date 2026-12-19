@@ -15,6 +15,20 @@ enum Entry {
             guard view.fittingSize.width > 0, settings.fittingSize.height > 0 else {
                 throw LaunchError(message: "工作台或客户端设置布局失败")
             }
+            for page in Workspace.pages {
+                workspace.selection = page
+                let panel = NSHostingView(rootView: Dashboard(workspace: workspace))
+                panel.frame = NSRect(x: 0, y: 0, width: 800, height: 540)
+                panel.layoutSubtreeIfNeeded()
+                guard panel.fittingSize.height > 0 else { throw LaunchError(message: "页面布局失败") }
+            }
+            if let item = workspace.state?.instances.last {
+                let draft = try JSONEncoder().encode(Draft(item))
+                guard let fields = try JSONSerialization.jsonObject(with: draft) as? [String: Any],
+                      fields["id"] as? String == item.id else { throw LaunchError(message: "编辑实例编号不匹配") }
+                let row = NSHostingView(rootView: AccountView(workspace: workspace, item: item))
+                guard row.fittingSize.width > 0 else { throw LaunchError(message: "账号页布局失败") }
+            }
             print("CodexDock UI OK (\(workspace.state?.instances.count ?? 0))")
             return
         }
@@ -24,6 +38,7 @@ enum Entry {
 
 struct DockApp: App {
     @StateObject private var workspace = Workspace()
+    @AppStorage("showMenuBar") private var showMenuBar = true
     var body: some Scene {
         Window("CodexDock", id: "workspace") {
             Dashboard(workspace: workspace)
@@ -35,6 +50,11 @@ struct DockApp: App {
         .defaultSize(width: 1000, height: 700)
         .windowToolbarStyle(.unified)
         Settings { ClientSettings(workspace: workspace) }
+        MenuBarExtra(isInserted: $showMenuBar) {
+            DockMenu(workspace: workspace)
+        } label: {
+            MenuLabel(workspace: workspace)
+        }
     }
 }
 
@@ -54,6 +74,16 @@ struct Dashboard: View {
             detail.frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 800, minHeight: 540)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let notice = workspace.notice {
+                HStack {
+                    Image(systemName: "info.circle")
+                    Text(notice)
+                    Spacer()
+                    Button("知道了") { workspace.notice = nil }.buttonStyle(.borderless)
+                }.padding(12).background(.bar)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button { showSidebar.toggle() } label: {
@@ -61,7 +91,7 @@ struct Dashboard: View {
                 }.keyboardShortcut("s", modifiers: [.control, .command])
             }
             ToolbarItemGroup {
-                if workspace.busy { ProgressView().controlSize(.small) }
+                if workspace.busy || !workspace.jobs.isEmpty { ProgressView().controlSize(.small) }
                 SettingsLink { Label("设置", systemImage: "gearshape") }
                 Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r").disabled(workspace.busy)
@@ -70,9 +100,10 @@ struct Dashboard: View {
         .sheet(item: $editor) { draft in
             InstanceEditor(draft: draft, existing: workspace.state?.instances ?? []) { arguments in
                 editor = nil
-                workspace.run(arguments)
+                workspace.configure(arguments)
             }
         }
+        .sheet(item: $workspace.report) { event in ReplyView(event: event) }
         .alert("操作未完成", isPresented: Binding(
             get: { workspace.error != nil },
             set: { if !$0 { workspace.error = nil } }
@@ -82,10 +113,17 @@ struct Dashboard: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             List(selection: $workspace.selection) {
+                Section("工作台") {
+                    Label("账号库", systemImage: "person.2").tag("library")
+                    Label("代理管理", systemImage: "network").tag("routes")
+                    Label("任务记录", systemImage: "clock.arrow.circlepath").tag("activities")
+                        .badge(workspace.jobs.count + workspace.batch.count)
+                }
                 Section("我的实例") {
-                    ForEach(workspace.state?.instances ?? []) { item in
+                    ForEach(workspace.active) { item in
                         HStack(spacing: 10) {
-                            Image(systemName: "rectangle.stack").imageScale(.large)
+                            Image(systemName: item.options.favorite ? "star.fill" : "rectangle.stack")
+                                .imageScale(.large).frame(width: 18)
                             Text(item.name).lineLimit(1)
                             Spacer()
                             if item.pid != nil {
@@ -94,6 +132,15 @@ struct Dashboard: View {
                             }
                         }
                         .padding(.vertical, 5).tag(item.id)
+                        .contextMenu {
+                            Button("编辑实例") { editor = Draft(item) }
+                            Button(item.options.favorite ? "取消置顶" : "置顶") {
+                                workspace.update(item) { $0.favorite.toggle() }
+                            }
+                            Button("刷新额度") { workspace.enqueue([item]) }
+                            Button("归档实例") { workspace.update(item) { $0.archived = true } }
+                                .disabled(item.pid != nil || workspace.jobs[item.id] != nil)
+                        }
                     }
                 }
             }
@@ -111,10 +158,16 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private var detail: some View {
-            if let item = workspace.current, let state = workspace.state {
+            if workspace.selection == "library" {
+                LibraryView(workspace: workspace) { editor = $0 }
+            } else if workspace.selection == "routes" {
+                RoutesView(workspace: workspace) { editor = Draft($0) }
+            } else if workspace.selection == "activities" {
+                ActivitiesView(workspace: workspace)
+            } else if let item = workspace.current, let state = workspace.state {
                 InstanceView(workspace: workspace, state: state, item: item) {
                     editor = Draft(item)
-                }
+                }.id(item.id)
             } else if workspace.busy {
                 ProgressView("正在读取实例…")
             } else {
@@ -134,31 +187,57 @@ private struct InstanceView: View {
     let state: Snapshot
     let item: Instance
     let edit: () -> Void
+    @State private var tab = 0
+    @State private var closing = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(item.name).font(.largeTitle.bold()).lineLimit(2)
-                        Label(item.pid == nil ? "桌面未启动" : "桌面运行中",
-                              systemImage: item.pid == nil ? "circle" : "checkmark.circle.fill")
-                            .foregroundStyle(item.pid == nil ? Color.secondary : Color.green)
-                    }
-                    Spacer()
-                    Button("编辑实例", action: edit)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
+                if item.pid != nil {
+                    Label("桌面运行中", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 }
-                HStack(spacing: 12) {
-                    Button { workspace.openDesktop(item) } label: {
-                        Label(item.pid == nil ? "启动桌面版" : "显示窗口", systemImage: "macwindow")
+                Spacer()
+                Button("编辑实例", action: edit)
+                if item.pid != nil {
+                    Button("退出桌面版") { closing = true }
+                        .confirmationDialog("请求退出此实例的桌面版？", isPresented: $closing) {
+                            Button("退出") { workspace.openDesktop(item, close: true) }
+                        } message: { Text("请先保存工作，此操作只会请求退出已核对的窗口进程。") }
+                }
+            }
+            HStack(spacing: 10) {
+                Button { workspace.openDesktop(item) } label: {
+                    Label(item.pid == nil ? "启动桌面版" : "显示窗口", systemImage: "macwindow")
+                }.buttonStyle(.borderedProminent).disabled(state.desktop == nil)
+                Button { workspace.run(["terminal", item.id]) } label: {
+                    Label("启动 CLI", systemImage: "terminal")
+                }.disabled(state.cli == nil)
+                Button("恢复会话") { tab = 1 }.disabled(state.cli == nil)
+            }.controlSize(.large)
+            Picker("实例详情", selection: $tab) {
+                Text("账号与额度").tag(0)
+                Text("会话").tag(1)
+                Text("目录与客户端").tag(2)
+            }.pickerStyle(.segmented).labelsHidden()
+            if tab == 1 {
+                SessionView(workspace: workspace, item: item)
+            } else {
+                ScrollView {
+                    if tab == 0 {
+                        AccountView(workspace: workspace, item: item)
+                    } else {
+                        paths
                     }
-                    .buttonStyle(.borderedProminent).disabled(state.desktop == nil)
-                    Button { workspace.run(["terminal", item.id]) } label: {
-                        Label("启动 CLI", systemImage: "terminal")
-                    }.disabled(state.cli == nil)
-                    Button("恢复会话") { workspace.run(["terminal-resume", item.id]) }
-                        .help("在终端中选择要恢复的 Codex 会话").disabled(state.cli == nil)
-                }.controlSize(.large)
+                }
+            }
+        }
+        .padding(24).frame(maxWidth: 920, maxHeight: .infinity, alignment: .topLeading)
+        .disabled(workspace.busy)
+    }
+
+    private var paths: some View {
+        VStack(alignment: .leading, spacing: 20) {
                 GroupBox {
                     VStack(spacing: 12) {
                         PathRow(title: "项目目录", path: item.workdir)
@@ -182,9 +261,6 @@ private struct InstanceView: View {
                         Link("查看 OpenAI 使用说明", destination: URL(string: "https://help.openai.com/en/articles/20001745")!)
                     }
                 }
-            }
-            .padding(30).frame(maxWidth: 840, alignment: .leading)
-            .disabled(workspace.busy)
         }
     }
 }
@@ -217,13 +293,18 @@ private struct PathRow: View {
     }
 }
 
-private struct Draft: Identifiable {
-    let id = UUID()
+struct Draft: Identifiable, Encodable {
+    var id: String { original ?? "new" }
+    enum CodingKeys: String, CodingKey {
+        case original = "id", name, project, options
+    }
+    var options: Options
     var original: String?
     var name: String
     var project: String?
 
     init(_ item: Instance? = nil) {
+        options = item?.options ?? Options()
         original = item?.id
         name = item?.name ?? ""
         project = item?.project
@@ -234,7 +315,7 @@ private struct InstanceEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: Draft
     let existing: [Instance]
-    let save: ([String]) -> Void
+    let save: (Draft) -> Void
 
     private var name: String { draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var duplicate: Bool { existing.contains { $0.id != draft.original && $0.name == name } }
@@ -256,19 +337,36 @@ private struct InstanceEditor: View {
                     if panel.runModal() == .OK { draft.project = panel.url?.path }
                 }
             }
-            Text("桌面版与 CLI 共用这个实例的登录和会话目录。更名或更换项目会保留原有资料。")
+            Divider()
+            TextField("分组（可选）", text: $draft.options.group)
+            TextField("备注（可选）", text: $draft.options.note, axis: .vertical).lineLimit(2...4)
+            HStack {
+                Toggle("置顶", isOn: $draft.options.favorite)
+                Toggle("标记降智", isOn: $draft.options.flagged)
+            }
+            Picker("网络", selection: Binding(
+                get: { draft.options.proxy.isEmpty ? 0 : (draft.options.proxy == "direct" ? 1 : 2) },
+                set: { draft.options.proxy = ["", "direct", "127.0.0.1:7890"][$0] }
+            )) {
+                Text("跟随系统").tag(0)
+                Text("直连").tag(1)
+                Text("HTTP 代理").tag(2)
+            }.pickerStyle(.segmented)
+            if !draft.options.proxy.isEmpty && draft.options.proxy != "direct" {
+                TextField("IP:端口 或 localhost:端口", text: $draft.options.proxy)
+            }
+            Text("桌面版与 CLI 共用此实例的登录和会话。更换项目会保留资料，代理更改在下次启动客户端时生效。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存") {
-                    var args = draft.original.map { ["edit", $0] } ?? ["create"]
-                    args.append(name)
-                    if let path = draft.project { args.append(path) }
-                    save(args)
+                    draft.name = name
+                    draft.options.proxy = draft.options.proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    save(draft)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.isEmpty || name.unicodeScalars.count > 64 || duplicate)
+                .disabled(name.isEmpty || name.unicodeScalars.count > 64 || duplicate || draft.options.group.count > 48 || draft.options.note.count > 500)
             }
         }.padding(24).frame(width: 460)
     }

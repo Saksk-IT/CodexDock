@@ -2,6 +2,23 @@ import AppKit
 import Combine
 import Foundation
 
+struct Options: Codable {
+    var group = ""
+    var note = ""
+    var proxy = ""
+    var favorite = false
+    var flagged = false
+    var archived = false
+
+    var route: String {
+        switch proxy {
+        case "": return "跟随系统"
+        case "direct": return "直连"
+        default: return proxy
+        }
+    }
+}
+
 struct Instance: Identifiable, Decodable {
     let id: String
     let name: String
@@ -9,6 +26,8 @@ struct Instance: Identifiable, Decodable {
     let home: String
     let workdir: String
     let pid: Int32?
+    let options: Options
+    let hasLogin: Bool
 }
 
 struct Snapshot: Decodable {
@@ -17,6 +36,49 @@ struct Snapshot: Decodable {
     let desktopError: String?
     let cli: String?
     let cliError: String?
+    let models: [String]
+    let efforts: [String]
+}
+
+struct Limits: Decodable {
+    let short, week: Double?
+    let shortReset, weekReset: Double?
+    let allowed: Bool?
+    let credits: Int?
+    let expiry: Double?
+}
+
+struct UsageDay: Decodable {
+    let date: String
+    let tokens: Int
+}
+
+struct Account: Decodable {
+    let email: String
+    let plan, workspace: String?
+    let updated: Double
+    let limits: Limits?
+    let warning, message, reply: String?
+    let daily: [UsageDay]?
+}
+
+struct Session: Identifiable, Decodable {
+    let id, title: String
+    let cwd, status: String?
+    let updated: Double?
+}
+
+struct History: Decodable {
+    var threads: [Session]
+    let cursor: String?
+}
+
+struct Activity: Identifiable {
+    let id = UUID()
+    let date = Date()
+    let name, title, message: String
+    var failed = false
+    var reply: String?
 }
 
 struct LaunchError: LocalizedError {
@@ -25,8 +87,8 @@ struct LaunchError: LocalizedError {
 }
 
 enum Runtime {
-    // This also works if Finder moved the bundle or translocated a downloaded app.
-    static func call(_ arguments: [String]) throws -> Data {
+    // Pass account identities, file selections and notes over stdin, never in argv.
+    static func call(_ arguments: [String], input: Data? = nil) throws -> Data {
         let task = Process()
         task.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")
         task.arguments = arguments
@@ -37,14 +99,18 @@ enum Runtime {
             }
         }
         task.environment = environment
-        let pipe = Pipe()
+        let pipe = Pipe(), errors = Pipe(), request = Pipe()
         task.standardOutput = pipe
-        task.standardError = pipe
+        task.standardError = errors
+        task.standardInput = request
         try task.run()
+        if let input { try request.fileHandleForWriting.write(contentsOf: input) }
+        try request.fileHandleForWriting.close()
         let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {
-            let message = String(decoding: bytes, as: UTF8.self)
+            let message = String(decoding: diagnostics.prefix(1000), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw LaunchError(message: message.isEmpty ? "操作未完成，请刷新后重试。" : message)
         }
@@ -62,36 +128,145 @@ final class Workspace: ObservableObject {
     @Published var selection: String?
     @Published var busy = false
     @Published var error: String?
+    @Published var notice: String?
+    @Published var accounts: [String: Account] = [:]
+    @Published var issues: [String: String] = [:]
+    @Published var jobs: [String: String] = [:]
+    @Published var activities: [Activity] = []
+    @Published var batch: [String] = []
+    @Published var report: Activity?
+    private var timer: AnyCancellable?
+
+    init() {
+        timer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.refreshIfDue() }
+    }
+
+    private var lastRefresh = Date.distantPast
+    private var draining = false
+    private var pendingLogins = Set<String>()
+
+    static let pages = ["library", "routes", "activities"]
 
     var current: Instance? { state?.instances.first { $0.id == selection } }
+    var active: [Instance] {
+        (state?.instances ?? []).filter { !$0.options.archived || $0.pid != nil }
+            .sorted { $0.options.favorite && !$1.options.favorite }
+    }
 
-    func run(_ arguments: [String] = []) {
+    func record(_ event: Activity) {
+        activities.insert(event, at: 0)
+        if activities.count > 100 { activities.removeLast() }
+    }
+
+    func run(_ arguments: [String] = [], input: Data? = nil) {
         guard !busy else { return }
         busy = true
         Task {
             defer { busy = false }
             do {
                 let (result, snapshot) = try await Task.detached(priority: .userInitiated) {
-                    let result = arguments.isEmpty ? Data() : try Runtime.call(arguments)
+                    let result = arguments.isEmpty ? Data() : try Runtime.call(arguments, input: input)
                     return (result, try Runtime.read())
                 }.value
                 state = snapshot
-                if arguments.first == "create" {
+                if arguments.first == "configure" || arguments.first == "create" {
                     selection = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                if current == nil { selection = snapshot.instances.first?.id }
+                if let action = arguments.first, ["import", "export", "check-proxy"].contains(action) {
+                    notice = try JSONDecoder().decode([String: String].self, from: result)["message"]
+                    if action == "import" { selection = "library" }
+                }
+                if let action = arguments.first, ["terminal-login", "terminal-logout"].contains(action) {
+                    let id = arguments[1]
+                    accounts[id] = nil
+                    issues[id] = nil
+                    if action == "terminal-login" {
+                        pendingLogins.insert(id)
+                        notice = "请在终端完成授权，然后回到工作台刷新额度。"
+                    }
+                }
+                if !Self.pages.contains(selection ?? "") && !active.contains(where: { $0.id == selection }) {
+                    selection = active.first?.id ?? (snapshot.instances.isEmpty ? nil : "library")
+                }
+                for item in snapshot.instances {
+                    if !item.hasLogin { accounts[item.id] = nil }
+                    if item.hasLogin, arguments.isEmpty, pendingLogins.remove(item.id) != nil {
+                        enqueue([item])
+                    }
+                }
+                if arguments.isEmpty { refreshIfDue() }
             } catch {
                 self.error = error.localizedDescription
             }
         }
     }
 
-    func openDesktop(_ item: Instance) {
+    func configure(_ draft: Draft) {
+        do { run(["configure"], input: try JSONEncoder().encode(draft)) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func update(_ item: Instance, change: (inout Options) -> Void) {
+        var draft = Draft(item)
+        change(&draft.options)
+        configure(draft)
+    }
+
+    func refreshIfDue() {
+        let minutes = UserDefaults.standard.integer(forKey: "refreshMinutes")
+        guard minutes > 0, state?.cli != nil, Date().timeIntervalSince(lastRefresh) >= Double(minutes * 60) else { return }
+        lastRefresh = Date()
+        enqueue(active.filter(\.hasLogin))
+    }
+
+    func enqueue(_ items: [Instance]) {
+        guard state?.cli != nil else { error = "请先在设置中选择 Codex CLI。"; return }
+        for item in items where jobs[item.id] == nil && !batch.contains(item.id) { batch.append(item.id) }
+        guard !draining else { return }
+        draining = true
+        Task {
+            defer { draining = false }
+            while let next = batch.first {
+                batch.removeFirst()
+                guard let item = state?.instances.first(where: { $0.id == next }) else { continue }
+                await execute("account", item: item)
+            }
+        }
+    }
+
+    func execute(_ action: String, item: Instance, parameters: [String: String] = [:]) async {
+        let id = item.id
+        guard jobs[id] == nil else { return }
+        let title = ["account": "刷新额度", "redeem": "使用重置卡", "wake": "唤醒", "test": "账号测智"][action] ?? action
+        jobs[id] = title
+        defer { jobs[id] = nil }
+        do {
+            let input = try JSONEncoder().encode(parameters)
+            let info = try await Task.detached {
+                try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input))
+            }.value
+            accounts[id] = info
+            issues[id] = info.warning
+            let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成", reply: info.reply)
+            record(event)
+            if action != "account" {
+                if info.reply != nil { report = event }
+                else { notice = event.message }
+            }
+        } catch {
+            issues[id] = error.localizedDescription
+            if action == "account" { accounts[id] = nil }
+            record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
+            if action != "account" { self.error = error.localizedDescription }
+        }
+    }
+
+    func openDesktop(_ item: Instance, close: Bool = false) {
         guard let pid = item.pid else {
-            run(["desktop", item.id])
+            if !close { run(["desktop", item.id]) }
             return
         }
-        // Re-read the profile before focusing. An old PID can belong to another window.
         guard !busy else { return }
         busy = true
         Task {
@@ -102,9 +277,16 @@ final class Workspace: ObservableObject {
                 guard snapshot.instances.contains(where: { $0.id == item.id && $0.pid == pid }),
                       let app = NSRunningApplication(processIdentifier: pid),
                       app.bundleIdentifier == "com.openai.codex",
-                      app.bundleURL?.resolvingSymlinksInPath().path == snapshot.desktop,
-                      app.activate(options: [.activateAllWindows]) else {
+                      app.bundleURL?.resolvingSymlinksInPath().path == snapshot.desktop else {
                     throw LaunchError(message: "窗口已退出或发生变化，请重新选择实例。")
+                }
+                if close {
+                    guard app.terminate() else { throw LaunchError(message: "请先在桌面版中保存工作并退出。") }
+                    for _ in 0..<20 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
+                    state = try await Task.detached { try Runtime.read() }.value
+                    if !app.isTerminated { notice = "已请求退出，请查看桌面版是否需要确认。" }
+                } else if !app.activate(options: [.activateAllWindows]) {
+                    throw LaunchError(message: "无法显示此窗口，请刷新后重试。")
                 }
             } catch {
                 self.error = error.localizedDescription

@@ -6,8 +6,23 @@ struct ClientSettings: View {
     @AppStorage("CODEXDOCK_DESKTOP") private var desktop = ""
     @AppStorage("CODEXDOCK_CLI") private var cli = ""
 
+    @AppStorage("showMenuBar") private var showMenuBar = true
+    @AppStorage("refreshMinutes") private var refreshMinutes = 0
+
     var body: some View {
         Form {
+            Section("常规") {
+                Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
+                Picker("后台刷新已登录的实例", selection: $refreshMinutes) {
+                    Text("手动").tag(0)
+                    Text("每 5 分钟").tag(5)
+                    Text("每 15 分钟").tag(15)
+                    Text("每 30 分钟").tag(30)
+                    Text("每小时").tag(60)
+                }
+                Text("开启后，工作台运行时会依次查询未归档账号。刷新不会发送模型消息。")
+                    .foregroundStyle(.secondary)
+            }
             Section("桌面版") {
                 picker($desktop, bundle: true)
                 Text("选择含 Codex 的 ChatGPT.app 或 Codex.app。启动时会验证 OpenAI 签名。")
@@ -20,7 +35,7 @@ struct ClientSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 310)
+        .frame(width: 540, height: 490)
         .onChange(of: desktop) { workspace.run() }
         .onChange(of: cli) { workspace.run() }
         .disabled(workspace.busy)
