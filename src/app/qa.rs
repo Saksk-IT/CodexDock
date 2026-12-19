@@ -288,11 +288,14 @@ impl App {
     pub(crate) fn verify_library_filters(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let accounts = self.data.accounts.clone();
         let at = now();
+        let today = chrono::Local::now().date_naive();
         for (i, a) in self.data.accounts.iter_mut().enumerate() {
             let q = a.quota.as_mut().unwrap();
             if i != 7 {
                 q.hourly_reset_time = Some(at + (8 - i as i64) * 2020 - 1);
             }
+            q.weekly_reset_time = Some(at + (i as i64 + 1) * 77700);
+            a.contact.until = (today + chrono::Duration::days(20 + i as i64)).to_string();
             a.updated = at - i as i64 * 106;
         }
         for k in [3, 5, 6] {
@@ -339,10 +342,28 @@ impl App {
         self.click_visible(("layout", 0));
         self.draw().unwrap();
         assert_eq!(first(self), 0);
+        self.data.accounts[0]
+            .quota
+            .as_mut()
+            .unwrap()
+            .weekly_percentage = 0;
+        self.data.accounts[1]
+            .quota
+            .as_mut()
+            .unwrap()
+            .hourly_reset_time = Some(at - 1);
+        self.data.accounts[1].updated = at - 86400;
+        self.data.accounts[2].quota = None;
+        self.data.accounts[2].updated = 0;
+        snapshot(self, "library-reset-states");
         self.click_visible(("riskList", 0));
         assert_eq!(self.visible_accounts(), [5]);
         self.click_visible(("quality", 0));
         assert_eq!(self.visible_accounts().len(), accounts.len());
+        self.submit(("tags", 0), vec!["降智".into()]).unwrap();
+        assert_eq!(self.visible_accounts(), [5]);
+        self.click_visible(("quality", 2));
+        assert_eq!(self.visible_accounts().len(), accounts.len() - 1);
         self.data.accounts = accounts;
         self.go(0);
     }

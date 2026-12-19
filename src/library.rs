@@ -31,6 +31,53 @@ fn sort_resets(ids: &mut [usize], m: &Model, order: ResetOrder, at: i64) {
     });
 }
 
+fn update_time(updated: i64, at: i64) -> Option<String> {
+    if updated <= 0 {
+        return None;
+    }
+    let time = Local.timestamp_opt(updated, 0).single()?;
+    let stamp = if time.date_naive() == Local.timestamp_opt(at, 0).single()?.date_naive() {
+        time.format("%H:%M:%S")
+    } else {
+        time.format("%m/%d %H:%M")
+    };
+    let age = match at - updated {
+        ..=-1 => return Some(stamp.to_string()),
+        0..=59 => "刚刚".into(),
+        n @ 60..=3599 => format!("{} 分钟前", n / 60),
+        n @ 3600..=86399 => format!("{} 小时前", n / 3600),
+        n => format!("{} 天前", n / 86400),
+    };
+    Some(format!("{age}  ·  {stamp}"))
+}
+
+fn reset_line(
+    c: &Canvas,
+    r: Rect,
+    value: Option<i32>,
+    reset: Option<i64>,
+    at: i64,
+    tone: u32,
+    card: bool,
+) {
+    let Rect(x, y, w, _) = r;
+    let (primary, detail, ink) = match (value, reset) {
+        (None, _) => ("暂无额度数据".into(), String::new(), SUB),
+        (Some(100), None) => ("尚未起算".into(), "首次使用后计时".into(), SUB),
+        (Some(_), None) => ("重置时间未知".into(), String::new(), SUB),
+        (_, Some(t)) if t <= at => ("等待刷新".into(), format!("原定 {}", date(reset)), WARN),
+        (_, Some(t)) => (countdown_at(t, at), format!("{} 重置", date(reset)), tone),
+    };
+    if card {
+        c.glyph("clock", x, y + 5.5, 15., ink);
+        c.t(x + 20., y, w - 20., &primary, 14, ink, true);
+        c.t(x + 20., y + 19., w - 20., &detail, 12, SUB, false);
+    } else {
+        c.t(x, y, w - 90., &primary, 13, ink, true);
+        c.right(x + w - 90., y, 90., &detail, 11, SUB, false);
+    }
+}
+
 fn selector(
     c: &mut Canvas,
     x: f32,
@@ -100,7 +147,7 @@ fn plan_line(c: &Canvas, r: Rect, a: &Account, card: bool) {
         let dx = if card { width + 7. } else { 0. };
         c.t(
             x + dx,
-            y + if card { -2. } else { 23. },
+            y + if card { -2. } else { 18. },
             (w - dx - if card { 58. } else { 0. }).max(64.),
             &date.format("%Y/%m/%d 到期").to_string(),
             12,
@@ -214,12 +261,13 @@ fn quota_pair(
     r: Rect,
     a: &Account,
     k: usize,
-    card: bool,
-    authorization: Option<&crate::app::Authorization>,
+    state: &Library<'_>,
     status: Verification,
+    at: i64,
 ) {
     let Rect(x, y, w, h) = r;
-    if let Some(label) = authorization.and_then(|a| a.label()) {
+    let card = state.cards;
+    if let Some(label) = state.authorizations.get(&a.id).and_then(|a| a.label()) {
         c.fill(r, LIGHT, 9.);
         let top = y + (h - 26.) / 2.;
         c.glyph("globe", x + 12., top + 5., 16., BLUE);
@@ -254,7 +302,7 @@ fn quota_pair(
         let countdown;
         let (title, detail) = match status {
             Verification::Retry => {
-                countdown = retry_countdown(a, now());
+                countdown = retry_countdown(a, at);
                 if card {
                     (status.label(a), countdown.as_str())
                 } else {
@@ -323,21 +371,24 @@ fn quota_pair(
     let half = w * 0.5 - 11.;
     c.fill(Rect(x + w / 2., y + 4., 1., h - 12.), LINE, 0.);
     for (j, &color) in TONES.iter().take(2).enumerate() {
-        let (s, _, v) = quota(Some(a), j == 1);
+        let v = a.limit(j == 1).map(|(v, _)| v);
         let t = reset_at(a, j == 1);
         let fg = if v.is_some_and(|n| n < 5) { RED } else { color };
+        let blocked = j == 0 && v == Some(0) && a.remaining(true).is_some_and(|(p, _)| p == 0.);
         let l = x + j as f32 * (half + 22.);
         c.t(
             l,
             y,
-            79.,
-            if j == 0 {
+            half - 43.,
+            if blocked {
+                "5 小时 · 周已用尽"
+            } else if j == 0 {
                 "5 小时剩余"
             } else {
                 "周额度剩余"
             },
             12,
-            INK,
+            if blocked { RED } else { INK },
             true,
         );
         if let Some(v) = v {
@@ -352,7 +403,7 @@ fn quota_pair(
             );
             c.right(l + half - 13., y + 2., 13., "%", 12, INK, false);
         } else {
-            c.right(l + half - 42., y, 42., &s, 14, SUB, false)
+            c.right(l + half - 42., y, 42., "—", 14, SUB, false)
         }
         let ty = y + if card { 32. } else { 27. };
         let h = if card { 6. } else { 5. };
@@ -360,38 +411,19 @@ fn quota_pair(
         if let Some(n) = v {
             c.fill(Rect(l, ty, half * n as f32 / 100., h), fg, 3.)
         }
-        let label = if v.is_none() {
-            "暂无数据".into()
-        } else if t.is_none() {
-            "尚未起算".into()
-        } else {
-            format!("{} 重置", date(t))
-        };
-        c.t(
-            l,
-            ty + if card { 9. } else { 6. },
-            half,
-            &label,
-            12,
-            INK,
-            false,
-        );
-        if card {
-            let time = if t.is_none() && v.is_some() {
-                "首次使用后计时".to_owned()
+        reset_line(
+            c,
+            Rect(l, ty + if card { 10. } else { 6. }, half, 26.),
+            v,
+            t,
+            at,
+            if fg == RED {
+                RED
             } else {
-                countdown(t)
-            };
-            c.t(
-                l,
-                ty + 28.,
-                half,
-                &time,
-                12,
-                if fg == RED { RED } else { SUB },
-                false,
-            )
-        }
+                [0x08655e, 0x5746ad][j]
+            },
+            card,
+        );
     }
 }
 pub struct Library<'a> {
@@ -408,9 +440,12 @@ pub struct Library<'a> {
 pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     // Only reorder the drawing indices. Selection pruning and pending batch
     // confirmations rely on stable account order, even as reset times change.
-    sort_resets(state.ids, m, state.order, now());
+    let at = now();
+    sort_resets(state.ids, m, state.order, at);
     let sel = state.selected;
-    let bottom = accounts(c, m, top, state);
+    let n = state.ids.len();
+    let latest = state.ids.iter().map(|&k| m.accounts[k].updated).max();
+    let bottom = accounts(c, m, top, state, at);
     // Keep batch actions reachable after selecting the last row of a long list.
     let scrolled = top < crate::frame::HEIGHT;
     let top = crate::frame::HEIGHT;
@@ -423,22 +458,26 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     let l = 28. - c.left;
     let end = WIDTH - l;
     c.t(l, top + 24., 78., "账号库", 22, INK, true);
-    let updated = m
-        .accounts
-        .iter()
-        .map(|a| a.updated)
-        .max()
-        .filter(|t| *t > 0)
-        .and_then(|t| Local.timestamp_opt(t, 0).single());
-    let subtitle = if !sel.is_empty() {
+    let mut subtitle = if !sel.is_empty() {
         format!("已选 {} 个", sel.len())
+    } else if n == m.accounts.len() {
+        format!("共 {n} 个")
     } else {
-        updated
-            .map(|t| t.format("更新于 %H:%M:%S").to_string())
-            .unwrap_or_else(|| format!("共 {} 个", m.accounts.len()))
+        format!("显示 {n} / {} 个", m.accounts.len())
     };
-    c.t(l + 79., top + 24., 240., &subtitle, 12, SUB, false);
+    if let Some(time) = latest.and_then(|t| update_time(t, at)) {
+        subtitle.push_str(&format!("    ·    最近更新  {time}"));
+    }
     let actions = end - if sel.is_empty() { 335. } else { 445. };
+    c.t(
+        l + 79.,
+        top + 24.,
+        actions - l - 310.,
+        &subtitle,
+        12,
+        SUB,
+        false,
+    );
     c.action(
         Rect(actions - 222., top + 20., 103., 35.),
         "history",
@@ -490,17 +529,17 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     bottom
 }
 
-fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
+fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) -> f32 {
     let Library {
-        ids,
+        ref ids,
         tasks,
-        authorizations,
         selected: sel,
         filter,
         quality,
         order,
         cards,
         tag,
+        ..
     } = state;
     let l = 28. - c.left;
     let end = WIDTH - l;
@@ -741,25 +780,49 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         let name_w = if cards { cw - 135. } else { width * 0.31 - 48. };
         c.t(x + 41., y + 13. + dy, name_w, &email, 13, INK, false);
         c.hit(Rect(x + 39., y + 13. + dy, name_w, 26.), ("more", k));
+        let updated = update_time(a.updated, at)
+            .map(|time| format!("额度更新  {time}"))
+            .unwrap_or_else(|| "额度尚未更新".into());
         if cards {
             plan_line(c, Rect(x + 16., y + 46., cw - 32., 22.), a, true);
             quota_pair(
                 c,
-                Rect(x + 16., y + 82., cw - 32., 87.),
+                Rect(x + 16., y + 74., cw - 32., 87.),
                 a,
                 k,
-                true,
-                authorizations.get(&a.id),
+                &state,
                 status,
+                at,
             );
-            c.fill(Rect(x + 16., y + 178., cw - 32., 1.), LINE, 0.);
+            if a.active() {
+                let line = (cw - 32. - 190.) / 2.;
+                c.fill(Rect(x + 16., y + 176., line, 1.), LINE, 0.);
+                c.fill(Rect(x + cw - 16. - line, y + 176., line, 1.), LINE, 0.);
+                c.center(
+                    Rect(x + 16., y + 165., cw - 32., 22.),
+                    &updated,
+                    11,
+                    SUB,
+                    false,
+                );
+            } else {
+                c.fill(Rect(x + 16., y + 178., cw - 32., 1.), LINE, 0.);
+            }
             assignment(c, m, k, x + 16., y + 190., cw - 122.);
             credit(c, k, a, x + cw - 16., y + 190., true, status)
         } else {
             let split = x + width * 0.34;
             assignment(c, m, k, x + 15., y + 35., width * 0.34 - 118.);
             credit(c, k, a, split - 16., y + 35., false, status);
-            plan_line(c, Rect(split, y + 12., 166., 43.), a, false);
+            plan_line(
+                c,
+                Rect(split, y + if a.active() { 5. } else { 12. }, 166., 43.),
+                a,
+                false,
+            );
+            if a.active() {
+                c.t(split, y + 42., 166., &updated, 11, SUB, false);
+            }
             let qx = split + 177.;
             quota_pair(
                 c,
@@ -771,9 +834,9 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
                 ),
                 a,
                 k,
-                false,
-                authorizations.get(&a.id),
+                &state,
                 status,
+                at,
             )
         }
     }
@@ -783,6 +846,42 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_times_show_remaining_minutes_and_age_of_the_last_reading() {
+        let at = now();
+        for (delta, label) in [
+            (-1, "等待刷新"),
+            (0, "等待刷新"),
+            (1, "1 分钟后"),
+            (60, "1 分钟后"),
+            (61, "2 分钟后"),
+            (3600, "1 小时后"),
+            (3 * 3600 + 27 * 60, "3 小时 27 分后"),
+            (86400, "1 天后"),
+            (6 * 86400 + 23 * 3600, "6 天 23 小时后"),
+        ] {
+            assert_eq!(countdown_at(at + delta, at), label);
+        }
+        assert!(update_time(0, at).is_none());
+        assert!(update_time(i64::MAX, at).is_none());
+        for (age, label) in [
+            (59, "刚刚"),
+            (60, "1 分钟前"),
+            (3600, "1 小时前"),
+            (86400, "1 天前"),
+        ] {
+            let updated = at - age;
+            let display = update_time(updated, at).unwrap();
+            assert!(display.starts_with(label));
+            let clock = Local
+                .timestamp_opt(updated, 0)
+                .unwrap()
+                .format("%H:%M")
+                .to_string();
+            assert!(display.contains(&clock));
+        }
+    }
 
     #[test]
     fn countdown_order_uses_only_live_five_hour_resets_and_keeps_ties_stable() {

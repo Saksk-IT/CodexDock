@@ -86,12 +86,17 @@ pub fn date(t: Option<i64>) -> String {
         .unwrap_or("未提供".into())
 }
 fn countdown(t: Option<i64>) -> String {
-    match t.map(|x| (x - now() + 59) / 60) {
-        Some(d) if d <= 0 => "等待刷新".into(),
-        Some(d) if d < 60 => format!("{d} 分钟后"),
-        Some(d) if d < 1440 => format!("{} 小时 {} 分后", d / 60, d % 60),
-        Some(d) => format!("{} 天 {} 小时后", d / 1440, d / 60 % 24),
-        _ => String::new(),
+    t.map(|t| countdown_at(t, now())).unwrap_or_default()
+}
+fn countdown_at(t: i64, at: i64) -> String {
+    let mins = t.saturating_sub(at).saturating_add(59) / 60;
+    match mins {
+        ..=0 => "等待刷新".into(),
+        1..=59 => format!("{mins} 分钟后"),
+        60..=1439 if mins % 60 == 0 => format!("{} 小时后", mins / 60),
+        60..=1439 => format!("{} 小时 {} 分后", mins / 60, mins % 60),
+        _ if mins / 60 % 24 == 0 => format!("{} 天后", mins / 1440),
+        _ => format!("{} 天 {} 小时后", mins / 1440, mins / 60 % 24),
     }
 }
 fn tokens(v: Option<u64>) -> String {
