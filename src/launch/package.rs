@@ -97,6 +97,7 @@ fn entry(root: &Path, xml: &str) -> Result<Entry> {
         match reader.read_event()? {
             Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"Application" => {
                 let (mut id, mut relative) = (String::new(), String::new());
+                let mut has_parameters = false;
                 for attr in e.attributes() {
                     let attr = attr?;
                     let val = attr
@@ -108,18 +109,26 @@ fn entry(root: &Path, xml: &str) -> Result<Entry> {
                     match attr.key.as_ref() {
                         b"Id" => id = val,
                         b"Executable" => relative = val.replace('/', "\\"),
+                        // Skydive shares ChatGPT.exe with the main app. Only
+                        // Application-level parameters select a special launch
+                        // mode, unlike parameters on nested protocol handlers.
+                        _ if attr.key.local_name().as_ref() == b"Parameters" => {
+                            has_parameters |= !val.trim().is_empty();
+                        }
                         _ => {}
                     }
                 }
-                if !matches!(
-                    relative.to_ascii_lowercase().as_str(),
-                    "app\\chatgpt.exe" | "app\\codex.exe"
-                ) {
+                if has_parameters
+                    || !matches!(
+                        relative.to_ascii_lowercase().as_str(),
+                        "app\\chatgpt.exe" | "app\\codex.exe"
+                    )
+                {
                     continue;
                 }
                 ensure!(
                     found.is_none() && !id.trim().is_empty(),
-                    "无法唯一确定 Codex 桌面入口"
+                    "无法唯一确定 Codex 商店包的默认桌面入口"
                 );
                 found = Some(Entry {
                     exe: root.join(relative),
@@ -295,6 +304,36 @@ pub(super) async fn activate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_selects_main_app_when_skydive_shares_the_executable() {
+        let root = Path::new(r"C:\Program Files\WindowsApps\Test");
+        let app = r#"<Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication"><Extensions><Protocol Parameters="--single-argument %1"/></Extensions></Application>"#;
+        let shortcut = r#"<Application Id="Skydive" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--open-skydive"/>"#;
+        for entries in [format!("{app}{shortcut}"), format!("{shortcut}{app}")] {
+            let xml = format!(
+                r#"<Applications xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">{entries}</Applications>"#
+            );
+            let gui = entry(root, &xml).unwrap();
+            assert_eq!(gui.app_id, "App");
+            assert_eq!(gui.exe, root.join("app/ChatGPT.exe"));
+        }
+        assert!(entry(root, shortcut).is_err());
+    }
+
+    #[test]
+    fn manifest_requires_one_unambiguous_desktop_without_launch_arguments() {
+        let root = Path::new(r"C:\Test");
+        let main = r#"<Application Id="App" Executable="app\Codex.exe"/>"#;
+        let other = r#"<Application Id="Other" Executable="app/Codex.exe" Parameters="--other"/>"#;
+        assert_eq!(entry(root, main).unwrap().app_id, "App");
+        assert!(entry(root, other).is_err());
+        let ambiguous = format!("{main}{}", other.replace("--other", " "));
+        let error = entry(root, &ambiguous).unwrap_err();
+        assert_eq!(crate::diagnostics::failure(&error).to_string(), "package");
+        assert!(entry(root, &main.replace(r#"Id="App""#, "")).is_err());
+    }
+
     #[test]
     fn manifest_skips_helpers_and_never_guesses_stub() {
         let root = Path::new(r"C:\Program Files\WindowsApps\Test");
