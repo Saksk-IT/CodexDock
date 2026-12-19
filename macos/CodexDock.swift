@@ -30,6 +30,7 @@ struct DockApp: App {
                 }
         }
         .defaultSize(width: 940, height: 620)
+        Settings { ClientSettings(workspace: workspace) }
     }
 }
 
@@ -84,6 +85,7 @@ struct Dashboard: View {
         .frame(minWidth: 770, minHeight: 530)
         .toolbar {
             if workspace.busy { ProgressView().controlSize(.small) }
+            SettingsLink { Label("客户端路径", systemImage: "gearshape") }
             Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 .keyboardShortcut("r").disabled(workspace.busy)
         }

@@ -30,6 +30,13 @@ enum Runtime {
         let task = Process()
         task.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")
         task.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        for key in ["CODEXDOCK_DESKTOP", "CODEXDOCK_CLI"] {
+            if let path = UserDefaults.standard.string(forKey: key), !path.isEmpty {
+                environment[key] = path
+            }
+        }
+        task.environment = environment
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = pipe

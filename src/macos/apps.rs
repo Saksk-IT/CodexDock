@@ -24,6 +24,24 @@ fn executable(path: &Path) -> bool {
         && fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+fn cli_executable(path: &Path, desktop: Option<&Desktop>) -> bool {
+    let Ok(target) = path.canonicalize() else {
+        return false;
+    };
+    if !executable(path) || desktop.is_some_and(|app| app.executable == target) {
+        return false;
+    }
+    // On a case-insensitive volume a PATH search for "codex" can resolve
+    // Contents/MacOS/Codex. Only the nested CLI app is a terminal entry point.
+    if let Some(parent) = target.parent().filter(|p| p.ends_with("Contents/MacOS")) {
+        return parent
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|bundle| bundle.ends_with("CodexCLI.app") && target.ends_with("codex"));
+    }
+    true
+}
+
 fn plist(bundle: &Path, key: &str) -> Option<String> {
     // macOS accepts both binary and XML property lists.
     let output = Command::new("/usr/bin/plutil")
@@ -68,7 +86,7 @@ impl Desktop {
     pub fn verify(&self) -> Result<()> {
         // Same signer and bundle identity as the official 'codex app' installer.
         let status = Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict",
+            .args(["--verify", "--strict", "--deep",
                 r#"-R=identifier "com.openai.codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2""#])
             .arg(&self.bundle)
             .status()?;
@@ -81,7 +99,7 @@ impl Desktop {
 
     fn bundled_cli(&self) -> Option<PathBuf> {
         BUNDLED_CLI.iter().map(|p| self.bundle.join(p)).find(|p| {
-            executable(p)
+            cli_executable(p, Some(self))
                 && p.canonicalize()
                     .is_ok_and(|target| target.starts_with(&self.bundle))
         })
@@ -129,13 +147,8 @@ impl Search {
     pub fn cli(&self, desktop: Option<&Desktop>) -> Result<PathBuf> {
         if let Some(path) = &self.cli {
             ensure!(
-                executable(path),
-                "CODEXDOCK_CLI 需指向可执行的 Codex CLI 绝对路径"
-            );
-            let target = path.canonicalize()?;
-            ensure!(
-                !desktop.is_some_and(|app| app.executable == target),
-                "CLI 路径指向了桌面主程序"
+                cli_executable(path, desktop),
+                "CODEXDOCK_CLI 需指向可执行的 Codex CLI 绝对路径，请勿选择桌面或辅助程序"
             );
             return Ok(path.clone());
         }
@@ -146,7 +159,7 @@ impl Search {
             .bins
             .iter()
             .map(|p| p.join("codex"))
-            .find(|p| executable(p))
+            .find(|p| cli_executable(p, desktop))
         {
             return Ok(cli);
         }
@@ -206,6 +219,10 @@ mod tests {
         assert_eq!(search.desktop().unwrap().bundle, app);
         search.cli = Some(main);
         assert!(search.cli(Some(&desktop)).is_err());
+        search.cli = Some(system.join("Codex.app/Contents/MacOS/Skydive"));
+        assert!(search.cli(None).is_err());
+        search.cli = Some(old);
+        assert!(search.cli(None).is_err());
         search.desktop = Some(app.join(BUNDLED_CLI[0]));
         assert!(search.desktop().is_err());
         search.desktop = Some("Codex.app".into());
