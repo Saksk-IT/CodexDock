@@ -1,0 +1,1289 @@
+use crate::{
+    codex::{self, Job, Update},
+    forms::{file_dialog, Form},
+    launch,
+    model::*,
+    paint::*,
+    store::Store,
+    transfer,
+    upstream::{InstanceLaunchMode, PELICAN},
+};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    sync::mpsc::{channel, Receiver, Sender},
+};
+use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Popup {
+    Options(usize),
+    Pick(usize),
+    More(usize),
+    Progress,
+}
+pub struct Operation {
+    pub i: usize,
+    pub k: usize,
+    pub title: String,
+    pub step: usize,
+    pub failure: String,
+    pub until: i64,
+    pub was: Option<String>,
+    pub run: bool,
+}
+type Response = (Option<PathBuf>, Result<Update>);
+pub struct App {
+    pub hwnd: HWND,
+    pub root: PathBuf,
+    db: Store,
+    pub data: Model,
+    pub canvas: Canvas,
+    pub page: usize,
+    pub scroll: f32,
+    pub end: f32,
+    pub popup: Option<Popup>,
+    pub picked: Option<usize>,
+    pub sheet: f32,
+    pub sheet_end: f32,
+    pub form: Option<Form>,
+    pub notice: String,
+    pub notice_end: i64,
+    pub selected: HashSet<usize>,
+    pub filter: usize,
+    pub tag_filter: String,
+    pub week: bool,
+    pub tests: bool,
+    pub op: Option<Operation>,
+    pub last: Vec<String>,
+    pub cards_view: bool,
+    pub busy: Option<(String, Job)>,
+    jobs: VecDeque<(String, Job)>,
+    rx: Receiver<Response>,
+    tx: Sender<Response>,
+    cli: Option<PathBuf>,
+    runtime: tokio::runtime::Runtime,
+    pub last_tick: i64,
+    last_sync: i64,
+    pub scope: Option<usize>,
+    pub tray: crate::tray::Tray,
+}
+impl App {
+    pub fn open(hwnd: HWND, canvas: Canvas, root: PathBuf) -> Result<Self> {
+        let db = Store::open(&root)?;
+        let data = db.read()?;
+        let (tx, rx) = channel();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let mut a = Self {
+            hwnd,
+            root,
+            db,
+            data,
+            canvas,
+            page: 0,
+            scroll: 0.,
+            end: 0.,
+            picked: None,
+            sheet: 0.,
+            sheet_end: 0.,
+            popup: None,
+            form: None,
+            notice: String::new(),
+            notice_end: 0,
+            selected: HashSet::new(),
+            filter: 0,
+            tag_filter: String::new(),
+            week: false,
+            tests: false,
+            op: None,
+            last: vec![],
+            cards_view: true,
+            busy: None,
+            jobs: VecDeque::new(),
+            rx,
+            tx,
+            cli: None,
+            runtime,
+            last_tick: 0,
+            last_sync: now(),
+            scope: None,
+            tray: crate::tray::Tray::new(hwnd),
+        };
+        a.reload_history();
+        a.check_processes();
+        a.tray.sync(&a.data);
+        Ok(a)
+    }
+    pub fn toast(&mut self, s: impl ToString) {
+        self.notice = s.to_string();
+        self.notice_end = now() + 5
+    }
+    fn reload_history(&mut self) {
+        self.last = self
+            .data
+            .accounts
+            .iter()
+            .map(|a| {
+                self.db
+                    .last(&a.id)
+                    .ok()
+                    .flatten()
+                    .map(|r| format!("{}  ·  {}", r.0, crate::view::date(Some(r.1))))
+                    .unwrap_or_default()
+            })
+            .collect();
+    }
+    fn commit(&mut self) -> Result<()> {
+        if let Err(err) = self.db.save(&self.data) {
+            self.data = self.db.read()?;
+            return Err(err);
+        }
+        self.tray.sync(&self.data);
+        Ok(())
+    }
+    fn check_processes(&mut self) {
+        let mut changed = false;
+        for u in &mut self.data.units {
+            if u.profile.last_pid.is_some() && matches!(launch::running(u), Ok(false)) {
+                changed = true;
+                u.stopped()
+            }
+        }
+        if changed {
+            if let Err(e) = self.commit() {
+                self.toast(e)
+            }
+        }
+    }
+    fn enqueue(&mut self, k: usize, job: Job) {
+        let id = if matches!(job, Job::Local) {
+            String::new()
+        } else {
+            self.data.accounts[k].id.clone()
+        };
+        if matches!(job, Job::Refresh)
+            && (self.jobs.iter().any(|p| p.0 == id)
+                || self.busy.as_ref().is_some_and(|p| p.0 == id))
+        {
+            return;
+        }
+        self.jobs.push_back((id, job));
+        self.pump()
+    }
+    fn pump(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        while let Some((id, job)) = self.jobs.pop_front() {
+            let a = if matches!(job, Job::Local) {
+                Account::default()
+            } else if let Some(k) = self.data.accounts.iter().position(|a| a.id == id) {
+                let prepared = transfer::prepare_profile(&mut self.data.accounts[k], &self.root)
+                    .and_then(|changed| if changed { self.commit() } else { Ok(()) });
+                if let Err(e) = prepared {
+                    self.fail(e.to_string());
+                    continue;
+                }
+                self.data.accounts[k].clone()
+            } else {
+                continue;
+            };
+            self.busy = Some((id, job.clone()));
+            let tx = self.tx.clone();
+            let root = self.root.clone();
+            let cli = self.cli.clone();
+            self.runtime.spawn(async move {
+                let exe = cli.map(Ok).unwrap_or_else(codex::cli);
+                let response = match exe {
+                    Ok(exe) => {
+                        let r = codex::run(&exe, &root, a, &job).await;
+                        (Some(exe), r)
+                    }
+                    Err(e) => (None, Err(e)),
+                };
+                let _ = tx.send(response);
+            });
+            break;
+        }
+    }
+    fn response(&mut self, (exe, reply): Response) -> Result<()> {
+        self.cli = exe;
+        let Some((id, job)) = self.busy.take() else {
+            return Ok(());
+        };
+        if matches!(job, Job::Local) {
+            let u = reply?;
+            let n = self.data.import(vec![u.account.contact])?.len();
+            self.commit()?;
+            self.reload_history();
+            self.toast(if n == 0 {
+                "本机账号已在账号库中"
+            } else {
+                &u.note
+            });
+            return Ok(());
+        }
+        let Some(k) = self.data.accounts.iter().position(|a| a.id == id) else {
+            return Ok(());
+        };
+        // A file may have arrived while a previous refresh was in flight.
+        // A reply about the old profile must not promote the replacement.
+        if transfer::awaiting_handoff(&self.data.accounts[k])? {
+            return Ok(());
+        }
+        match reply {
+            Ok(mut update) => {
+                if self.data.accounts.iter().any(|other| {
+                    other.id != id
+                        && other.uid.is_some()
+                        && other.uid == update.account.uid
+                        && other.workspace == update.account.workspace
+                }) {
+                    self.data.accounts[k].access = Access::Reauthorize;
+                    self.commit()?;
+                    bail!("该身份已存在，不能重复绑定")
+                }
+                let a = &mut self.data.accounts[k];
+                let plan = update.account.contact.plan;
+                update.account.portable = a.portable.clone();
+                update.account.contact = a.contact.clone();
+                update.account.contact.plan = plan;
+                *a = update.account;
+                if let Some((label, out)) = update.reply {
+                    self.db.record(&id, &label, &out)?;
+                    self.reload_history();
+                }
+                self.commit()?;
+                if matches!(job, Job::Verify) {
+                    self.verified()?
+                } else if self.jobs.is_empty() {
+                    self.toast(update.note)
+                }
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                let a = &mut self.data.accounts[k];
+                if msg.contains("尚未登录") || msg.contains("已失效") || msg.contains("不匹配")
+                {
+                    a.access = if a.access == Access::Pending {
+                        Access::Pending
+                    } else {
+                        Access::Reauthorize
+                    };
+                } else if a.access != Access::Pending
+                    && matches!(job, Job::Refresh | Job::Login | Job::Verify)
+                {
+                    a.access = Access::Offline;
+                }
+                a.issue = msg.clone();
+                if matches!(job, Job::Redeem(_)) {
+                    a.cards = None;
+                    a.card_until = None;
+                }
+                if let Job::Message { label, .. } = job {
+                    self.db.record(&id, &label, &format!("未完成 · {msg}"))?;
+                    self.reload_history()
+                }
+                self.commit()?;
+                bail!("{msg}")
+            }
+        }
+        Ok(())
+    }
+    pub fn idle(&self) -> bool {
+        self.busy.is_none() && self.jobs.is_empty()
+    }
+    pub fn task_label(&self) -> String {
+        let Some((id, job)) = &self.busy else {
+            return String::new();
+        };
+        let label = match job {
+            Job::Login => "等待本人在 Edge 无痕窗口完成授权",
+            Job::Local => "读取本机账号资料",
+            Job::Verify => "校验账号",
+            Job::Refresh => "刷新验证中",
+            Job::Message { label, .. } => label,
+            Job::Redeem(_) => "核对用卡结果",
+        };
+        let name = self
+            .data
+            .accounts
+            .iter()
+            .find(|a| &a.id == id)
+            .map(|a| a.contact.email.as_str())
+            .unwrap_or("");
+        format!("{label}　{name}　还剩 {} 项", self.jobs.len() + 1)
+    }
+    fn fail(&mut self, msg: String) {
+        if let Some(p) = self.op.as_mut().filter(|op| op.step < 6) {
+            p.failure = msg;
+            self.popup = Some(Popup::Progress)
+        } else {
+            self.toast(msg)
+        }
+    }
+    pub fn tick(&mut self) -> bool {
+        let t = now();
+        let mut changed = false;
+        if let Ok(message) = self.rx.try_recv() {
+            if let Err(e) = self.response(message) {
+                self.fail(e.to_string())
+            }
+            self.pump();
+            changed = true;
+        }
+        if self.last_tick != t {
+            self.last_tick = t;
+            if self
+                .op
+                .as_ref()
+                .is_some_and(|p| p.step < 6 && p.failure.is_empty())
+            {
+                if let Err(e) = self.advance() {
+                    self.fail(e.to_string())
+                }
+                changed = true;
+            } else if t % 3 == 0 {
+                self.check_processes();
+            }
+            if self.notice_end > 0 && t >= self.notice_end {
+                self.notice.clear();
+                self.notice_end = 0;
+                changed = true
+            }
+            if self.idle()
+                && self.op.is_none()
+                && self.form.is_none()
+                && self.data.refresh > 0
+                && t - self.last_sync >= self.data.refresh
+            {
+                self.last_sync = t;
+                for k in 0..self.data.accounts.len() {
+                    if self.data.accounts[k].active() {
+                        self.enqueue(k, Job::Refresh)
+                    }
+                }
+                changed = true;
+            }
+            if t % 3 == 0 {
+                changed = true
+            }
+        }
+        changed
+    }
+    fn begin(&mut self, i: usize, k: usize, run: bool) -> Result<()> {
+        ensure!(self.idle(), "请等待当前任务完成");
+        let a = &self.data.accounts[k];
+        ensure!(
+            self.data.identity_owner(k).is_none_or(|o| o == i),
+            "此账号已被其他实例独占"
+        );
+        ensure!(a.can_verify(), "请先在账号库完成授权");
+        let u = &self.data.units[i];
+        let title = if u.bound() != Some(&a.id) {
+            "切换实例账号"
+        } else if u.profile.last_pid.is_some() {
+            "重启 Codex 实例"
+        } else {
+            "启动 Codex 实例"
+        };
+        self.op = Some(Operation {
+            i,
+            k,
+            title: title.into(),
+            step: 2,
+            failure: String::new(),
+            until: 0,
+            was: u.profile.bind_account_id.clone(),
+            run,
+        });
+        self.popup = Some(Popup::Progress);
+        self.enqueue(k, Job::Verify);
+        Ok(())
+    }
+    fn verified(&mut self) -> Result<()> {
+        let Some(p) = self.op.as_mut() else {
+            return Ok(());
+        };
+        let u = &self.data.units[p.i];
+        ensure!(
+            u.profile.bind_account_id == p.was
+                && self.data.identity_owner(p.k).is_none_or(|o| o == p.i),
+            "账号归属已发生变化"
+        );
+        if launch::running(u)? {
+            launch::request_close(u)?;
+            p.step = 3;
+            p.until = now() + 15;
+        } else {
+            p.step = 4
+        }
+        Ok(())
+    }
+    fn advance(&mut self) -> Result<()> {
+        let p = self.op.as_ref().unwrap();
+        let (i, k, run, step) = (p.i, p.k, p.run, p.step);
+        match step {
+            3 => {
+                if !launch::running(&self.data.units[i])? {
+                    self.op.as_mut().unwrap().step = 4
+                } else {
+                    ensure!(
+                        now() < p.until,
+                        "原窗口未退出，已保留绑定。请先在 Codex 内确认退出。"
+                    )
+                }
+            }
+            4 => {
+                ensure!(!launch::running(&self.data.units[i])?, "请先退出原实例");
+                self.data.units[i].stopped();
+                self.data.assign(i, Some(k))?;
+                self.commit()?;
+                if run {
+                    let exe = self.cli.as_ref().context("未找到 Codex")?;
+                    if let Err(e) = launch::start(
+                        &mut self.data.units[i],
+                        &self.data.accounts[k],
+                        &self.root,
+                        exe,
+                    ) {
+                        self.data.units[i].profile.bind_account_id =
+                            self.op.as_ref().unwrap().was.clone();
+                        self.commit()?;
+                        return Err(e);
+                    }
+                    self.commit()?;
+                    self.op.as_mut().unwrap().step = 5
+                } else {
+                    self.op.as_mut().unwrap().step = 6
+                }
+            }
+            5 => {
+                if !launch::running(&self.data.units[i])? {
+                    self.data.units[i].stopped();
+                    self.data.units[i].profile.bind_account_id = p.was.clone();
+                    self.commit()?;
+                    bail!(
+                        "Codex 提前退出，已恢复原绑定。请检查桌面版安装，或在实例设置中选择 CLI。"
+                    )
+                }
+                self.op.as_mut().unwrap().step = 6;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn visible_accounts(&self) -> Vec<usize> {
+        let owner = self.data.identity_owners();
+        self.data
+            .accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                self.page != 1
+                    || self.tag_filter.is_empty()
+                    || a.contact.tags.contains(&self.tag_filter)
+            })
+            .filter(|(k, a)| match self.page {
+                3 => owner(*k).is_none() && a.active(),
+                4 => a.active(),
+                _ => match self.filter {
+                    1 => self.data.owner(*k).is_some(),
+                    2 => owner(*k).is_none() && a.active(),
+                    3 => !a.active(),
+                    4 => a.low_quality(),
+                    5 => a.expiring(),
+                    _ => true,
+                },
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+    pub fn go(&mut self, page: usize) {
+        self.page = page;
+        self.scroll = 0.;
+        self.filter = 0;
+        self.tag_filter.clear();
+        self.selected.clear();
+        self.scope = None;
+    }
+    fn selectable(&self) -> Vec<usize> {
+        self.visible_accounts()
+            .into_iter()
+            .filter(|&k| self.page != 3 || self.data.accounts[k].can_wake())
+            .collect()
+    }
+    fn batch(&self) -> Vec<usize> {
+        self.selectable()
+            .into_iter()
+            .filter(|k| self.selected.is_empty() || self.selected.contains(k))
+            .collect()
+    }
+    fn form(
+        &mut self,
+        key: Action,
+        title: &str,
+        info: &str,
+        ok: &str,
+        fields: &[(&str, String)],
+    ) -> Result<()> {
+        self.popup = None;
+        self.form = Some(Form::new(
+            self.hwnd,
+            &self.canvas,
+            key,
+            title,
+            info,
+            ok,
+            fields,
+        )?);
+        Ok(())
+    }
+    pub fn dismiss(&mut self) {
+        if let Some(p) = &self.op {
+            if p.step < 6 && p.failure.is_empty() {
+                if p.step == 2 {
+                    self.toast("正在核对账号，验证结束前请稍候");
+                }
+                return;
+            }
+        }
+        self.op = None;
+        self.form = None;
+        self.popup = None;
+        self.sheet = 0.;
+        unsafe {
+            let _ = SetFocus(self.hwnd);
+        }
+    }
+    pub fn scroll_by(&mut self, d: f32) {
+        if self.form.is_some() {
+            return;
+        }
+        if self.popup.is_some() {
+            self.sheet = (self.sheet + d).clamp(0., self.sheet_end)
+        } else {
+            self.scroll = (self.scroll + d).clamp(0., self.end)
+        }
+    }
+    /// Same direct-file path as Cockpit Tools: import first, no quota or login job.
+    pub(crate) fn import_files(&mut self, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut rows = Vec::new();
+        let mut failed = Vec::new();
+        for path in paths {
+            match transfer::read_file(path) {
+                Ok(batch) => rows.extend(batch),
+                Err(err) if paths.len() == 1 => return Err(err),
+                Err(err) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    failed.push(format!("{file}    {err}"));
+                }
+            }
+        }
+        let total = rows.len();
+        let mut summary = "未导入账号".to_owned();
+        if total != 0 {
+            let (added, updated) = transfer::import(&mut self.data, rows, &self.root)?;
+            self.commit()?;
+            self.dismiss();
+            self.go(1);
+            self.reload_history();
+            summary = format!(
+                "新增 {added} 个，更新 {updated} 个，重复 {} 条",
+                total - added - updated
+            );
+        }
+        if failed.is_empty() {
+            self.toast(format!("已导入 {total} 条，{summary}"));
+        } else {
+            self.form(
+                ("view", 0),
+                "JSON 导入结果",
+                &format!("{summary}。以下 {} 个文件未导入。", failed.len()),
+                "关闭",
+                &[("*文件名与原因", failed.join("\r\n"))],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn act(&mut self, a: Action) {
+        self.notice.clear();
+        if let Err(e) = self.handle(a) {
+            if let Some(f) = &mut self.form {
+                f.error = e.to_string()
+            } else {
+                self.toast(e)
+            }
+        }
+    }
+    fn handle(&mut self, (key, k): Action) -> Result<()> {
+        if key == "back" {
+            self.dismiss();
+            return Ok(());
+        }
+        if key == "includePrivate" {
+            if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "backup") {
+                f.key.1 ^= 1;
+            }
+            return Ok(());
+        }
+        if key == "pending" {
+            if let Some(f) = &self.form {
+                let values = f.values()?;
+                self.submit(("text", 0), values)?;
+                self.dismiss();
+            }
+            return Ok(());
+        }
+        if key == "submit" {
+            if let Some(f) = &self.form {
+                let vals = f.values()?;
+                let a = f.key;
+                if a.0 == "credit" {
+                    let email = self.data.accounts[a.1].contact.email.clone();
+                    self.form(
+                        ("redeem", a.1),
+                        "确认使用 1 张重置卡？",
+                        &format!("将为 {email} 消耗 1 张可用重置卡。提交后无法撤销。"),
+                        "确认使用",
+                        &[],
+                    )?;
+                    return Ok(());
+                }
+                self.submit(a, vals)?;
+                self.form = None;
+                unsafe {
+                    let _ = SetFocus(self.hwnd);
+                }
+            }
+            return Ok(());
+        }
+        if self.op.is_some() {
+            return Ok(());
+        }
+        if key == "candidate" {
+            self.picked = Some(k);
+            return Ok(());
+        }
+        if key == "pickRefresh" {
+            for id in 0..self.data.accounts.len() {
+                if self.data.accounts[id].can_verify() {
+                    self.enqueue(id, Job::Refresh)
+                }
+            }
+            return Ok(());
+        }
+        self.popup = None;
+        self.sheet = 0.;
+        match key {
+            "nav" => self.go(k),
+            "riskList" => {
+                self.go(1);
+                self.filter = 4;
+            }
+            "options" => self.popup = Some(Popup::Options(k)),
+            "more" => self.popup = Some(Popup::More(k)),
+            "add" => self.handle(("mail", 0))?,
+            "files" => self.form(
+                ("files", 0),
+                "添加账号",
+                "选择文件后直接导入。首次刷新或切换时，Codex 会验证登录状态。",
+                "导入",
+                &[],
+            )?,
+            "pick" => {
+                self.picked = None;
+                self.popup = Some(Popup::Pick(k))
+            }
+            "choose" => {
+                let i = k / 100000;
+                let id = k % 100000;
+                let a = &self.data.accounts[id];
+                let info = format!(
+                    "仅更改实例 {:02}。新账号为 {}。{}{}",
+                    self.data.units[i].number,
+                    self.data.account_label(id),
+                    if self.data.units[i].profile.last_pid.is_some() {
+                        "将请求原窗口退出并重新启动。"
+                    } else {
+                        "绑定后可启动实例。"
+                    },
+                    if a.low_quality() {
+                        "此账号已标记降智。"
+                    } else {
+                        ""
+                    }
+                );
+                self.form(("assign", k), "确认切换账号", &info, "确认切换", &[])?;
+            }
+            "run" => {
+                if let Some(id) = self.data.account(k) {
+                    self.begin(k, id, true)?
+                } else {
+                    self.picked = None;
+                    self.popup = Some(Popup::Pick(k))
+                }
+            }
+            "restart" => self.form(
+                ("restart", k),
+                "重启 Codex 实例",
+                "先检查账号，再请求当前窗口正常退出。请保存正在进行的工作。",
+                "确认重启",
+                &[],
+            )?,
+            "focus" => launch::focus(&self.data.units[k])?,
+            "stop" => self.form(
+                ("stop", k),
+                "停止当前实例",
+                "将请求窗口正常关闭，账号继续由此实例独占。",
+                "停止实例",
+                &[],
+            )?,
+            "release" => self.form(
+                ("release", k),
+                "解除账号绑定",
+                "仅解除已停止实例的关联。原账号保留在账号库中。",
+                "解除绑定",
+                &[],
+            )?,
+            "removeUnit" => self.form(
+                ("removeUnit", k),
+                "删除实例",
+                "仅删除已停止的实例配置，保留账号和项目文件。",
+                "删除实例",
+                &[],
+            )?,
+            "new" | "editUnit" => {
+                let u = if key == "new" {
+                    None
+                } else {
+                    self.data.units.get(k)
+                };
+                self.form((key,k),if u.is_none(){"新建实例"}else{"编辑实例"},"每个账号使用独立的 Codex 配置目录。项目目录留空时使用独立工作区。","保存实例",&[
+                    ("实例名称",u.map(|u|u.profile.name.clone()).unwrap_or_default()),
+                    ("项目目录（可选，填写完整路径）",u.and_then(|u|u.profile.working_dir.clone()).unwrap_or_default()),
+                    ("启动方式（App 桌面版 / CLI 命令行）",if u.is_some_and(|u|u.profile.launch_mode==InstanceLaunchMode::Cli){"CLI"}else{"App"}.into())
+                ])?;
+            }
+            "select" => {
+                if !self.selected.remove(&k) {
+                    self.selected.insert(k);
+                }
+            }
+            "all" => {
+                let ids = self.selectable();
+                if ids.iter().all(|j| self.selected.contains(j)) {
+                    self.selected.clear()
+                } else {
+                    self.selected = ids.into_iter().collect()
+                }
+            }
+            "filter" => {
+                self.filter = k;
+                self.selected.clear();
+                self.scroll = 0.
+            }
+            "layout" => {
+                self.cards_view = k == 0;
+                self.scroll = 0.
+            }
+            "tags" => {
+                let tags = self
+                    .data
+                    .accounts
+                    .iter()
+                    .flat_map(|a| a.contact.tags.iter().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                let choices = if tags.is_empty() {
+                    "尚未设置标签，可在编辑账号中添加。".to_owned()
+                } else {
+                    tags.join("、")
+                };
+                self.form(
+                    ("tags", 0),
+                    "按标签筛选",
+                    &choices,
+                    "应用筛选",
+                    &[("标签名称（留空显示全部）", self.tag_filter.clone())],
+                )?;
+            }
+            "refresh" => {
+                let ids = if self.page == 0 {
+                    self.data
+                        .units
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, _)| self.data.account(i))
+                        .collect()
+                } else if self.page == 3 {
+                    self.visible_accounts()
+                } else {
+                    self.batch()
+                };
+                let ids: Vec<_> = ids
+                    .into_iter()
+                    .filter(|&id| self.data.accounts[id].can_verify())
+                    .collect();
+                ensure!(!ids.is_empty(), "还没有可刷新的账号");
+                for id in ids {
+                    self.enqueue(id, Job::Refresh)
+                }
+            }
+            "refreshOne" => {
+                ensure!(
+                    self.data.accounts[k].access != Access::Pending,
+                    "此账号尚未授权"
+                );
+                self.enqueue(k, Job::Refresh)
+            }
+            "refreshUnit" => {
+                if let Some(id) = self.data.account(k) {
+                    self.enqueue(id, Job::Refresh)
+                }
+            }
+            "local" => {
+                self.form = None;
+                self.enqueue(0, Job::Local)
+            }
+            "mail" => self.form(
+                ("mail", 0),
+                "OAuth 无痕浏览器授权",
+                "使用 Microsoft Edge 无痕窗口进行官方授权。请填写需要授权的本人账号邮箱。",
+                "打开无痕窗口",
+                &[("账号邮箱", String::new())],
+            )?,
+            "text" => self.form(
+                ("text", 0),
+                "批量添加待授权账号",
+                "每行仅填写一个邮箱。先建卡，再逐个授权。请勿输入密码、验证码或 2FA 密钥。",
+                "创建账号卡片",
+                &[("*账号邮箱", String::new())],
+            )?,
+            "login" => {
+                ensure!(self.idle(), "请等待上一项任务完成");
+                ensure!(
+                    self.data
+                        .owner(k)
+                        .is_none_or(|i| self.data.units[i].profile.last_pid.is_none()),
+                    "请先停止使用这个账号的实例，再重新授权"
+                );
+                self.enqueue(k, Job::Login)
+            }
+            "edit" => {
+                let a = &self.data.accounts[k].contact;
+                self.form(
+                    ("edit", k),
+                    "编辑账号",
+                    &a.email.clone(),
+                    "保存修改",
+                    &[
+                        ("显示名", a.alias.clone()),
+                        (
+                            "账号标签（逗号分隔，降智标签会排除自动候选）",
+                            a.tags.join("，"),
+                        ),
+                        ("订阅有效期（YYYY-MM-DD，手动记录）", a.until.clone()),
+                        ("备注", a.note.clone()),
+                    ],
+                )?
+            }
+            "flag" => {
+                let a = &mut self.data.accounts[k];
+                if a.low_quality() {
+                    a.contact.tags.retain(|s| s != "降智")
+                } else {
+                    a.contact.tags.push("降智".into())
+                }
+                self.commit()?;
+            }
+            "remove" | "removeOne" => {
+                ensure!(self.idle(), "请等待后台任务完成");
+                if key == "removeOne" {
+                    self.selected.clear();
+                    self.selected.insert(k);
+                }
+                ensure!(!self.selected.is_empty(), "请先选择账号");
+                let n = self
+                    .selected
+                    .iter()
+                    .filter(|&&i| self.data.owner(i).is_none())
+                    .count();
+                ensure!(n > 0, "所选账号仍被实例占用，请先解除绑定");
+                self.form(("remove",0),"删除所选账号",&format!("将移除 {n} 条账号资料及任务记录。跳过占用中的账号，保留磁盘上的 Codex 工作目录。"),"确认删除",&[])?;
+            }
+            "backup" => {
+                let n = self.batch().len();
+                ensure!(n > 0, "没有可导出的账号资料");
+                self.form(("backup",0),"导出 JSON · Cockpit Tools",&format!("将导出 {n} 个账号及其标签、分组和登录信息。JSON 为明文，拿到文件的人可能使用这些账号，请妥善保管。"),"选择保存位置",&[])?;
+            }
+            "import" => {
+                let paths = file_dialog(self.hwnd, false)?;
+                self.import_files(&paths)?;
+            }
+            "credit" => {
+                let a = &self.data.accounts[k];
+                ensure!(
+                    a.active() && a.cards.unwrap_or(0) > 0,
+                    "暂无已验证的可用重置卡"
+                );
+                self.form(
+                    ("credit", k),
+                    "使用一张重置卡",
+                    &format!(
+                        "{}   剩余 {} 张，最早到期 {}。实际重置范围由 Codex 返回。",
+                        a.contact.email,
+                        a.cards.unwrap(),
+                        crate::view::date(a.card_until)
+                    ),
+                    "下一步",
+                    &[],
+                )?;
+            }
+            "scope" => {
+                self.scope = k.checked_sub(1);
+                self.scroll = 0.
+            }
+            "rule" => {
+                self.go(2);
+                self.scope = Some(k)
+            }
+            "inherit" => {
+                self.data.units[k].custom = None;
+                self.commit()?;
+            }
+            "switchAlert" => {
+                if let Some(i) = self.scope {
+                    let mut r = self.data.rule(i).clone();
+                    r.enabled = !r.enabled;
+                    self.data.units[i].custom = Some(r)
+                } else {
+                    self.data.global.enabled = !self.data.global.enabled
+                }
+                self.commit()?
+            }
+            "changeRule" => {
+                let r = self
+                    .scope
+                    .map(|i| self.data.rule(i))
+                    .unwrap_or(&self.data.global);
+                self.form(
+                    ("changeRule", 0),
+                    "调整额度阈值和提示词",
+                    "当前版本仅提醒并推荐符合条件的账号。续跑提示词保存在本地，不会主动发送。",
+                    "保存规则",
+                    &[
+                        ("5 小时剩余阈值（%）", r.hourly.to_string()),
+                        ("周额度剩余阈值（%）", r.weekly.to_string()),
+                        ("*会话续跑提示词", r.prompt.clone()),
+                    ],
+                )?;
+            }
+            "interval" => self.form(
+                ("interval", 0),
+                "刷新与存储",
+                &format!("本机数据目录　{}", self.root.display()),
+                "保存设置",
+                &[(
+                    "额度检查间隔（秒，至少 30 秒，0 表示手动）",
+                    self.data.refresh.to_string(),
+                )],
+            )?,
+            "reserve" => {
+                let owner = self.data.identity_owners();
+                self.selected = self
+                    .visible_accounts()
+                    .into_iter()
+                    .filter(|k| owner(*k).is_none())
+                    .collect()
+            }
+            "history" => {
+                let wake = self.page == 3;
+                let history = self.db.history(wake)?;
+                self.form(
+                    ("view", 0),
+                    if wake { "唤醒记录" } else { "测试记录" },
+                    "按时间倒序显示最近 50 条结果摘要。可在对应账号中查看最近的完整回复。",
+                    "关闭",
+                    &[("*本机任务记录", history)],
+                )?;
+            }
+            "usageDetail" => {
+                let a = &self.data.accounts[k];
+                let mut days = a
+                    .daily
+                    .iter()
+                    .rev()
+                    .map(|(day, n)| format!("{day}    {n} Tokens"))
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                if days.is_empty() {
+                    days = "目前没有可用的每日用量数据。".to_owned();
+                }
+                self.form(
+                    ("view", k),
+                    "用量详情",
+                    &a.contact.email.clone(),
+                    "关闭",
+                    &[("*当前账号的每日用量", days)],
+                )?;
+            }
+            "mode" => self.tests = k == 1,
+            "week" => self.week = k == 1,
+            "send" => {
+                ensure!(self.idle(), "还有任务执行中");
+                let targets = self.batch();
+                ensure!(
+                    !self.selected.is_empty() && !targets.is_empty(),
+                    "请先勾选可用账号"
+                );
+                let wake = self.page == 3;
+                let prompt = if wake {
+                    "嗨"
+                } else if self.tests {
+                    ""
+                } else {
+                    PELICAN
+                };
+                let title = if wake {
+                    "提前唤醒"
+                } else if self.tests {
+                    "自定义提示词"
+                } else {
+                    "鹈鹕测试"
+                };
+                let detail = format!(
+                    "向 {} 个所选账号各发送一次请求，会消耗额度。额度窗口以官方实际返回为准。",
+                    targets.len()
+                );
+                self.form(
+                    ("send", 0),
+                    title,
+                    &detail,
+                    "确认发送",
+                    &[("*提示词", prompt.into())],
+                )?;
+            }
+            "reply" => {
+                let a = &self.data.accounts[k];
+                let (label, _, reply) = self.db.last(&a.id)?.context("该账号暂无任务结果")?;
+                self.form(
+                    ("view", k),
+                    &label,
+                    &a.contact.email.clone(),
+                    "关闭",
+                    &[("*原始回复（只读）", reply)],
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
+        match key {
+            "new" | "editUnit" => {
+                ensure!(
+                    !v[0].is_empty() && v[0].chars().count() <= 16,
+                    "请输入 1 到 16 字的名称"
+                );
+                let path = (!v[1].is_empty()).then(|| v[1].trim_matches('"').to_string());
+                if let Some(p) = &path {
+                    let p = std::path::Path::new(p);
+                    ensure!(p.is_absolute() && p.is_dir(), "请输入存在的项目完整路径")
+                }
+                let mode = match v[2].to_ascii_lowercase().as_str() {
+                    "app" => InstanceLaunchMode::App,
+                    "cli" => InstanceLaunchMode::Cli,
+                    _ => bail!("请输入 App 或 CLI"),
+                };
+                if key == "new" {
+                    let n = (1..=99)
+                        .find(|n| self.data.units.iter().all(|u| u.number != *n))
+                        .context("实例编号已用完")?;
+                    let mut u = Unit::new(n, v[0].clone(), path);
+                    u.profile.launch_mode = mode;
+                    self.data.units.push(u);
+                    self.scroll = (self.data.units.len() - 1) as f32 / 3. * 490.;
+                } else {
+                    let u = &mut self.data.units[k].profile;
+                    u.name = v[0].clone();
+                    u.working_dir = path;
+                    u.launch_mode = mode
+                }
+            }
+            "removeUnit" => {
+                ensure!(
+                    self.data.units[k].profile.last_pid.is_none(),
+                    "请先停止实例"
+                );
+                self.data.units.remove(k);
+                self.scope = None;
+            }
+            "release" => self.data.assign(k, None)?,
+            "stop" => {
+                launch::request_close(&self.data.units[k])?;
+                self.toast("关闭请求已发送，请在 Codex 中确认，或直接退出终端");
+            }
+            "restart" => self.begin(k, self.data.account(k).context("尚未绑定账号")?, true)?,
+            "assign" => {
+                let i = k / 100000;
+                self.begin(i, k % 100000, self.data.units[i].profile.last_pid.is_some())?
+            }
+            "mail" | "text" => {
+                if key == "mail" {
+                    ensure!(self.idle(), "请等待上一项任务完成")
+                }
+                let rows: Vec<Contact> = v[0]
+                    .lines()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|email| Contact {
+                        email: email.into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                let n = self.data.import(rows)?.len();
+                self.go(1);
+                self.commit()?;
+                self.reload_history();
+                if key == "mail" {
+                    ensure!(n == 1, "此邮箱已存在，请在账号库重新授权");
+                    self.enqueue(self.data.accounts.len() - 1, Job::Login)
+                } else {
+                    self.toast(format!("已添加 {n} 个待授权账号，重复邮箱已跳过"))
+                }
+            }
+            "edit" => {
+                let mut contact = self.data.accounts[k].contact.clone();
+                contact.alias = v[0].clone();
+                contact.tags = v[1].split([',', '，']).map(String::from).collect();
+                contact.until = v[2].clone();
+                contact.note = v[3].clone();
+                contact.clean()?;
+                self.data.accounts[k].contact = contact;
+            }
+            "backup" => {
+                if let Some(path) = file_dialog(self.hwnd, true)?.pop() {
+                    ensure!(
+                        path.extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("json")),
+                        "请选择 JSON 文件"
+                    );
+                    let accounts: Vec<_> = self
+                        .batch()
+                        .into_iter()
+                        .map(|i| &self.data.accounts[i])
+                        .collect();
+                    let contents = transfer::export(&accounts, &self.root, k != 0)?;
+                    transfer::write_atomic(&path, &contents)?;
+                    self.toast(format!(
+                        "已导出 {} 个账号，请妥善保管 JSON 文件",
+                        accounts.len()
+                    ))
+                }
+                return Ok(());
+            }
+            "remove" => {
+                ensure!(self.idle(), "请等待后台任务完成");
+                let mut ids: Vec<_> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.data.owner(i).is_none())
+                    .collect();
+                ids.sort_unstable();
+                for i in ids.into_iter().rev() {
+                    self.data.accounts.remove(i);
+                }
+                self.selected.clear();
+                self.commit()?;
+                self.reload_history();
+            }
+            "redeem" => {
+                ensure!(
+                    self.idle() && self.data.accounts[k].active(),
+                    "请刷新账号状态"
+                );
+                ensure!(
+                    self.data.accounts[k].cards.unwrap_or(0) > 0,
+                    "没有可用重置卡"
+                );
+                self.enqueue(k, Job::Redeem(new_id()))
+            }
+            "changeRule" => {
+                let mut rule = self
+                    .scope
+                    .map(|i| self.data.rule(i))
+                    .unwrap_or(&self.data.global)
+                    .clone();
+                rule.hourly = v[0].parse().context("5 小时阈值应为整数")?;
+                rule.weekly = v[1].parse().context("周阈值应为整数")?;
+                ensure!(
+                    (0..=100).contains(&rule.hourly) && (0..=100).contains(&rule.weekly),
+                    "阈值应在 0 到 100 之间"
+                );
+                rule.prompt = v[2].clone();
+                if let Some(i) = self.scope {
+                    self.data.units[i].custom = Some(rule)
+                } else {
+                    self.data.global = rule
+                }
+            }
+            "interval" => {
+                let n = v[0].parse::<i64>().context("请输入秒数")?;
+                ensure!(
+                    n == 0 || (30..=86400).contains(&n),
+                    "请输入 30 到 86400 或 0"
+                );
+                self.data.refresh = n;
+            }
+            "send" => {
+                ensure!(!v[0].is_empty(), "请输入提示词");
+                let label = if self.page == 3 {
+                    "提前唤醒"
+                } else if self.tests {
+                    "自定义测试"
+                } else {
+                    "鹈鹕测试"
+                };
+                let targets = self.batch();
+                ensure!(
+                    self.idle() && !targets.is_empty() && !self.selected.is_empty(),
+                    "请核对所选账号"
+                );
+                for id in targets {
+                    self.enqueue(
+                        id,
+                        Job::Message {
+                            label: label.into(),
+                            prompt: v[0].clone(),
+                        },
+                    )
+                }
+            }
+            "tags" => {
+                ensure!(
+                    v[0].is_empty()
+                        || self
+                            .data
+                            .accounts
+                            .iter()
+                            .any(|a| a.contact.tags.contains(&v[0])),
+                    "请输入已有标签"
+                );
+                self.go(1);
+                self.tag_filter = v[0].clone();
+            }
+            "view" => return Ok(()),
+            _ => {}
+        }
+        self.commit()
+    }
+}
