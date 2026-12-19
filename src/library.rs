@@ -1,8 +1,59 @@
 use super::*;
+use crate::app::ResetOrder;
 use chrono::NaiveDate;
 const TAB: u32 = 0x2853d8;
 const EDGE: u32 = 0xd9dfe9;
 const WARN: u32 = 0xaa5110;
+
+// The effective 5h percentage can be capped by an exhausted week. Each clock
+// still belongs to its own window, both on screen and when ordering the rows.
+fn reset_at(a: &Account, weekly: bool) -> Option<i64> {
+    if !a.active() || a.limit(weekly).is_none() {
+        return None;
+    }
+    let t = a.remaining(weekly)?.1?;
+    (t > 0 && chrono::DateTime::from_timestamp(t, 0).is_some()).then_some(t)
+}
+
+fn sort_resets(ids: &mut [usize], m: &Model, order: ResetOrder, at: i64) {
+    if order == ResetOrder::Original {
+        return;
+    }
+    ids.sort_by_cached_key(|&k| match reset_at(&m.accounts[k], false) {
+        Some(t) if t > at => {
+            if order == ResetOrder::Shortest {
+                t
+            } else {
+                -t
+            }
+        }
+        _ => i64::MAX,
+    });
+}
+
+fn selector(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    action: &'static str,
+    selected: usize,
+    choices: [(&str, f32); 3],
+) {
+    let width = choices.iter().map(|(_, w)| w).sum::<f32>() + 6.;
+    c.fill(Rect(x, y, width, 33.), BG, 8.);
+    let mut x = x + 3.;
+    for (key, (label, w)) in choices.into_iter().enumerate() {
+        let r = Rect(x, y + 3., w, 27.);
+        let active = selected == key;
+        c.hit(r, (action, key));
+        if active || c.over(r) {
+            c.fill(r, if active { PAPER } else { LIGHT }, 6.);
+        }
+        c.center(r, label, 12, if active { TAB } else { SUB }, active);
+        x += w;
+    }
+}
+
 fn plan_line(c: &Canvas, r: Rect, a: &Account, card: bool) {
     let Rect(x, y, w, _) = r;
     let label = &a.contact.plan;
@@ -272,7 +323,8 @@ fn quota_pair(
     let half = w * 0.5 - 11.;
     c.fill(Rect(x + w / 2., y + 4., 1., h - 12.), LINE, 0.);
     for (j, &color) in TONES.iter().take(2).enumerate() {
-        let (s, t, v) = quota(Some(a), j == 1);
+        let (s, _, v) = quota(Some(a), j == 1);
+        let t = reset_at(a, j == 1);
         let fg = if v.is_some_and(|n| n < 5) { RED } else { color };
         let l = x + j as f32 * (half + 22.);
         c.t(
@@ -343,15 +395,20 @@ fn quota_pair(
     }
 }
 pub struct Library<'a> {
-    pub ids: &'a [usize],
+    pub ids: &'a mut [usize],
     pub tasks: &'a Tasks,
     pub authorizations: &'a std::collections::HashMap<String, crate::app::Authorization>,
     pub selected: &'a std::collections::HashSet<usize>,
     pub filter: usize,
+    pub quality: Option<bool>,
+    pub order: ResetOrder,
     pub cards: bool,
     pub tag: &'a str,
 }
 pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
+    // Only reorder the drawing indices. Selection pruning and pending batch
+    // confirmations rely on stable account order, even as reset times change.
+    sort_resets(state.ids, m, state.order, now());
     let sel = state.selected;
     let bottom = accounts(c, m, top, state);
     // Keep batch actions reachable after selecting the last row of a long list.
@@ -440,6 +497,8 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         authorizations,
         selected: sel,
         filter,
+        quality,
+        order,
         cards,
         tag,
     } = state;
@@ -455,6 +514,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         .count();
     let retry = m.accounts.iter().filter(|a| a.access.retryable()).count();
     let errors = count - ok - waiting - retry;
+    let flagged = m.accounts.iter().filter(|a| a.low_quality()).count();
     let bound = m.units.iter().filter(|u| u.bound().is_some()).count();
     let owner = m.identity_owners();
     let reserve = m
@@ -489,13 +549,30 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     }
     if count > ok {
         c.action(
-            Rect(end - 141., top + 86., 125., 32.),
+            Rect(l + 545., top + 86., 125., 32.),
             "play",
             &format!("待处理（{}）", count - ok),
             ("filter", 3),
             true,
         )
     }
+    c.t(end - 307., top + 89., 65., "账号标记", 13, SUB, false);
+    selector(
+        c,
+        end - 246.,
+        top + 85.,
+        "quality",
+        match quality {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        },
+        [
+            ("不限", 54.),
+            (&format!("降智  {flagged}"), 76.),
+            (&format!("非降智  {}", count - flagged), 94.),
+        ],
+    );
     check(
         c,
         l + 16.,
@@ -528,17 +605,33 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         );
         x += w + 5.;
     }
-    let tag_label = if filter == 4 {
-        "降智"
-    } else if tag.is_empty() {
-        "全部标签"
-    } else {
-        tag
-    };
-    c.glyph("tag", end - 190., top + 159., 15., SUB);
-    c.t(end - 166., top + 154., 64., tag_label, 13, INK, false);
-    c.glyph("sort", end - 110., top + 160., 13., SUB);
-    c.hit(Rect(end - 195., top + 150., 110., 33.), ("tags", 0));
+    let tags = Rect(end - 509., top + 150., 106., 33.);
+    let tag_ink = if tag.is_empty() { SUB } else { TAB };
+    if !tag.is_empty() || c.over(tags) {
+        c.fill(tags, if tag.is_empty() { BG } else { LIGHT }, 7.);
+    }
+    c.hit(tags, ("tags", 0));
+    c.glyph("tag", tags.0 + 8., top + 159., 15., tag_ink);
+    c.t(
+        tags.0 + 30.,
+        top + 154.,
+        68.,
+        if tag.is_empty() { "全部标签" } else { tag },
+        13,
+        tag_ink,
+        !tag.is_empty(),
+    );
+    c.fill(Rect(end - 395., top + 157., 1., 19.), EDGE, 0.);
+    c.glyph("sort", end - 383., top + 159., 15., SUB);
+    c.t(end - 362., top + 154., 78., "5 小时倒计时", 12, INK, false);
+    selector(
+        c,
+        end - 282.,
+        top + 150.,
+        "resetOrder",
+        order as usize,
+        [("默认", 46.), ("最短优先", 68.), ("最长优先", 68.)],
+    );
     c.fill(Rect(end - 84., top + 150., 73., 33.), BG, 8.);
     c.tile(
         Rect(end - 81., top + 153., 32., 27.),
@@ -569,16 +662,24 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         );
         c.center(
             Rect(l, start + 115., width, 34.),
-            "内置浏览器授权   ·   JSON 或本机账号   ·   临时邮箱列表",
+            if count == 0 {
+                "内置浏览器授权   ·   JSON 或本机账号   ·   临时邮箱列表"
+            } else {
+                "试试其他账号标记、使用状态或标签"
+            },
             13,
             SUB,
             false,
         );
         c.action(
             Rect(503., start + 172., 114., 35.),
-            "plus",
-            "添加账号",
-            ("add", 0),
+            if count == 0 { "plus" } else { "refresh" },
+            if count == 0 {
+                "添加账号"
+            } else {
+                "清除筛选"
+            },
+            (if count == 0 { "add" } else { "clearFilters" }, 0),
             true,
         );
         return start + 275.;
@@ -677,4 +778,46 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         }
     }
     start + height + if cards { 2. } else { 16. }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn countdown_order_uses_only_live_five_hour_resets_and_keeps_ties_stable() {
+        let mut m = Model::fresh();
+        m.accounts = (0..9).map(crate::tests::account).collect();
+        let at = now();
+        for (k, seconds) in [121, 0, 120, 15, 120, -1, 1, 2, 3].into_iter().enumerate() {
+            let q = m.accounts[k].quota.as_mut().unwrap();
+            q.hourly_reset_time = Some(at + seconds);
+            q.weekly_reset_time = Some(at + 60000 - seconds);
+        }
+        m.accounts[3].quota.as_mut().unwrap().weekly_percentage = 0;
+        m.accounts[6].access = Access::Offline;
+        m.accounts[7].quota.as_mut().unwrap().hourly_reset_time = None;
+        m.accounts[8].quota = None;
+        let ordered = |order, time| {
+            let mut ids = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+            sort_resets(&mut ids, &m, order, time);
+            ids
+        };
+        assert_eq!(
+            ordered(ResetOrder::Original, at),
+            [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(
+            ordered(ResetOrder::Shortest, at),
+            [3, 2, 4, 0, 1, 5, 6, 7, 8]
+        );
+        assert_eq!(
+            ordered(ResetOrder::Longest, at),
+            [0, 2, 4, 3, 1, 5, 6, 7, 8]
+        );
+        assert_eq!(
+            ordered(ResetOrder::Shortest, at + 15),
+            [2, 4, 0, 1, 3, 5, 6, 7, 8]
+        );
+    }
 }

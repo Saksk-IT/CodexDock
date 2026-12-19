@@ -726,6 +726,7 @@ fn native_window_and_controls() {
             .any(|(_, key)| *key == ("choose", 100008)));
         a.dismiss();
         a.data.accounts = accounts;
+        a.verify_library_filters(snapshot);
         for i in 1..6 {
             a.act(("nav", i));
             if i == 4 {

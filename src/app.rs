@@ -32,6 +32,14 @@ mod results;
 pub use proxies::ProxyPanel;
 pub use results::TestHistory;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResetOrder {
+    #[default]
+    Original,
+    Shortest,
+    Longest,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
     DesktopUpdates,
@@ -79,6 +87,8 @@ pub struct App {
     pub selected: HashSet<usize>,
     pub filter: usize,
     pub tag_filter: String,
+    pub quality_filter: Option<bool>,
+    pub reset_order: ResetOrder,
     pub week: bool,
     pub custom_test: bool,
     pub test_batches: Vec<TestBatch>,
@@ -162,6 +172,8 @@ impl App {
             selected: HashSet::new(),
             filter: 0,
             tag_filter: String::new(),
+            quality_filter: None,
+            reset_order: ResetOrder::Original,
             week: false,
             custom_test: true,
             test_batches: Vec::new(),
@@ -929,8 +941,9 @@ impl App {
             .enumerate()
             .filter(|(_, a)| {
                 self.page != 1
-                    || self.tag_filter.is_empty()
-                    || a.contact.tags.contains(&self.tag_filter)
+                    || (self.quality_filter.is_none_or(|low| low == a.low_quality())
+                        && (self.tag_filter.is_empty()
+                            || a.contact.tags.contains(&self.tag_filter)))
             })
             .filter(|(k, a)| match self.page {
                 3 => owner(*k).is_none() && a.active(),
@@ -939,7 +952,6 @@ impl App {
                     1 => self.data.owner(*k).is_some(),
                     2 => owner(*k).is_none() && a.active(),
                     3 => !a.active(),
-                    4 => a.low_quality(),
                     5 => a.expiring(),
                     _ => true,
                 },
@@ -952,6 +964,8 @@ impl App {
         self.scroll = 0.;
         self.filter = 0;
         self.tag_filter.clear();
+        self.quality_filter = None;
+        self.reset_order = ResetOrder::Original;
         self.selected.clear();
         self.scope = None;
     }
@@ -1367,7 +1381,7 @@ impl App {
             }
             "riskList" => {
                 self.go(1);
-                self.filter = 4;
+                self.quality_filter = Some(true);
             }
             "options" => {
                 if self.check_unit(k).is_err() {
@@ -1520,9 +1534,29 @@ impl App {
                     self.selected = ids.into_iter().collect()
                 }
             }
-            "filter" => {
-                self.filter = k;
+            "filter" | "quality" | "clearFilters" => {
+                match key {
+                    "filter" => self.filter = k,
+                    "quality" => self.quality_filter = match k {
+                        1 => Some(true),
+                        2 => Some(false),
+                        _ => None,
+                    },
+                    _ => {
+                        self.filter = 0;
+                        self.tag_filter.clear();
+                        self.quality_filter = None;
+                    }
+                }
                 self.selected.clear();
+                self.scroll = 0.
+            }
+            "resetOrder" => {
+                self.reset_order = match k {
+                    1 => ResetOrder::Shortest,
+                    2 => ResetOrder::Longest,
+                    _ => ResetOrder::Original,
+                };
                 self.scroll = 0.
             }
             "layout" => {
@@ -2184,8 +2218,16 @@ impl App {
                             .any(|a| a.contact.tags.contains(&v[0])),
                     "请输入已有标签"
                 );
-                self.go(1);
-                self.tag_filter = v[0].clone();
+                // The former tag shortcut should follow the same selector as the footer.
+                if v[0] == "降智" {
+                    self.quality_filter = Some(true);
+                    self.tag_filter.clear();
+                } else {
+                    self.tag_filter = v[0].clone();
+                }
+                self.selected.clear();
+                self.scroll = 0.;
+                return Ok(());
             }
             _ => {}
         }

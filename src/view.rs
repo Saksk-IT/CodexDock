@@ -796,7 +796,7 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
 
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
-        let visible = self.visible_accounts();
+        let mut visible = self.visible_accounts();
         // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
         if matches!(self.page, 1 | 3 | 4) && self.form.is_none() && !self.selected.is_empty() {
@@ -823,11 +823,13 @@ impl App {
                 m,
                 top,
                 library::Library {
-                    ids: &visible,
+                    ids: &mut visible,
                     tasks: &self.tasks,
                     authorizations: &self.authorizations,
                     selected: &self.selected,
                     filter: self.filter,
+                    quality: self.quality_filter,
+                    order: self.reset_order,
                     cards: self.cards_view,
                     tag: &self.tag_filter,
                 },
