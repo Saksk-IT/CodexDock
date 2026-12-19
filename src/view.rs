@@ -1,0 +1,737 @@
+use crate::{
+    app::{App, Popup},
+    model::*,
+    paint::*,
+    upstream::InstanceLaunchMode,
+};
+use chrono::{Local, TimeZone};
+
+pub fn date(t: Option<i64>) -> String {
+    t.and_then(|t| Local.timestamp_opt(t, 0).single())
+        .map(
+            |time| match (time.date_naive() - Local::now().date_naive()).num_days() {
+                0 => time.format("今天 %H:%M").to_string(),
+                1 => time.format("明天 %H:%M").to_string(),
+                _ => time.format("%m/%d %H:%M").to_string(),
+            },
+        )
+        .unwrap_or("未提供".into())
+}
+fn countdown(t: Option<i64>) -> String {
+    match t.map(|x| (x - now() + 59) / 60) {
+        Some(d) if d <= 0 => "等待刷新".into(),
+        Some(d) if d < 60 => format!("{d} 分钟后"),
+        Some(d) if d < 1440 => format!("{} 小时 {} 分后", d / 60, d % 60),
+        Some(d) => format!("{} 天 {} 小时后", d / 1440, d / 60 % 24),
+        _ => String::new(),
+    }
+}
+fn tokens(v: Option<u64>) -> String {
+    match v {
+        None => "—".into(),
+        Some(x) if x >= 1000000 => format!("{:.2}M", x as f64 / 1e6),
+        Some(x) if x >= 1000 => format!("{:.1}K", x as f64 / 1000.),
+        Some(x) => x.to_string(),
+    }
+}
+fn quota(a: Option<&Account>, w: bool) -> (String, Option<i64>, Option<i32>) {
+    if let Some((v, t)) = a.filter(|a| a.active()).and_then(|a| a.limit(w)) {
+        (format!("{v}%"), t, Some(v))
+    } else {
+        ("—".to_string(), None, None)
+    }
+}
+fn mark(c: &Canvas, x: f32, y: f32, n: i32, sz: f32) {
+    c.fill(Rect(x, y, sz, sz), TONES[tone(n)], sz * 0.27);
+    c.center(
+        Rect(x, y, sz, sz),
+        &format!("{n:02}"),
+        (sz * 0.46) as u32,
+        PAPER,
+        true,
+    )
+}
+pub(crate) fn check(c: &mut Canvas, x: f32, y: f32, yes: bool, act: Action) {
+    let r = Rect(x, y, 17., 17.);
+    c.hit(Rect(x - 5., y - 5., 28., 28.), act);
+    c.fill(r, if yes { BLUE } else { PAPER }, 4.);
+    c.outline(r, if yes { BLUE } else { 0x9baac1 }, 4.);
+    if yes {
+        c.line(x + 3., y + 8., x + 7., y + 12., PAPER, 2.);
+        c.line(x + 7., y + 12., x + 14., y + 5., PAPER, 2.)
+    }
+}
+#[path = "workspace.rs"]
+mod workspace;
+fn plan(a: &Account) -> String {
+    let plan = if a.contact.plan.is_empty() {
+        "套餐未同步"
+    } else {
+        &a.contact.plan
+    };
+    if a.contact.until.is_empty() {
+        plan.into()
+    } else {
+        format!("{plan} · {} 到期", a.contact.until)
+    }
+}
+#[path = "library.rs"]
+mod library;
+fn rules(c: &mut Canvas, m: &Model, top: f32, scope: Option<usize>) -> f32 {
+    c.t(26., top + 23., 220., "自动化设置", 23, INK, true);
+    c.panel(Rect(
+        26.,
+        top + 73.,
+        254.,
+        (62. * (m.units.len() + 1) as f32 + 24.).max(273.),
+    ));
+    for j in 0..=m.units.len() {
+        let text = if j == 0 {
+            "全局规则".into()
+        } else {
+            format!(
+                "{:02}   {}",
+                m.units[j - 1].number,
+                m.units[j - 1].profile.name
+            )
+        };
+        c.button(
+            Rect(38., top + 85. + j as f32 * 62., 230., 51.),
+            &text,
+            ("scope", j),
+            if j == scope.map(|i| i + 1).unwrap_or(0) {
+                3
+            } else {
+                4
+            },
+        );
+    }
+    let r = scope.map(|i| m.rule(i)).unwrap_or(&m.global);
+    let y = top + 73.;
+    c.panel(Rect(298., y, 796., 214.));
+    c.t(325., y + 17., 460., "额度提醒与切号候选", 18, INK, true);
+    c.button(
+        Rect(958., y + 17., 108., 34.),
+        if r.enabled {
+            "提醒已开启"
+        } else {
+            "开启提醒"
+        },
+        ("switchAlert", 0),
+        if r.enabled { 3 } else { 0 },
+    );
+    c.t(
+        325.,
+        y + 54.,
+        730.,
+        "任一窗口达到阈值时显示推荐账号。切换需要本人确认，已标记降智的账号不参与推荐。",
+        14,
+        SUB,
+        false,
+    );
+    for (i, label) in ["5 小时剩余", "周额度剩余"].iter().enumerate() {
+        let x = 325. + i as f32 * 375.;
+        c.fill(Rect(x, y + 96., 360., 58.), BG, 9.);
+        c.t(x + 19., y + 16. + 96., 177., label, 14, SUB, true);
+        c.right(
+            x + 190.,
+            y + 112.,
+            146.,
+            &format!("≤ {}%", if i == 0 { r.hourly } else { r.weekly }),
+            20,
+            INK,
+            true,
+        )
+    }
+    let custom = scope.is_some_and(|i| m.units[i].custom.is_some());
+    c.t(
+        325.,
+        y + 169.,
+        484.,
+        if custom {
+            "仅应用于当前实例"
+        } else {
+            "跟随全局规则"
+        },
+        13,
+        SUB,
+        false,
+    );
+    if custom {
+        c.button(
+            Rect(927., y + 163., 136., 34.),
+            "恢复全局规则",
+            ("inherit", scope.unwrap()),
+            4,
+        )
+    }
+    c.panel(Rect(298., y + 231., 796., 185.));
+    c.t(325., y + 250., 400., "会话续跑提示词", 17, INK, true);
+    c.wrap(Rect(325., y + 294., 719., 64.), &r.prompt, 14, INK);
+    c.t(
+        325.,
+        y + 368.,
+        495.,
+        "当前仅保存提示词，未启用跨账号自动发送。",
+        13,
+        SUB,
+        false,
+    );
+    c.button(
+        Rect(922., y + 362., 141., 35.),
+        "编辑规则",
+        ("changeRule", 0),
+        1,
+    );
+    (y + 439.).max(top + 125. + 62. * (m.units.len() + 1) as f32)
+}
+#[path = "activity.rs"]
+mod activity;
+fn box_head(c: &mut Canvas, w: f32, h: f32, title: &str) -> (f32, f32) {
+    let x = (WIDTH - w) / 2.;
+    let y = (c.height - h) / 2.;
+    c.panel(Rect(x, y, w, h));
+    c.t(x + 25., y + 22., w - 100., title, 20, INK, true);
+    c.tile(
+        Rect(x + w - 54., y + 20., 32., 32.),
+        "close",
+        ("back", 0),
+        false,
+    );
+    c.line(x + 1., y + 65., x + w - 1., y + 65., LINE, 1.);
+    (x, y)
+}
+fn switcher(c: &mut Canvas, m: &Model, i: usize, offset: f32, selected: Option<usize>) -> f32 {
+    let current = m.account(i);
+    let owner = m.identity_owners();
+    let mut available = Vec::new();
+    let mut unavailable = Vec::new();
+    for (k, a) in m.accounts.iter().enumerate() {
+        if current == Some(k) {
+            continue;
+        }
+        if a.can_verify() && owner(k).is_none_or(|owner| owner == i) {
+            available.push(k)
+        } else {
+            unavailable.push(k)
+        }
+    }
+    let ready: std::collections::HashSet<_> = m.available(i).into_iter().collect();
+    available.sort_by_key(|&k| {
+        let a = &m.accounts[k];
+        let remaining = |w| a.limit(w).map(|v| v.0).unwrap_or(0);
+        (
+            a.low_quality(),
+            !ready.contains(&k),
+            -remaining(false),
+            -remaining(true),
+        )
+    });
+    let content = available.len().max(1) as f32 * 71. + unavailable.len().div_ceil(3) as f32 * 36.;
+    let h = (content + 292.).max(385.).min(c.height - 44.);
+    let x = (WIDTH - 640.) / 2.;
+    let y = (c.height - h) * 0.5;
+    let u = &m.units[i];
+    let l = x + 22.;
+    c.panel(Rect(x, y, 640., h));
+    c.t(
+        l,
+        y + 25.,
+        524.,
+        &format!("切换账号　实例 {:02}", u.number),
+        18,
+        INK,
+        true,
+    );
+    c.tile(
+        Rect(x + 586., y + 22., 32., 32.),
+        "close",
+        ("back", 0),
+        false,
+    );
+    c.fill(Rect(l, y + 70., 596., 95.), BG, 11.);
+    mark(c, l + 15., y + 83., u.number, 24.);
+    c.t(l + 45., y + 82., 145., &u.profile.name, 13, INK, true);
+    let account = current.map(|k| &m.accounts[k]);
+    let stamp = account
+        .filter(|a| a.updated > 0)
+        .and_then(|a| Local.timestamp_opt(a.updated, 0).single())
+        .map(|v| v.format("刷新于 %H:%M:%S").to_string())
+        .unwrap_or_else(|| "当前账号".to_owned());
+    c.right(l + 168., y + 82., 136., &stamp, 12, SUB, false);
+    c.t(
+        l + 15.,
+        y + 110.,
+        292.,
+        &current
+            .map(|k| m.account_label(k))
+            .unwrap_or_else(|| "未登录".to_owned()),
+        13,
+        INK,
+        false,
+    );
+    c.t(
+        l + 15.,
+        y + 131.,
+        292.,
+        &account.map(plan).unwrap_or_default(),
+        12,
+        SUB,
+        false,
+    );
+    for (n, &color) in TONES.iter().take(2).enumerate() {
+        let xx = l + 321. + 136. * n as f32;
+        let (s, time, value) = quota(account, n == 1);
+        c.t(
+            xx,
+            y + 90.,
+            68.,
+            if n == 0 { "5 小时" } else { "周额度" },
+            12,
+            INK,
+            false,
+        );
+        c.right(xx + 64., y + 90., 59., &s, 14, INK, true);
+        c.fill(Rect(xx, y + 118., 123., 4.), LINE, 2.);
+        if let Some(value) = value {
+            c.fill(Rect(xx, y + 118., 1.23 * value as f32, 4.), color, 2.)
+        }
+        let label = if time.is_some() {
+            format!("{} 重置", date(time))
+        } else if value.is_some() {
+            "尚未起算".into()
+        } else {
+            "暂无数据".into()
+        };
+        c.t(xx, y + 120., 123., &label, 11, SUB, false);
+    }
+    c.t(
+        l,
+        y + 184.,
+        300.,
+        &format!("空闲账号（{}）", available.len()),
+        14,
+        INK,
+        true,
+    );
+    c.glyph("sort", l + 481., y + 190., 15., SUB);
+    c.t(l + 504., y + 184., 64., "剩余额度", 12, SUB, false);
+    c.tile(
+        Rect(l + 565., y + 181., 30., 32.),
+        "refresh",
+        ("pickRefresh", 0),
+        false,
+    );
+    let top = y + 221.;
+    let bottom = y + h - 66.;
+    let max = (content - bottom + top).max(0.);
+    let offset = offset.min(max);
+    c.clip(Rect(l - 2., top - 1., 600., bottom - top + 1.));
+    if available.is_empty() {
+        c.center(
+            Rect(l, top - offset, 596., 64.),
+            "暂无空闲账号，请先添加或完成授权",
+            14,
+            SUB,
+            false,
+        )
+    }
+    for (index, &k) in available.iter().enumerate() {
+        let yy = top + index as f32 * 71. - offset;
+        if yy + 64. < top || yy >= bottom {
+            continue;
+        }
+        let r = Rect(l, yy, 596., 64.);
+        let picked = selected == Some(k);
+        c.fill(r, if picked { LIGHT } else { PAPER }, 10.);
+        c.outline(r, if picked || c.over(r) { BLUE } else { LINE }, 10.);
+        c.dot(l + 20., yy + 32., 8., if picked { BLUE } else { 0xd9dfe9 });
+        c.dot(l + 20., yy + 32., if picked { 3. } else { 7. }, PAPER);
+        let a = &m.accounts[k];
+        c.t(l + 37., yy + 9., 170., &m.account_label(k), 13, INK, true);
+        c.t(
+            l + 37.,
+            yy + 30.,
+            170.,
+            &if a.low_quality() {
+                "降智 · 仅手动".into()
+            } else {
+                plan(a)
+            },
+            11,
+            if a.low_quality() { RED } else { SUB },
+            false,
+        );
+        for n in 0..2 {
+            let xx = l + 211. + n as f32 * 136.;
+            let (s, t, v) = quota(Some(a), n == 1);
+            c.t(
+                xx,
+                yy + 9.,
+                116.,
+                &format!("{}  {s}", if n == 0 { "5 小时" } else { "周" }),
+                13,
+                INK,
+                true,
+            );
+            c.t(
+                xx,
+                yy + 30.,
+                131.,
+                &if t.is_some() {
+                    format!("{} 重置", date(t))
+                } else if v.is_some() {
+                    "尚未起算".into()
+                } else {
+                    "暂无数据".into()
+                },
+                11,
+                SUB,
+                false,
+            );
+        }
+        let stamp = Local
+            .timestamp_opt(a.updated, 0)
+            .single()
+            .filter(|_| a.updated > 0)
+            .map(|d| d.format("%H:%M:%S").to_string())
+            .unwrap_or("未刷新".into());
+        c.t(l + 482., yy + 9., 104., &stamp, 12, INK, false);
+        c.t(
+            l + 482.,
+            yy + 30.,
+            108.,
+            if a.access.retryable() {
+                "切换时验证"
+            } else if ready.contains(&k) {
+                "符合规则"
+            } else {
+                "手动选择"
+            },
+            11,
+            SUB,
+            false,
+        );
+        let vis = yy.max(top);
+        c.hit(
+            Rect(l, vis, 596., (yy + 64.).min(bottom) - vis),
+            ("candidate", k),
+        )
+    }
+    let base = top + available.len().max(1) as f32 * 71. - offset;
+    for (n, &k) in unavailable.iter().enumerate() {
+        let yy = base + (n / 3) as f32 * 36.;
+        if yy < top - 30. || yy > bottom {
+            continue;
+        }
+        let xx = l + (n % 3) as f32 * 200.;
+        let a = &m.accounts[k];
+        c.fill(Rect(xx, yy, 194., 29.), BG, 6.);
+        c.glyph("lock", xx + 8., yy + 8., 13., SUB);
+        c.t(
+            xx + 26.,
+            yy + 1.,
+            83.,
+            a.contact.email.split('@').next().unwrap_or(""),
+            11,
+            SUB,
+            false,
+        );
+        let reason = owner(k)
+            .map(|u| format!("实例 {:02} 已占用", m.units[u].number))
+            .unwrap_or_else(|| a.access.text().into());
+        c.right(xx + 102., yy + 1., 84., &reason, 11, SUB, false);
+    }
+    c.pop();
+    if max > 0. {
+        let t = bottom - top;
+        let height = (t * t / content).max(21.);
+        c.fill(
+            Rect(l + 601., top + offset / max * (t - height), 4., height),
+            0xb4bfd1,
+            2.,
+        )
+    }
+    c.glyph("guard", l, y + h - 47., 15., SUB);
+    c.t(
+        l + 21.,
+        y + h - 52.,
+        180.,
+        &format!("仅更改实例 {:02}", u.number),
+        12,
+        SUB,
+        false,
+    );
+    c.button(
+        Rect(l + 430., y + h - 57., 55., 35.),
+        "取消",
+        ("back", 0),
+        0,
+    );
+    let r = Rect(l + 493., y + h - 57., 103., 35.);
+    if available.is_empty() {
+        c.action(r, "plus", "添加账号", ("add", 0), true);
+    } else if let Some(k) = selected.filter(|k| available.contains(k)) {
+        c.action(r, "arrow", "确认选择", ("choose", i * 100000 + k), true)
+    } else {
+        c.fill(r, 0x93a9ee, 8.);
+        c.glyph("arrow", r.0 + 13., r.1 + 9., 16., PAPER);
+        c.t(r.0 + 36., r.1 + 4., 65., "确认选择", 13, PAPER, true)
+    }
+    max
+}
+fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: usize) {
+    let (x, y) = box_head(c, 454., 91. + items.len() as f32 * 49., title);
+    for (j, (label, key, style)) in items.into_iter().enumerate() {
+        c.button(
+            Rect(x + 24., y + 82. + j as f32 * 49., 406., 39.),
+            label,
+            (key, ix),
+            style,
+        )
+    }
+}
+impl App {
+    pub fn draw(&mut self) -> windows::core::Result<()> {
+        let visible = self.visible_accounts();
+        let task_label = self.task_label();
+        let c = &mut self.canvas;
+        let m = &self.data;
+        c.start();
+        let foot = c.height - crate::frame::FOOT;
+        let top = crate::frame::HEIGHT - self.scroll;
+        c.clip(Rect(
+            -c.left,
+            crate::frame::HEIGHT,
+            WIDTH + 2. * c.left,
+            foot - crate::frame::HEIGHT,
+        ));
+        let end = match self.page {
+            0 => workspace::draw(c, m, top),
+            1 => library::draw(
+                c,
+                m,
+                top,
+                library::Library {
+                    ids: &visible,
+                    selected: &self.selected,
+                    filter: self.filter,
+                    cards: self.cards_view,
+                    tag: &self.tag_filter,
+                },
+            ),
+            2 => rules(c, m, top, self.scope),
+            3 => activity::wake(c, m, top, &visible, &self.selected),
+            4 => activity::tests(c, m, top, &visible, &self.selected, self.tests, &self.last),
+            _ => activity::usage(c, m, top, self.week),
+        };
+        c.pop();
+        self.end = (end + self.scroll - foot).max(0.);
+        if self.scroll > self.end {
+            self.scroll = self.end;
+        }
+        if self.end > 0. {
+            let t = foot - 68.;
+            let h = (t * t / (t + self.end)).max(28.);
+            c.fill(
+                Rect(
+                    WIDTH + c.left - 10.,
+                    65. + self.scroll / self.end * (t - h),
+                    5.,
+                    h,
+                ),
+                0xb7c5d8,
+                2.5,
+            )
+        }
+        crate::frame::title(c, self.page, unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool()
+        });
+        workspace::footer(
+            c,
+            m,
+            foot,
+            if self.busy.is_some() { &task_label } else { "" },
+        );
+        if self.form.is_some() || self.popup.is_some() {
+            c.hits.retain(|(_, action)| {
+                crate::frame::is_system(Some(*action)) || action.0 == "caption"
+            });
+            c.fade(
+                Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
+                0x182845,
+                0.37,
+            );
+        }
+        if let Some(f) = &self.form {
+            f.draw(c, &self.updater)
+        }
+        if let Some(p) = self.popup {
+            match p {
+                Popup::Options(i) => {
+                    let u = &m.units[i];
+                    let mut actions = vec![("编辑实例", "editUnit", 0), ("自动化设置", "rule", 0)];
+                    if u.profile.last_pid.is_some() {
+                        actions.push(("重启实例", "restart", 0));
+                        actions.push(("停止实例", "stop", 0))
+                    }
+                    if u.bound().is_some() {
+                        actions.push(("解除账号绑定", "release", 0))
+                    }
+                    actions.push(("删除实例", "removeUnit", 2));
+                    menu(
+                        c,
+                        &format!(
+                            "实例 {:02}  ·  {}",
+                            u.number,
+                            if u.profile.launch_mode == InstanceLaunchMode::Cli {
+                                "CLI"
+                            } else {
+                                "桌面版"
+                            }
+                        ),
+                        actions,
+                        i,
+                    )
+                }
+                Popup::More(k) => {
+                    let a = &m.accounts[k];
+                    menu(
+                        c,
+                        &a.contact.email,
+                        vec![
+                            (
+                                if a.access == Access::Pending {
+                                    "立即授权"
+                                } else {
+                                    "重新授权"
+                                },
+                                "login",
+                                1,
+                            ),
+                            ("刷新验证", "refreshOne", 0),
+                            ("编辑账号与标签", "edit", 0),
+                            (
+                                if a.low_quality() {
+                                    "取消降智标记"
+                                } else {
+                                    "标记降智"
+                                },
+                                "flag",
+                                0,
+                            ),
+                            ("重置卡详情", "credit", 0),
+                            ("删除账号", "removeOne", 2),
+                        ],
+                        k,
+                    )
+                }
+                Popup::Pick(i) => self.sheet_end = switcher(c, m, i, self.sheet, self.picked),
+                Popup::Progress => {
+                    if let Some(o) = &self.op {
+                        let (x, y) = box_head(c, 619., 560., &o.title);
+                        let u = &m.units[o.i];
+                        let a = &m.accounts[o.k];
+                        let err = !o.failure.is_empty();
+                        let progress = [0, 14, 32, 52, 70, 84, 100][o.step];
+                        c.t(
+                            x + 27.,
+                            y + 79.,
+                            443.,
+                            &format!("实例 {:02}  ·  {}", u.number, u.profile.name),
+                            15,
+                            INK,
+                            true,
+                        );
+                        c.right(
+                            x + 467.,
+                            y + 79.,
+                            124.,
+                            &format!("{progress}%"),
+                            16,
+                            if err { RED } else { BLUE },
+                            true,
+                        );
+                        c.fill(Rect(x + 27., y + 116., 565., 7.), LINE, 4.);
+                        c.fill(
+                            Rect(x + 27., y + 116., 565. * progress as f32 / 100., 7.),
+                            if err { RED } else { BLUE },
+                            4.,
+                        );
+                        let confirmed = u
+                            .profile
+                            .last_pid
+                            .map(|id| format!("已确认实例进程 PID {id}"));
+                        let desc = [
+                            u.profile.working_dir.as_deref().unwrap_or("独立工作区"),
+                            "确认未由其他实例占用",
+                            &a.contact.email,
+                            "仅请求本实例正常退出",
+                            "同步本地独占绑定",
+                            if o.run && o.step == 6 {
+                                confirmed.as_deref().unwrap_or("进程已退出")
+                            } else if o.run && u.profile.launch_mode == InstanceLaunchMode::App {
+                                "核对桌面入口、独立目录和主进程"
+                            } else if o.run {
+                                "核对 CLI 进程及启动时间"
+                            } else {
+                                "本次只绑定，不启动窗口"
+                            },
+                        ];
+                        for (j, label) in [
+                            "检查目标实例",
+                            "检查账号占用",
+                            "核验账号与额度",
+                            "停止原实例",
+                            "写入实例配置",
+                            "启动并核对进程",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            let yy = y + 140. + j as f32 * 57.;
+                            let (ink, txt) = if j < o.step {
+                                if (j == 3 && !o.requested_close) || (j == 5 && !o.run) {
+                                    (SUB, "已跳过")
+                                } else {
+                                    (GREEN, "已完成")
+                                }
+                            } else if j == o.step {
+                                if err {
+                                    (RED, "未完成")
+                                } else {
+                                    (BLUE, "进行中")
+                                }
+                            } else {
+                                (SUB, "等待中")
+                            };
+                            c.dot(x + 40., yy + 13., 9., ink);
+                            c.center(
+                                Rect(x + 30., yy, 20., 26.),
+                                if j < o.step { "✓" } else { "·" },
+                                12,
+                                PAPER,
+                                true,
+                            );
+                            c.t(x + 63., yy, 399., label, 15, INK, true);
+                            c.t(x + 63., yy + 23., 464., desc[j], 12, SUB, false);
+                            c.right(x + 486., yy, 103., txt, 13, ink, false);
+                        }
+                        if err || o.step == 6 {
+                            c.wrap(Rect(x + 27., y + 488., 409., 61.), &o.failure, 13, RED);
+                            c.button(Rect(x + 470., y + 492., 121., 37.), "关闭", ("back", 0), 1)
+                        } else {
+                            c.t(x + 28., y + 499., 542., "正在处理，请稍候…", 13, SUB, false)
+                        }
+                    }
+                }
+            }
+        }
+        if !self.notice.is_empty() {
+            let r = Rect(238., foot - 64., 644., 46.);
+            c.fill(r, INK, 12.);
+            c.center(r, &self.notice, 14, PAPER, true);
+        }
+        c.finish()
+    }
+}
