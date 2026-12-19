@@ -1,0 +1,543 @@
+use crate::paint::*;
+use anyhow::{ensure, Result};
+use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+use windows::{
+    core::{w, HSTRING, PWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
+    },
+};
+
+fn selection(buffer: &[u16]) -> Vec<PathBuf> {
+    // Explorer returns either path\0 or folder\0file1\0file2\0\0.
+    let mut names = buffer
+        .split(|&c| c == 0)
+        .take_while(|part| !part.is_empty())
+        .map(OsString::from_wide);
+    let Some(first) = names.next() else {
+        return Vec::new();
+    };
+    let first = PathBuf::from(first);
+    let files: Vec<_> = names.map(|name| first.join(name)).collect();
+    if files.is_empty() {
+        vec![first]
+    } else {
+        files
+    }
+}
+
+pub fn file_dialog(owner: HWND, save: bool) -> Result<Vec<PathBuf>> {
+    let mut name = vec![0u16; 65536];
+    if save {
+        for (a, b) in name
+            .iter_mut()
+            .zip("codex_accounts_codexdock.json".encode_utf16())
+        {
+            *a = b
+        }
+    }
+    let mut opts = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: w!("JSON 文件\0*.json\0\0"),
+        lpstrFile: PWSTR(name.as_mut_ptr()),
+        nMaxFile: name.len() as u32,
+        lpstrDefExt: w!("json"),
+        Flags: OFN_EXPLORER
+            | OFN_NOCHANGEDIR
+            | OFN_DONTADDTORECENT
+            | OFN_PATHMUSTEXIST
+            | if save {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT
+            },
+        ..Default::default()
+    };
+    let ok = unsafe {
+        if save {
+            GetSaveFileNameW(&mut opts)
+        } else {
+            GetOpenFileNameW(&mut opts)
+        }
+    };
+    if !ok.as_bool() {
+        let error = unsafe { CommDlgExtendedError() };
+        ensure!(
+            error != FNERR_BUFFERTOOSMALL,
+            "文件名总长超出选择框限制，请分批选择"
+        );
+        ensure!(error.0 == 0, "打开文件选择框失败（{}）", error.0);
+        return Ok(Vec::new());
+    }
+    // When saving, the old suggested filename can still be in the buffer.
+    if save {
+        let end = name.iter().position(|&v| v == 0).unwrap_or(name.len());
+        name.truncate(end);
+    }
+    Ok(selection(&name))
+}
+
+#[test]
+fn dialog_selection_handles_spaces_and_unicode() {
+    let read = |s: &str| selection(&s.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(
+        read("C:\\示例\\a b.json\0\0"),
+        [PathBuf::from(r"C:\示例\a b.json")]
+    );
+    assert_eq!(
+        read("C:\\示例\0a b.json\0二.json\0\0"),
+        [
+            PathBuf::from(r"C:\示例\a b.json"),
+            PathBuf::from(r"C:\示例\二.json")
+        ]
+    );
+    assert!(read("\0\0").is_empty());
+}
+
+pub struct Entry {
+    label: String,
+    hwnd: HWND,
+    rect: Rect,
+}
+pub struct Form {
+    pub title: String,
+    pub key: Action,
+    pub submit: String,
+    help: String,
+    fields: Vec<Entry>,
+    font: HFONT,
+    pub rect: Rect,
+    pub error: String,
+}
+impl Drop for Form {
+    fn drop(&mut self) {
+        unsafe {
+            for e in &self.fields {
+                let _ = DestroyWindow(e.hwnd);
+            }
+            let _ = DeleteObject(self.font);
+        }
+    }
+}
+impl Form {
+    pub fn new(
+        owner: HWND,
+        canvas: &Canvas,
+        key: Action,
+        title: &str,
+        help: &str,
+        submit: &str,
+        items: &[(&str, String)],
+    ) -> Result<Self> {
+        let font = unsafe {
+            CreateFontW(
+                -(15. * canvas.scale) as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Microsoft YaHei UI"),
+            )
+        };
+        let mut f = Self {
+            title: title.to_string(),
+            key,
+            submit: submit.into(),
+            help: help.to_owned(),
+            fields: vec![],
+            font,
+            rect: Rect(268., 0., 584., 0.),
+            error: String::new(),
+        };
+        let mut y = if help.is_empty() { 56. } else { 111. };
+        for (label, value) in items {
+            let multi = label.starts_with('*');
+            let read = key.0 == "view";
+            let h = if read {
+                320.
+            } else if multi {
+                134.
+            } else {
+                32.
+            };
+            let style = if multi {
+                ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL
+            } else {
+                ES_AUTOHSCROLL
+            };
+            let mut flags = WS_CHILD | WS_TABSTOP | WINDOW_STYLE(style as u32);
+            if multi {
+                flags |= WS_VSCROLL
+            }
+            if read {
+                flags |= WINDOW_STYLE(ES_READONLY as u32)
+            }
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("EDIT"),
+                    &HSTRING::from(value.replace("\r\n", "\n").replace('\n', "\r\n")),
+                    flags,
+                    0,
+                    0,
+                    10,
+                    10,
+                    owner,
+                    None,
+                    None,
+                    None,
+                )?
+            };
+            unsafe {
+                SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
+                if key.0 == "text" {
+                    // Leave room for the overflow sentinel checked by values().
+                    SendMessageW(
+                        hwnd,
+                        windows::Win32::UI::Controls::EM_SETLIMITTEXT,
+                        WPARAM(150001),
+                        LPARAM(0),
+                    );
+                }
+            }
+            f.fields.push(Entry {
+                label: label.trim_start_matches('*').to_owned(),
+                hwnd,
+                rect: Rect(26., y + 28., 532., h),
+            });
+            y += h + 41.;
+        }
+        f.rect.3 = y + 90.;
+        if key.0 == "backup" {
+            f.rect.3 += 36.;
+        }
+        if key.0 == "interval" {
+            f.rect.3 += 132.;
+        }
+        if matches!(key.0, "mail" | "text" | "files") {
+            f.rect = Rect(240., 0., 640., if key.0 == "text" { 472. } else { 403. });
+            if let Some(field) = f.fields.first_mut() {
+                field.rect = Rect(23., 195., 594., if key.0 == "mail" { 38. } else { 153. });
+            }
+        }
+        if key.0 == "authorize" {
+            f.rect = Rect(236., 0., 648., 534.);
+            f.fields[0].rect = Rect(24., 366., 512., 36.);
+            unsafe {
+                SendMessageW(
+                    f.fields[0].hwnd,
+                    windows::Win32::UI::Controls::EM_SETLIMITTEXT,
+                    WPARAM(16385),
+                    LPARAM(0),
+                );
+            }
+        }
+        f.layout(canvas);
+        if let Some(e) = f.fields.first() {
+            unsafe {
+                let _ = SetFocus(e.hwnd);
+            }
+        }
+        Ok(f)
+    }
+    pub fn layout(&mut self, c: &Canvas) {
+        self.rect.1 = (c.height - self.rect.3) * 0.5;
+        for e in &self.fields {
+            let r = e.rect;
+            let s = c.scale;
+            unsafe {
+                let _ = SetWindowPos(
+                    e.hwnd,
+                    None,
+                    ((c.left + self.rect.0 + r.0 + 8.) * s) as i32,
+                    ((self.rect.1 + r.1 + 5.) * s) as i32,
+                    ((r.2 - 16.) * s) as i32,
+                    ((r.3 - 8.) * s) as i32,
+                    SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    pub fn paste(&self) {
+        if let Some(e) = self.fields.first() {
+            unsafe {
+                let _ = SetFocus(e.hwnd);
+                SendMessageW(
+                    e.hwnd,
+                    windows::Win32::UI::Controls::EM_SETSEL,
+                    WPARAM(0),
+                    LPARAM(-1),
+                );
+                SendMessageW(e.hwnd, WM_PASTE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    pub fn clear_input(&self) {
+        if let Some(e) = self.fields.first() {
+            unsafe {
+                let _ = SetWindowTextW(e.hwnd, w!(""));
+            }
+        }
+    }
+    pub fn values(&self) -> Result<Vec<String>> {
+        let mut values = Vec::new();
+        for e in &self.fields {
+            unsafe {
+                let len = GetWindowTextLengthW(e.hwnd);
+                ensure!((0..=150000).contains(&len), "输入内容过长");
+                let mut buf = zeroize::Zeroizing::new(vec![0u16; (len + 1) as usize]);
+                let n = GetWindowTextW(e.hwnd, &mut buf);
+                values.push(
+                    String::from_utf16_lossy(&buf[..n as usize])
+                        .trim()
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(values)
+    }
+    fn add_account(&self, c: &mut Canvas) {
+        let Rect(x, y, w, h) = self.rect;
+        let key = self.key.0;
+        c.panel(self.rect);
+        c.t(x + 22., y + 26., 336., "添加账号", 18, INK, true);
+        c.tile(
+            Rect(x + w - 54., y + 22., 32., 32.),
+            "close",
+            ("back", 0),
+            false,
+        );
+        c.fill(Rect(x + 22., y + 71., 596., 43.), BG, 11.);
+        for (idx, (action, icon, label)) in [
+            ("mail", "globe", "内置浏览器授权"),
+            ("files", "folder", "JSON / 本机账号"),
+            ("text", "paste", "临时文本导入"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = Rect(x + 26. + idx as f32 * 196., y + 75., 193., 35.);
+            let selected = action == key;
+            let ink = if selected { BLUE } else { SUB };
+            c.hit(r, (action, 0));
+            if selected {
+                c.fade_round(Rect(r.0, r.1 + 1., r.2, r.3), INK, 7., 0.06);
+                c.fill(r, PAPER, 7.)
+            } else if c.over(r) {
+                c.fill(r, LINE, 7.)
+            }
+            c.glyph(icon, r.0 + 32., r.1 + 9.5, 16., ink);
+            c.t(r.0 + 55., r.1 + 4., 132., label, 13, ink, true);
+        }
+        c.glyph("guard", x + 22., y + 130., 15., GREEN);
+        c.t(x + 44., y + 125., 566., &self.help, 12, SUB, false);
+        match key {
+            "files" => {
+                for (i, icon, title, note, key, label) in [
+                    (
+                        0,
+                        "upload",
+                        "从 JSON 文件导入",
+                        "可多选 Cockpit Tools 和 CodexDock 导出的 JSON 文件。",
+                        "import",
+                        "选择文件",
+                    ),
+                    (
+                        1,
+                        "user",
+                        "读取本机账号",
+                        "通过 Codex CLI 核对本机已登录账号的邮箱和套餐。",
+                        "local",
+                        "获取账号",
+                    ),
+                ] {
+                    let yy = y + 162. + i as f32 * 84.;
+                    c.fill(Rect(x + 22., yy, 596., 74.), BG, 11.);
+                    c.glyph(icon, x + 39., yy + 26., 22., BLUE);
+                    c.t(x + 77., yy + 11., 362., title, 14, INK, true);
+                    c.t(x + 77., yy + 36., 388., note, 12, SUB, false);
+                    c.action(
+                        Rect(x + 492., yy + 20., 110., 35.),
+                        icon,
+                        label,
+                        (key, 0),
+                        i == 0,
+                    );
+                }
+            }
+            _ => {
+                let field = &self.fields[0];
+                c.t(x + 23., y + 163., 461., &field.label, 13, INK, true);
+                let r = field.rect;
+                c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xd9dfe9, 8.);
+                if key == "mail" {
+                    c.fill(Rect(x + 22., y + 248., 596., 66.), BG, 10.);
+                    c.glyph("globe", x + 36., y + 272., 17., BLUE);
+                    c.t(x + 66., y + 257., 500., "OAuth 授权", 13, INK, true);
+                    c.t(
+                        x + 66.,
+                        y + 280.,
+                        512.,
+                        "登录后自动核对账号和额度。独立会话仍可能具有相同的设备指纹。",
+                        12,
+                        SUB,
+                        false,
+                    );
+                }
+                let bottom = y + h - 56.;
+                c.button(Rect(x + 401., bottom, 60., 35.), "取消", ("back", 0), 0);
+                c.action(
+                    Rect(x + 470., bottom, 148., 35.),
+                    if key == "mail" { "globe" } else { "plus" },
+                    &self.submit,
+                    ("submit", 0),
+                    true,
+                );
+                if key == "mail" {
+                    c.glyph("plus", x + 23., bottom + 10., 15., BLUE);
+                    c.t(x + 44., bottom + 4., 190., "保存待授权卡片", 13, BLUE, true);
+                    c.hit(Rect(x + 22., bottom, 145., 35.), ("pending", 0));
+                }
+            }
+        }
+        let (error_y, error_width) = if key == "files" {
+            (h - 53., 512.)
+        } else {
+            (h - 87., w - 44.)
+        };
+        c.t(
+            x + 22.,
+            y + error_y,
+            error_width,
+            &self.error,
+            12,
+            RED,
+            false,
+        );
+        if key == "files" {
+            c.button(
+                Rect(x + 547., y + h - 56., 70., 35.),
+                "取消",
+                ("back", 0),
+                0,
+            )
+        }
+    }
+    pub fn draw(&self, c: &mut Canvas, updater: &crate::update::Updater) {
+        if matches!(self.key.0, "mail" | "files" | "text") {
+            self.add_account(c);
+            return;
+        }
+        let Rect(x, y, w, h) = self.rect;
+        c.panel(self.rect);
+        c.t(x + 26., y + 19., w - 90., &self.title, 20, INK, true);
+        c.tile(
+            Rect(x + w - 52., y + 13., 36., 34.),
+            "close",
+            ("back", 0),
+            false,
+        );
+        c.wrap(Rect(x + 26., y + 57., w - 52., 51.), &self.help, 14, SUB);
+        if self.key.0 == "backup" {
+            let action = ("includePrivate", 0);
+            crate::view::check(c, x + 27., y + 117., self.key.1 != 0, action);
+            c.t(
+                x + 53.,
+                y + 112.,
+                w - 80.,
+                "同时导出备注、密码、2FA 等私密信息和扩展字段",
+                13,
+                INK,
+                false,
+            );
+            c.hit(Rect(x + 49., y + 110., 338., 30.), action);
+        }
+        for e in &self.fields {
+            let r = e.rect;
+            c.t(x + r.0, y + r.1 - 29., r.2, &e.label, 13, INK, true);
+            c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xc8d4e4, 7.);
+        }
+        if self.key.0 == "interval" {
+            let opt = ("autoUpdate", 0);
+            c.t(
+                x + 26.,
+                y + 256.,
+                532.,
+                "留空时只检查本机数据目录下的 releases\\latest.json",
+                12,
+                SUB,
+                false,
+            );
+            crate::view::check(c, x + 27., y + 296., self.key.1 != 0, opt);
+            c.t(
+                x + 53.,
+                y + 291.,
+                500.,
+                "自动更新，启动时和每小时检查，退出时安装",
+                13,
+                INK,
+                true,
+            );
+            c.hit(Rect(x + 50., y + 287., 352., 31.), opt);
+            c.fill(Rect(x + 26., y + 328., 532., 57.), BG, 8.);
+            c.t(
+                x + 39.,
+                y + 331.,
+                500.,
+                concat!("CodexDock  v", env!("CARGO_PKG_VERSION")),
+                13,
+                INK,
+                true,
+            );
+            c.t(
+                x + 39.,
+                y + 354.,
+                508.,
+                if updater.status.is_empty() {
+                    "可手动检查更新"
+                } else {
+                    &updater.status
+                },
+                12,
+                SUB,
+                false,
+            );
+            let (label, key) = if updater.ready() {
+                ("重启并更新", "restartUpdate")
+            } else {
+                ("保存并检查更新", "checkUpdate")
+            };
+            c.button(Rect(x + 26., y + h - 56., 146., 36.), label, (key, 0), 0);
+        }
+        c.t(x + 26., y + h - 84., w - 52., &self.error, 13, RED, false);
+        if self.key.0 != "view" {
+            c.button(
+                Rect(x + w - 270., y + h - 56., 88., 36.),
+                "取消",
+                ("back", 0),
+                0,
+            )
+        }
+        c.button(
+            Rect(x + w - 170., y + h - 56., 144., 36.),
+            &self.submit,
+            ("submit", 0),
+            if self.key.0.starts_with("remove") {
+                2
+            } else {
+                1
+            },
+        );
+    }
+}
