@@ -15,8 +15,12 @@ concurrency:
 
 jobs:
   apple-silicon:
-    name: Apple Silicon
-    runs-on: macos-15
+    name: Apple Silicon (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
@@ -37,7 +41,7 @@ jobs:
       - name: Package and verify the native app
         run: bash scripts/build-macos.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && matrix.os == 'macos-15'
         with:
           name: CodexDock-macos-arm64
           path: |

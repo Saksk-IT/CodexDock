@@ -1,10 +1,16 @@
 # 参与开发
 
-提交 Bug 或建议请使用 [Issues](https://github.com/Saksk-IT/CodexDock/issues/new/choose)。请说明 Windows 与程序版本、复现步骤和预期结果，排除账号文件、代理及个人路径。外部贡献者请从 fork 提交 PR，无需仓库写权限或签名密钥。
+提交 Bug 或建议请使用 [Issues](https://github.com/Saksk-IT/CodexDock/issues/new/choose)。请说明系统、芯片与程序版本、复现步骤和预期结果，排除账号文件、代理及个人路径。外部贡献者请从 fork 提交 PR，无需仓库写权限或签名密钥。
+
+## macOS · Apple Silicon
+
+在 M 系列 Mac 上安装 Xcode 命令行工具和稳定版 Rust，运行 `rustup target add aarch64-apple-darwin` 和 `bash scripts/build-macos.sh`。完整应用包包含 SwiftUI 工作台和 Rust 启动程序。直接使用 Cargo 只构建后者。[macOS 指南](docs/macOS.md)列出了测试命令、目录规则和预览包验收步骤。
+
+## Windows x64
 
 维护者与 Agent 开工前阅读[开发流程](docs/开发流程.md)及[多端协作](docs/多端协作.md)。只需本地构建时可直接执行以下命令。推荐使用 Windows x64、Git、PowerShell 7.2 或更高版本、稳定版 Rust GNU 和 MinGW-w64，确保 `cargo`、`gcc`、`windres` 在 PATH 中。也可在有 Windows SDK 的 MSVC 开发者终端构建。未跟踪的 `.tools` 为可选环境。
 
-## 从源码构建
+### 从源码构建
 
 在 Windows PowerShell 中运行以下命令。脚本优先使用项目内的 Rust GNU 工具链和 MinGW。使用系统工具链时需配置对应的 Windows 链接器和资源编译器。
 

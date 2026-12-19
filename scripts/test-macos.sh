@@ -6,6 +6,7 @@ set -euo pipefail
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/codexdock-test.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 sandbox=$(cd "$sandbox" && pwd -P)
+builder_home=$HOME
 export HOME="$sandbox/测试 用户"
 project="$sandbox/项目 #1 & test"
 mkdir -p "$HOME" "$project"
@@ -18,6 +19,10 @@ plutil -lint "$app/Contents/Info.plist"
 for exe in "$ui" "$runtime"; do
     file "$exe"
     [[ -x "$exe" && "$(lipo -archs "$exe")" == arm64 ]]
+    if LC_ALL=C grep -aFq "$builder_home/" "$exe"; then
+        echo "Build home path found in binary" >&2
+        exit 1
+    fi
 done
 
 export CODEXDOCK_CLI="$sandbox/模拟 CLI"
@@ -46,8 +51,9 @@ export EXPECTED_HOME="$base/instances/$b" EXPECTED_DIR="$base/workspaces/$b"
 [[ "$("$runtime" cli "$b")" == cli ]]
 [[ -d "$base/instances/$a/desktop" && -d "$base/instances/$b/desktop" ]]
 "$ui" --smoke-test | grep -F 'CodexDock UI OK (2)'
-if "$runtime" desktop "$a"; then
+if "$runtime" desktop "$a" 2>"$sandbox/error"; then
     echo "Unexpected fallback from a missing explicit app" >&2
     exit 1
 fi
+grep -q CODEXDOCK_DESKTOP "$sandbox/error"
 echo 'Apple Silicon bundle checks passed'

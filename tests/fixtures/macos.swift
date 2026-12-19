@@ -10,6 +10,18 @@ guard let home = environment["CODEX_HOME"],
       environment["SKYDIVE_SETTINGS_SOCKET"] == nil,
       environment["ELECTRON_RUN_AS_NODE"] == nil else { exit(1) }
 
+final class Delegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.count == 1, urls[0].scheme == "codex", urls[0].host == "threads",
+              urls[0].path == "/new", let query = urls[0].query, query.hasPrefix("path="),
+              let project = query.dropFirst(5).replacingOccurrences(of: "+", with: " ").removingPercentEncoding
+        else { exit(2) }
+        try? project.write(toFile: home + "/project", atomically: true, encoding: .utf8)
+    }
+}
+
+let delegate = Delegate()
+app.delegate = delegate
 try Data().write(to: URL(fileURLWithPath: home + "/received"))
 Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
     if FileManager.default.fileExists(atPath: home + "/done") { app.terminate(nil) }

@@ -232,11 +232,18 @@ mod tests {
             .success());
         let app = Desktop { bundle, executable };
         let homes = [tmp.0.join("实例 A"), tmp.0.join("实例 B")];
-        for home in &homes {
+        let project = tmp.0.join("项目 + #1 & test");
+        fs::create_dir(&project)?;
+        for (i, home) in homes.iter().enumerate() {
             fs::create_dir_all(home.join("desktop"))?;
-            open_desktop(&app, home, &tmp.0, false)?;
+            open_desktop(&app, home, &project, i == 1)?;
             assert!(home.join("received").is_file());
         }
+        assert!(!homes[0].join("project").exists());
+        assert_eq!(
+            PathBuf::from(fs::read_to_string(homes[1].join("project"))?),
+            project
+        );
         let processes = running(&app);
         assert_eq!(processes.len(), 2);
         assert_ne!(

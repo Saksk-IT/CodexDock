@@ -11,7 +11,10 @@ enum Entry {
             workspace.state = try Runtime.read()
             workspace.selection = workspace.state?.instances.first?.id
             let view = NSHostingView(rootView: Dashboard(workspace: workspace))
-            guard view.fittingSize.width > 0 else { throw LaunchError(message: "工作台布局失败") }
+            let settings = NSHostingView(rootView: ClientSettings(workspace: workspace))
+            guard view.fittingSize.width > 0, settings.fittingSize.height > 0 else {
+                throw LaunchError(message: "工作台或客户端设置布局失败")
+            }
             print("CodexDock UI OK (\(workspace.state?.instances.count ?? 0))")
             return
         }

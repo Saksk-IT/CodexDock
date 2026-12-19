@@ -2,7 +2,10 @@
 # Build a local Apple Silicon preview. This never reads distribution keys or publishes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ "$(uname -s)" == Darwin ]] || { echo 'Requires macOS with Xcode command line tools' >&2; exit 1; }
+[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || {
+    echo 'Use a native Apple Silicon shell with Xcode command line tools' >&2
+    exit 1
+}
 
 target=aarch64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET=14.0
