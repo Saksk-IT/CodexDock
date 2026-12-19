@@ -56,7 +56,9 @@ pub(crate) use bridge::{connected, reconnect, run_link, LINK_HELPER};
 pub(crate) mod batch;
 #[cfg(test)]
 mod bridge_test;
+mod profile;
 mod session;
+use profile::main_directory;
 mod skydive;
 mod state;
 pub(crate) mod threads;
@@ -67,22 +69,7 @@ pub(crate) use session::{Session, SessionPreview};
 pub(crate) use skydive::check_storage as check_desktop_storage;
 pub use state::old_profiles;
 fn clean_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>) -> Command {
-    let mut cmd = Command::new(exe);
-    cmd.current_dir(dir).env("CODEX_HOME", home);
-    for name in [
-        "CODEX_CLI_PATH",
-        "CODEX_ELECTRON_USER_DATA_PATH",
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "ELECTRON_RUN_AS_NODE",
-        "CODEX_APP_TOOLS_PIPE_PATH",
-        "DOCK_ARGS",
-        "DOCK_APP",
-        "DOCK_FAMILY",
-        "DOCK_HELPER",
-    ] {
-        cmd.env_remove(name);
-    }
+    let mut cmd = profile::command(exe, home, dir);
     if let Some(endpoint) = proxy {
         endpoint.environment(&mut cmd);
     }
@@ -94,7 +81,6 @@ fn desktop_command(exe: &Path, home: &Path, dir: &Path, proxy: Option<Endpoint>)
     // for the same folder can select a different task history.
     let data = home.join("desktop");
     let mut cmd = clean_command(exe, home, dir, proxy);
-    skydive::isolate(&mut cmd);
     if let Some(endpoint) = proxy {
         cmd.args(endpoint.browser_args());
     }
@@ -223,28 +209,6 @@ fn desktop_details(ids: &[Pid]) -> System {
     } else {
         system
     }
-}
-
-fn main_directory(args: &[std::ffi::OsString]) -> Option<PathBuf> {
-    let mut target = None;
-    let mut args = args.iter().skip(1);
-    while let Some(arg) = args.next() {
-        let arg = arg.to_string_lossy();
-        if arg.starts_with("--type=") || arg == "--type" || arg == "app-server" {
-            return None;
-        }
-        let value = if arg == "--user-data-dir" {
-            Some(PathBuf::from(args.next()?))
-        } else {
-            arg.strip_prefix("--user-data-dir=").map(PathBuf::from)
-        };
-        if let Some(path) = value {
-            if path.as_os_str().is_empty() || target.replace(path).is_some() {
-                return None;
-            }
-        }
-    }
-    target
 }
 
 fn same_directory(path: &Path, data: &Path) -> bool {

@@ -1,0 +1,36 @@
+name: macOS CI
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apple-silicon:
+    name: Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare native toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target aarch64-apple-darwin
+          echo RUSTUP_TOOLCHAIN=stable >> "$GITHUB_ENV"
+      - name: Check and test the macOS runtime
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+          cargo test --locked --target aarch64-apple-darwin
