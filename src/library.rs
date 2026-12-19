@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::ResetOrder;
+use crate::app::{LibraryFilter, ResetOrder};
 use chrono::NaiveDate;
 const TAB: u32 = 0x2853d8;
 const EDGE: u32 = 0xd9dfe9;
@@ -431,11 +431,9 @@ pub struct Library<'a> {
     pub tasks: &'a Tasks,
     pub authorizations: &'a std::collections::HashMap<String, crate::app::Authorization>,
     pub selected: &'a std::collections::HashSet<usize>,
-    pub filter: usize,
-    pub quality: Option<bool>,
+    pub filter: &'a LibraryFilter,
     pub order: ResetOrder,
     pub cards: bool,
-    pub tag: &'a str,
 }
 pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     // Only reorder the drawing indices. Selection pruning and pending batch
@@ -529,40 +527,64 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     bottom
 }
 
+#[derive(Default)]
+struct Counts {
+    flagged: usize,
+    unflagged: usize,
+    total: usize,
+    verified: usize,
+    waiting: usize,
+    retry: usize,
+    bound: usize,
+    reserve: usize,
+    soon: usize,
+}
+
+fn counts(m: &Model, filter: &LibraryFilter) -> Counts {
+    let mut n = Counts::default();
+    let owner = m.identity_owners();
+    for (k, a) in m
+        .accounts
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| filter.matches_tag(a))
+    {
+        if a.low_quality() {
+            n.flagged += 1;
+        } else {
+            n.unflagged += 1;
+        }
+        // Each status tab counts the accounts it would show with these labels.
+        if !filter.matches_quality(a) {
+            continue;
+        }
+        n.total += 1;
+        n.verified += usize::from(a.active());
+        n.waiting += usize::from(a.access == Access::Pending);
+        n.retry += usize::from(a.access.retryable());
+        n.bound += usize::from(m.owner(k).is_some());
+        n.reserve += usize::from(a.active() && owner(k).is_none());
+        n.soon += usize::from(a.expiring());
+    }
+    n
+}
+
 fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) -> f32 {
     let Library {
         ref ids,
         tasks,
         selected: sel,
         filter,
-        quality,
         order,
         cards,
-        tag,
         ..
     } = state;
     let l = 28. - c.left;
     let end = WIDTH - l;
     let width = end - l;
-    let count = m.accounts.len();
-    let ok = m.accounts.iter().filter(|a| a.active()).count();
-    let waiting = m
-        .accounts
-        .iter()
-        .filter(|a| a.access == Access::Pending)
-        .count();
-    let retry = m.accounts.iter().filter(|a| a.access.retryable()).count();
-    let errors = count - ok - waiting - retry;
-    let flagged = m.accounts.iter().filter(|a| a.low_quality()).count();
-    let bound = m.units.iter().filter(|u| u.bound().is_some()).count();
-    let owner = m.identity_owners();
-    let reserve = m
-        .accounts
-        .iter()
-        .enumerate()
-        .filter(|(i, a)| owner(*i).is_none() && a.active())
-        .count();
-    let soon = m.accounts.iter().filter(|a| a.expiring()).count();
+    let counts = counts(m, filter);
+    let pending = counts.total - counts.verified;
+    let errors = pending - counts.waiting - counts.retry;
     let health = Rect(l, top + 74., width, 56.);
     let row = Rect(l, top + 142., width, 49.);
     for r in [health, row] {
@@ -570,10 +592,10 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         c.outline(r, LINE, 11.)
     }
     for (dx, label, n, ink) in [
-        (16., "验证通过", ok, GREEN),
+        (16., "验证通过", counts.verified, GREEN),
         (139., "需要重新授权", errors, WARN),
-        (283., "待首次授权", waiting, TAB),
-        (416., "待刷新验证", retry, TAB),
+        (283., "待首次授权", counts.waiting, TAB),
+        (416., "待刷新验证", counts.retry, TAB),
     ] {
         c.dot(l + dx + 3.5, top + 101.5, 3.5, ink);
         c.t(
@@ -586,11 +608,11 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
             false,
         );
     }
-    if count > ok {
+    if pending > 0 {
         c.action(
             Rect(l + 545., top + 86., 125., 32.),
             "play",
-            &format!("待处理（{}）", count - ok),
+            &format!("待处理（{pending}）"),
             ("filter", 3),
             true,
         )
@@ -601,15 +623,15 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         end - 246.,
         top + 85.,
         "quality",
-        match quality {
+        match filter.low_quality {
             None => 0,
             Some(true) => 1,
             Some(false) => 2,
         },
         [
             ("不限", 54.),
-            (&format!("降智  {flagged}"), 76.),
-            (&format!("非降智  {}", count - flagged), 94.),
+            (&format!("降智  {}", counts.flagged), 76.),
+            (&format!("非降智  {}", counts.unflagged), 94.),
         ],
     );
     check(
@@ -624,26 +646,28 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
     c.fill(Rect(l + 77., top + 157., 1., 19.), EDGE, 0.);
     let mut x = l + 90.;
     for (key, title, n, w) in [
-        (0, "全部", count, 61.),
-        (1, "实例占用", bound, 89.),
-        (2, "备用", reserve, 61.),
-        (3, "待处理", count - ok, 74.),
-        (5, "即将到期", soon, 90.),
+        (0, "全部", counts.total, 61.),
+        (1, "实例占用", counts.bound, 89.),
+        (2, "备用", counts.reserve, 61.),
+        (3, "待处理", pending, 74.),
+        (5, "即将到期", counts.soon, 90.),
     ] {
         let r = Rect(x, top + 150., w, 33.);
         c.hit(r, ("filter", key));
-        if filter == key || c.over(r) {
-            c.fill(r, if filter == key { LIGHT } else { BG }, 7.)
+        let active = filter.group == key;
+        if active || c.over(r) {
+            c.fill(r, if active { LIGHT } else { BG }, 7.)
         }
         c.center(
             r,
             &format!("{title}  {n}"),
             13,
-            if filter == key { TAB } else { SUB },
-            key == filter,
+            if active { TAB } else { SUB },
+            active,
         );
         x += w + 5.;
     }
+    let tag = &filter.tag;
     let tags = Rect(end - 509., top + 150., 106., 33.);
     let tag_ink = if tag.is_empty() { SUB } else { TAB };
     if !tag.is_empty() || c.over(tags) {
@@ -686,11 +710,12 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
     );
     let start = top + 205.;
     if ids.is_empty() {
+        let empty = m.accounts.is_empty();
         c.panel(Rect(l, start, width, 259.));
         c.glyph("users", 546., start + 39., 28., TAB);
         c.center(
             Rect(l, start + 81., width, 34.),
-            if count == 0 {
+            if empty {
                 "添加第一个 Codex 账号"
             } else {
                 "当前筛选条件下没有账号"
@@ -701,7 +726,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         );
         c.center(
             Rect(l, start + 115., width, 34.),
-            if count == 0 {
+            if empty {
                 "内置浏览器授权   ·   JSON 或本机账号   ·   临时邮箱列表"
             } else {
                 "试试其他账号标记、使用状态或标签"
@@ -712,13 +737,13 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         );
         c.action(
             Rect(503., start + 172., 114., 35.),
-            if count == 0 { "plus" } else { "refresh" },
-            if count == 0 {
+            if empty { "plus" } else { "refresh" },
+            if empty {
                 "添加账号"
             } else {
                 "清除筛选"
             },
-            (if count == 0 { "add" } else { "clearFilters" }, 0),
+            (if empty { "add" } else { "clearFilters" }, 0),
             true,
         );
         return start + 275.;
@@ -846,6 +871,30 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_counts_follow_both_labels_and_keep_quality_alternatives_visible() {
+        let mut m = Model::fresh();
+        m.accounts = (0..5).map(crate::tests::account).collect();
+        m.assign(0, Some(0)).unwrap();
+        for a in &mut m.accounts[..4] {
+            a.contact.tags.push("工作".into());
+        }
+        m.accounts[1].contact.tags.push("降智".into());
+        m.accounts[2].access = Access::Pending;
+        let mut filter = LibraryFilter {
+            group: 2,
+            low_quality: Some(false),
+            tag: "工作".into(),
+        };
+        let n = counts(&m, &filter);
+        assert_eq!((n.flagged, n.unflagged), (1, 3));
+        assert_eq!((n.total, n.bound, n.reserve, n.waiting), (3, 1, 1, 1));
+        filter.low_quality = Some(true);
+        let n = counts(&m, &filter);
+        assert_eq!((n.flagged, n.unflagged), (1, 3));
+        assert_eq!((n.total, n.bound, n.reserve, n.waiting), (1, 0, 1, 0));
+    }
 
     #[test]
     fn quota_times_show_remaining_minutes_and_age_of_the_last_reading() {

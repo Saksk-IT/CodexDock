@@ -32,6 +32,22 @@ mod results;
 pub use proxies::ProxyPanel;
 pub use results::TestHistory;
 
+#[derive(Default)]
+pub struct LibraryFilter {
+    pub group: usize,
+    pub low_quality: Option<bool>,
+    pub tag: String,
+}
+
+impl LibraryFilter {
+    pub fn matches_tag(&self, a: &Account) -> bool {
+        self.tag.is_empty() || a.contact.tags.contains(&self.tag)
+    }
+    pub fn matches_quality(&self, a: &Account) -> bool {
+        self.low_quality.is_none_or(|low| low == a.low_quality())
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ResetOrder {
     #[default]
@@ -85,9 +101,7 @@ pub struct App {
     pub notice: String,
     pub notice_end: i64,
     pub selected: HashSet<usize>,
-    pub filter: usize,
-    pub tag_filter: String,
-    pub quality_filter: Option<bool>,
+    pub filter: LibraryFilter,
     pub reset_order: ResetOrder,
     pub week: bool,
     pub custom_test: bool,
@@ -170,9 +184,7 @@ impl App {
             notice: String::new(),
             notice_end: 0,
             selected: HashSet::new(),
-            filter: 0,
-            tag_filter: String::new(),
-            quality_filter: None,
+            filter: LibraryFilter::default(),
             reset_order: ResetOrder::Original,
             week: false,
             custom_test: true,
@@ -940,15 +952,12 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, a)| {
-                self.page != 1
-                    || (self.quality_filter.is_none_or(|low| low == a.low_quality())
-                        && (self.tag_filter.is_empty()
-                            || a.contact.tags.contains(&self.tag_filter)))
+                self.page != 1 || (self.filter.matches_tag(a) && self.filter.matches_quality(a))
             })
             .filter(|(k, a)| match self.page {
                 3 => owner(*k).is_none() && a.active(),
                 4 => a.active(),
-                _ => match self.filter {
+                _ => match self.filter.group {
                     1 => self.data.owner(*k).is_some(),
                     2 => owner(*k).is_none() && a.active(),
                     3 => !a.active(),
@@ -962,9 +971,7 @@ impl App {
     pub fn go(&mut self, page: usize) {
         self.page = page;
         self.scroll = 0.;
-        self.filter = 0;
-        self.tag_filter.clear();
-        self.quality_filter = None;
+        self.filter = LibraryFilter::default();
         self.reset_order = ResetOrder::Original;
         self.selected.clear();
         self.scope = None;
@@ -1381,7 +1388,7 @@ impl App {
             }
             "riskList" => {
                 self.go(1);
-                self.quality_filter = Some(true);
+                self.filter.low_quality = Some(true);
             }
             "options" => {
                 if self.check_unit(k).is_err() {
@@ -1536,17 +1543,13 @@ impl App {
             }
             "filter" | "quality" | "clearFilters" => {
                 match key {
-                    "filter" => self.filter = k,
-                    "quality" => self.quality_filter = match k {
+                    "filter" => self.filter.group = k,
+                    "quality" => self.filter.low_quality = match k {
                         1 => Some(true),
                         2 => Some(false),
                         _ => None,
                     },
-                    _ => {
-                        self.filter = 0;
-                        self.tag_filter.clear();
-                        self.quality_filter = None;
-                    }
+                    _ => self.filter = LibraryFilter::default(),
                 }
                 self.selected.clear();
                 self.scroll = 0.
@@ -1582,7 +1585,7 @@ impl App {
                     "按标签筛选",
                     &choices,
                     "应用筛选",
-                    &[("标签名称（留空显示全部）", self.tag_filter.clone())],
+                    &[("标签名称（留空清除标签筛选）", self.filter.tag.clone())],
                 )?;
             }
             "refresh" => {
@@ -2220,10 +2223,10 @@ impl App {
                 );
                 // The former tag shortcut should follow the same selector as the footer.
                 if v[0] == "降智" {
-                    self.quality_filter = Some(true);
-                    self.tag_filter.clear();
+                    self.filter.low_quality = Some(true);
+                    self.filter.tag.clear();
                 } else {
-                    self.tag_filter = v[0].clone();
+                    self.filter.tag = v[0].clone();
                 }
                 self.selected.clear();
                 self.scroll = 0.;

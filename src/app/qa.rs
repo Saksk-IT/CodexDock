@@ -1309,7 +1309,7 @@ impl App {
         self.tick();
         assert!(self.idle() && self.popup.is_none() && self.test_batches.is_empty());
         assert!(self.test_history.is_none());
-        assert_eq!((self.page, self.filter), (1, 2));
+        assert_eq!((self.page, self.filter.group), (1, 2));
         assert_eq!(self.selected, HashSet::from([0, 2]));
 
         // Old single-account records cannot be grouped or given a guessed prompt.
