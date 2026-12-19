@@ -132,6 +132,10 @@ pub(super) fn running(app: &Desktop) -> HashMap<PathBuf, (u32, u64)> {
 
 pub(super) fn desktop(app: &Desktop, home: &Path, work: &Path, project: bool) -> Result<()> {
     app.verify()?;
+    open_desktop(app, home, work, project)
+}
+
+fn open_desktop(app: &Desktop, home: &Path, work: &Path, project: bool) -> Result<()> {
     let data = home.join("desktop");
     ensure!(
         !running(app).contains_key(&data),
@@ -197,6 +201,53 @@ mod tests {
         assert_eq!(profile::main_directory(&argv), Some(home.join("desktop")));
         argv.push("--type=renderer".into());
         assert!(profile::main_directory(&argv).is_none());
+        argv[2] = "--open-skydive".into();
+        assert!(profile::main_directory(&argv).is_none());
+    }
+
+    #[test]
+    fn launch_services_starts_two_distinct_processes_and_rejects_duplicates() -> Result<()> {
+        use crate::macos::tests::Sandbox;
+        use std::fs;
+        let tmp = Sandbox::new();
+        let bundle = tmp.0.join("Dock Fixture.app");
+        let executable = bundle.join("Contents/MacOS/DockFixture");
+        fs::create_dir_all(executable.parent().unwrap())?;
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0"?>
+            <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>io.github.saksk-it.fixture.{}</string>
+            <key>CFBundleExecutable</key><string>DockFixture</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSUIElement</key><true/></dict></plist>"#,
+                Uuid::new_v4()
+            ),
+        )?;
+        assert!(Command::new("/usr/bin/xcrun")
+            .args(["swiftc", "tests/fixtures/macos.swift", "-o"])
+            .arg(&executable)
+            .status()?
+            .success());
+        let app = Desktop { bundle, executable };
+        let homes = [tmp.0.join("实例 A"), tmp.0.join("实例 B")];
+        for home in &homes {
+            fs::create_dir_all(home.join("desktop"))?;
+            open_desktop(&app, home, &tmp.0, false)?;
+            assert!(home.join("received").is_file());
+        }
+        let processes = running(&app);
+        assert_eq!(processes.len(), 2);
+        assert_ne!(
+            processes[&homes[0].join("desktop")].0,
+            processes[&homes[1].join("desktop")].0
+        );
+        assert!(open_desktop(&app, &homes[0], &tmp.0, false).is_err());
+        for home in homes {
+            fs::write(home.join("done"), "")?;
+        }
+        Ok(())
     }
 
     #[test]

@@ -30,7 +30,9 @@ pub(super) fn main_directory(args: &[std::ffi::OsString]) -> Option<PathBuf> {
     let mut args = args.iter().skip(1);
     while let Some(arg) = args.next() {
         let arg = arg.to_string_lossy();
-        if arg.starts_with("--type=") || arg == "--type" || arg == "app-server" {
+        if arg.starts_with("--type=")
+            || matches!(arg.as_ref(), "--type" | "app-server" | "--open-skydive")
+        {
             return None;
         }
         let value = if arg == "--user-data-dir" {
