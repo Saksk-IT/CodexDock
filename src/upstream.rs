@@ -4,8 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
 use std::path::Path;
 
+#[cfg(windows)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum InstanceLaunchMode {
@@ -13,12 +15,14 @@ pub enum InstanceLaunchMode {
     Cli,
 }
 
+#[cfg(windows)]
 impl Default for InstanceLaunchMode {
     fn default() -> Self {
         Self::App
     }
 }
 
+#[cfg(windows)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceProfile {
@@ -175,6 +179,7 @@ fn parse_quota_from_usage(usage: &UsageResponse, raw_body: &str) -> Result<Codex
     })
 }
 
+#[cfg(windows)]
 fn build_codex_app_launch_args(extra_args: &[String]) -> Vec<String> {
     extra_args
         .iter()

@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Disposable, offline app-server for the packaged Mac helper."""
+import json
+import os
+import sys
+
+assert os.environ["CODEX_HOME"] == os.environ["EXPECTED_HOME"]
+assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:7711"
+assert not os.environ.get("OPENAI_API_KEY")
+if sys.argv[1] == "exec":
+    assert "--ephemeral" in sys.argv and "read-only" in sys.argv
+    assert sys.stdin.read().strip() == "ciallo"
+    print("wake-ok")
+    sys.exit(0)
+assert sys.argv[1] == "app-server"
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "initialized":
+        continue
+    replies = {
+        "initialize": {},
+        "account/read": {"account": {"type": "chatgpt", "planType": "plus",
+                                      "email": "demo@example.invalid"}},
+        "account/rateLimits/read": {
+            "rateLimitsByLimitId": {"codex": {"secondary": {"windowDurationMins": 300, "usedPercent": 0},
+                                              "primary": {"windowDurationMins": 10080, "usedPercent": 13.5}}},
+            "rateLimitResetCredits": {"availableCount": 1}},
+        "account/rateLimitResetCredit/consume": {"outcome": "reset"},
+        "account/usage/read": {"dailyUsageBuckets": [{"startDate": "2026-01-01", "tokens": 1024}]},
+        "thread/list": {"data": [{"id": "10000000-0000-4000-8000-000000000001", "name": "测试会话",
+                                  "status": {"type": "idle"}, "secret": "private-field"},
+                                 {"id": "not-a-uuid"}]}
+    }
+    print(json.dumps({"method": "ignore-this-notification"}))
+    print(json.dumps({"id": request["id"], "result": replies[request["method"]]}), flush=True)

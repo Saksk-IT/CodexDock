@@ -1,0 +1,297 @@
+//! Small, short-lived connections to the selected profile's official CLI.
+//! Never forward server errors, stderr, authentication data or full thread records.
+use super::{launch, storage::Options};
+use crate::{credits, upstream};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{fs, path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    time::timeout,
+};
+use uuid::Uuid;
+
+struct Client {
+    _child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    seq: u32,
+}
+
+impl Client {
+    async fn start(mut cmd: Command) -> Result<Self> {
+        let mut child = cmd.arg("app-server").spawn()?;
+        let mut client = Self {
+            input: child.stdin.take().context("无法连接 CLI 输入")?,
+            output: BufReader::new(child.stdout.take().context("无法连接 CLI 输出")?),
+            _child: child,
+            seq: 0,
+        };
+        client.call("initialize", json!({
+            "clientInfo":{"name":"codexdock","title":"CodexDock","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":true,"requestAttestation":false}
+        })).await?;
+        client.send(json!({"method":"initialized"})).await?;
+        Ok(client)
+    }
+
+    async fn send(&mut self, msg: Value) -> Result<()> {
+        let mut buf = serde_json::to_vec(&msg)?;
+        buf.push(b'\n');
+        self.input.write_all(&buf).await?;
+        Ok(())
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.seq += 1;
+        self.send(json!({"id":self.seq,"method":method,"params":params}))
+            .await?;
+        loop {
+            let mut bytes = Vec::new();
+            const LIMIT: u64 = 16 * 1024 * 1024;
+            let n = (&mut self.output)
+                .take(LIMIT)
+                .read_until(b'\n', &mut bytes)
+                .await?;
+            ensure!(
+                n > 0 && n < LIMIT as usize,
+                "CLI 返回异常，请检查客户端版本"
+            );
+            let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            if msg["id"] != self.seq || msg.get("method").is_some() {
+                continue;
+            }
+            ensure!(
+                msg.get("error").is_none() && msg.get("result").is_some(),
+                "Codex 请求失败（{method}），请检查登录、代理和 CLI 版本"
+            );
+            return Ok(msg["result"].take());
+        }
+    }
+
+    async fn sessions(&mut self, cursor: Option<&str>) -> Result<Value> {
+        let result = self
+            .call(
+                "thread/list",
+                json!({"limit":50,"archived":false,"cursor":cursor}),
+            )
+            .await?;
+        let mut threads = vec![];
+        for row in result["data"].as_array().context("无法读取会话列表")? {
+            let Some(id) = row["id"].as_str().and_then(|v| Uuid::parse_str(v).ok()) else {
+                continue;
+            };
+            let title = row["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| row["preview"].as_str())
+                .unwrap_or("未命名会话");
+            threads.push(json!({"id":id,"title":title.chars().take(200).collect::<String>(),
+                "cwd":row["cwd"].as_str(),"updated":row["updatedAt"].as_i64(),"status":row["status"]["type"].as_str()}));
+        }
+        Ok(json!({"threads":threads,"cursor":result["nextCursor"].as_str()}))
+    }
+
+    async fn limits(&mut self) -> Result<Value> {
+        let limits = self.call("account/rateLimits/read", Value::Null).await?;
+        format_limits(&limits)
+    }
+
+    async fn account(&mut self) -> Result<Value> {
+        let who = self
+            .call("account/read", json!({"refreshToken":false}))
+            .await?;
+        let account = &who["account"];
+        ensure!(
+            account["type"] == "chatgpt",
+            "请先在此实例登录 ChatGPT 账号"
+        );
+        let email = account["email"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("无法核对登录账号")?;
+        Ok(json!({"email":email, "plan":account["planType"].as_str(),
+            "workspace":account["workspaceName"].as_str()}))
+    }
+}
+
+fn format_limits(raw: &Value) -> Result<Value> {
+    let mut r = &raw["rateLimitsByLimitId"]["codex"];
+    if r.is_null() {
+        r = &raw["rateLimits"];
+    }
+    let q = upstream::quota_from_protocol(r)?;
+    let (credits, expiry) = credits::parse_reset_credits_snapshot(&raw["rateLimitResetCredits"]);
+    Ok(json!({
+        "short":q.hourly_window_present.unwrap_or(false).then_some(q.fractional_remaining[0].unwrap_or(q.hourly_percentage as f64)),
+        "week":q.weekly_window_present.unwrap_or(false).then_some(q.fractional_remaining[1].unwrap_or(q.weekly_percentage as f64)),
+        "shortReset":q.hourly_reset_time,"weekReset":q.weekly_reset_time,
+        "allowed":raw["ordinaryUsageAllowed"].as_bool(),"credits":credits,"expiry":expiry
+    }))
+}
+
+fn may_wake(limits: &Value, flagged: bool) -> Result<()> {
+    ensure!(!flagged, "已标记降智，跳过唤醒");
+    ensure!(
+        limits["allowed"] != false && limits["week"].as_f64() != Some(0.0),
+        "当前周额度或普通请求不可用"
+    );
+    ensure!(
+        limits["short"].as_f64() == Some(100.0)
+            && limits["shortReset"].as_i64().unwrap_or_default() <= chrono::Utc::now().timestamp(),
+        "5 小时额度尚未完全恢复，跳过唤醒"
+    );
+    Ok(())
+}
+
+async fn prompt(mut cmd: Command, test: Option<(&str, &str)>) -> Result<String> {
+    let temp = std::env::temp_dir().join(format!("codexdock-{}", Uuid::new_v4()));
+    super::storage::private_dir(&temp)?;
+    cmd.current_dir(&temp).args([
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+    ]);
+    let (text, seconds) = match test {
+        Some((model, effort)) => {
+            ensure!(
+                upstream::TEST_MODELS.contains(&model)
+                    && upstream::TEST_EFFORTS.iter().any(|e| e.0 == effort),
+                "请选择支持的模型和推理强度"
+            );
+            cmd.args([
+                "--model",
+                model,
+                "-c",
+                &format!("model_reasoning_effort=\"{effort}\""),
+            ]);
+            (upstream::PELICAN, 900)
+        }
+        None => ("ciallo", 180),
+    };
+    let output = timeout(Duration::from_secs(seconds), async {
+        let mut child = cmd.arg("-").spawn()?;
+        let mut input = child.stdin.take().context("无法发送任务")?;
+        input.write_all(text.as_bytes()).await?;
+        drop(input);
+        let mut buf = vec![];
+        child
+            .stdout
+            .take()
+            .context("未收到回复")?
+            .take(1_048_576)
+            .read_to_end(&mut buf)
+            .await?;
+        ensure!(
+            buf.len() < 1_048_576 && child.wait().await?.success() && !buf.is_empty(),
+            "任务未完成，请检查模型和账号状态"
+        );
+        Ok::<_, anyhow::Error>(
+            String::from_utf8_lossy(&buf)
+                .chars()
+                .take(120000)
+                .collect::<String>(),
+        )
+    })
+    .await;
+    let _ = fs::remove_dir(&temp);
+    output.context("等待任务回复超时")?
+}
+
+fn command(cli: &Path, home: &Path, options: &Options) -> Result<Command> {
+    let mut cmd = Command::from(launch::cli(cli, home, home, &options.proxy)?);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    Ok(cmd)
+}
+
+pub(super) fn run(
+    action: &str,
+    cli: &Path,
+    home: &Path,
+    options: Options,
+    input: Value,
+) -> Result<Value> {
+    let lock = home.join(".dock-job");
+    super::storage::check_file(&lock)?;
+    let file = fs::File::options().create(true).append(true).open(lock)?;
+    file.try_lock().context("此实例已有后台操作，请稍后再试")?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let limit = Duration::from_secs(35);
+        let mut client = timeout(limit, Client::start(command(cli,home,&options)?)).await.context("CLI 连接超时")??;
+        if action=="threads" {
+            return timeout(limit,client.sessions(input["cursor"].as_str())).await.context("读取会话超时")?;
+        }
+        let mut result = timeout(limit,async {
+            let mut account = client.account().await?;
+            if matches!(action, "redeem"|"test"|"wake") {
+                ensure!(input["email"] == account["email"] && input["workspace"] == account["workspace"],
+                    "登录身份发生变化，请重新刷新并确认");
+            }
+            if action=="redeem" {
+                let key = Uuid::parse_str(input["key"].as_str().context("缺少操作编号")?)?;
+                let used = client.call("account/rateLimitResetCredit/consume",json!({"idempotencyKey":key})).await?;
+                account["message"] = json!(match used["outcome"].as_str() {
+                    Some("reset")=>"已使用重置卡",
+                    Some("nothingToReset")=>"当前无需重置",
+                    Some("noCredit")=>"没有可用重置卡",
+                    Some("alreadyRedeemed")=>"此次重置已处理",
+                    _=>bail!("未确认重置结果，请先刷新后核对"),
+                });
+            }
+            match client.limits().await {
+                Ok(limits) => account["limits"]=limits,
+                Err(e) if matches!(action, "wake" | "test") => return Err(e),
+                Err(_) => account["warning"]=json!("额度暂不可用，请稍后刷新"),
+            }
+            Ok(account)
+        }).await.context("查询超时，请刷新核对账号状态")??;
+        if matches!(action,"test"|"wake") {
+            let test = if action=="test" {
+                Some((input["model"].as_str().unwrap_or(""),input["effort"].as_str().unwrap_or("")))
+            } else {
+                may_wake(&result["limits"], options.flagged)?;
+                None
+            };
+            result["reply"]=json!(prompt(command(cli,home,&options)?,test).await?);
+            result["limits"]=timeout(limit,client.limits()).await.ok().and_then(Result::ok).unwrap_or_default();
+        }
+        if let Ok(Ok(usage)) = timeout(Duration::from_secs(7),client.call("account/usage/read",json!({}))).await {
+            let daily: Vec<Value> = usage["dailyUsageBuckets"].as_array().into_iter().flatten()
+                .filter_map(|d| Some(json!({"date":d["startDate"].as_str()?.get(..10)?,"tokens":d["tokens"].as_u64()?}))).collect();
+            result["daily"]=json!(daily);
+        }
+        result["updated"]=json!(chrono::Utc::now().timestamp());
+        Ok(result)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limits_distinguish_unknown_exhausted_and_fractional_windows() -> Result<()> {
+        let limits = format_limits(
+            &json!({"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":99.5}}}),
+        )?;
+        assert_eq!(limits["week"], 0.5);
+        assert!(limits["short"].is_null());
+        assert!(may_wake(&limits, false).is_err());
+        let mut full = json!({"short":100.0,"week":52.0});
+        assert!(may_wake(&full, false).is_ok());
+        assert!(may_wake(&full, true).is_err());
+        full["week"] = json!(0.0);
+        assert!(may_wake(&full, false).is_err());
+        Ok(())
+    }
+}

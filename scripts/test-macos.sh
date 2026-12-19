@@ -56,4 +56,19 @@ if "$runtime" desktop "$a" 2>"$sandbox/error"; then
     exit 1
 fi
 grep -q CODEXDOCK_DESKTOP "$sandbox/error"
+cp "$(dirname "$0")/../tests/fixtures/macos-cli.py" "$CODEXDOCK_CLI"
+chmod 700 "$CODEXDOCK_CLI"
+printf '{"id":"%s","name":"测试 B","options":{"proxy":"localhost:7711"}}' "$b" | "$runtime" configure >/dev/null
+"$runtime" account "$b" | python3 -c 'import json,sys
+r=json.load(sys.stdin)
+assert r["limits"]["week"]==86.5 and r["limits"]["short"]==100
+assert r["limits"]["credits"]==1 and r["daily"][0]["tokens"]==1024'
+echo '{}' | "$runtime" threads "$b" | python3 -c 'import json,sys
+r=json.load(sys.stdin)
+assert len(r["threads"])==1 and "secret" not in r["threads"][0]'
+echo '{"email":"demo@example.invalid"}' | "$runtime" wake "$b" | grep -q wake-ok
+if echo '{"email":"different@example.invalid"}' | "$runtime" wake "$b" 2>/dev/null; then
+    echo 'Mismatched identity was accepted' >&2
+    exit 1
+fi
 echo 'Apple Silicon bundle checks passed'

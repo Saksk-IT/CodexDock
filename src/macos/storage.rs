@@ -9,11 +9,37 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Options {
+    pub group: String,
+    pub note: String,
+    pub proxy: String,
+    pub favorite: bool,
+    pub flagged: bool,
+    pub archived: bool,
+}
+
+impl Options {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.group.chars().count() <= 48 && self.note.chars().count() <= 500,
+            "分组最多 48 个字符，备注最多 500 个字符"
+        );
+        if !matches!(self.proxy.as_str(), "" | "direct") {
+            super::launch::endpoint(&self.proxy)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Instance {
     pub id: Uuid,
     pub name: String,
     pub project: Option<PathBuf>,
+    #[serde(default)]
+    pub options: Options,
 }
 
 pub(super) struct Store {
@@ -22,7 +48,7 @@ pub(super) struct Store {
     _lock: File,
 }
 
-fn private_dir(path: &Path) -> Result<()> {
+pub(super) fn private_dir(path: &Path) -> Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -37,7 +63,7 @@ fn private_dir(path: &Path) -> Result<()> {
     }
 }
 
-fn check_file(path: &Path) -> Result<()> {
+pub(super) fn check_file(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
         Ok(meta) => ensure!(
             meta.is_file() && meta.nlink() == 1,
@@ -117,6 +143,21 @@ impl Store {
     }
 
     pub fn save(&mut self, id: Option<Uuid>, name: &str, project: Option<PathBuf>) -> Result<Uuid> {
+        let options = match id {
+            Some(id) => self.get(id)?.options.clone(),
+            None => Options::default(),
+        };
+        self.configure(id, name, project, options)
+    }
+
+    pub fn configure(
+        &mut self,
+        id: Option<Uuid>,
+        name: &str,
+        project: Option<PathBuf>,
+        options: Options,
+    ) -> Result<Uuid> {
+        options.validate()?;
         let name = name.trim();
         ensure!(
             !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control),
@@ -136,6 +177,7 @@ impl Store {
             id: id.unwrap_or_else(Uuid::new_v4),
             name: name.to_owned(),
             project,
+            options,
         };
         let saved = item.id;
         if let Some(id) = id {
@@ -147,12 +189,16 @@ impl Store {
         } else {
             self.instances.push(item);
         }
+        self.commit()?;
+        Ok(saved)
+    }
+
+    pub fn commit(&self) -> Result<()> {
         write_private(
             &self.root.join("instances.json"),
             &serde_json::to_vec_pretty(&self.instances)?,
             0o600,
-        )?;
-        Ok(saved)
+        )
     }
 
     pub fn home(&self, id: Uuid) -> PathBuf {
@@ -166,7 +212,6 @@ impl Store {
     }
 
     pub fn prepare(&self, item: &Instance) -> Result<(PathBuf, PathBuf)> {
-        let home = self.home(item.id);
         let work = self.workdir(item);
         if item.project.is_some() {
             ensure!(
@@ -176,6 +221,11 @@ impl Store {
         } else {
             private_dir(&work)?;
         }
+        Ok((self.prepare_home(item.id)?, work))
+    }
+
+    pub fn prepare_home(&self, id: Uuid) -> Result<PathBuf> {
+        let home = self.home(id);
         // Preserve the literal path. Skydive and Codex use it as part of their storage identity.
         skydive::check_storage(&home)?;
         for name in ["auth.json", "config.toml"] {
@@ -183,6 +233,6 @@ impl Store {
         }
         private_dir(&home)?;
         private_dir(&home.join("desktop"))?;
-        Ok((home, work))
+        Ok(home)
     }
 }

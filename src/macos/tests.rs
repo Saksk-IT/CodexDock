@@ -56,7 +56,9 @@ fn independent_homes_survive_rename_and_cli_can_use_project_paths() -> Result<()
         "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"$PWD\" \"$1\" \"$SKYDIVE_SETTINGS_TOKEN\"\n",
     )?;
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
-    let output = launch::cli(&cli, &home, &work, true)?.output()?;
+    let output = launch::cli(&cli, &home, &work, "")?
+        .arg("resume")
+        .output()?;
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout)?,
@@ -93,5 +95,90 @@ fn reject_redirected_instance_tasks_and_databases() -> Result<()> {
     fs::hard_link(&original, &db)?;
     assert!(store.prepare(item).is_err());
     assert_eq!(fs::read_to_string(original)?, "keep");
+    Ok(())
+}
+
+#[test]
+fn old_database_keeps_its_home_and_new_options_survive_edits() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let id = store.save(None, "demo", None)?;
+    let home = store.home(id);
+    let file = home
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("instances.json");
+    drop(store);
+    fs::write(
+        &file,
+        serde_json::to_vec(&json!([{"id":id,"name":"demo","project":null}]))?,
+    )?;
+    let mut store = Store::open(&tmp.0)?;
+    assert!(!store.get(id)?.options.archived);
+    let mut options = store.get(id)?.options.clone();
+    options.flagged = true;
+    options.proxy = "localhost:8080".into();
+    store.configure(Some(id), "new", None, options)?;
+    store.save(Some(id), "updated", None)?;
+    drop(store);
+    let store = Store::open(&tmp.0)?;
+    assert!(store.get(id)?.options.flagged);
+    assert_eq!(store.home(id), home);
+    let cmd = launch::cli(
+        PathBuf::from("/bin/echo").as_path(),
+        &home,
+        &tmp.0,
+        &store.get(id)?.options.proxy,
+    )?;
+    assert!(cmd.get_envs().any(
+        |(k, v)| k == "HTTPS_PROXY" && v == Some(std::ffi::OsStr::new("http://127.0.0.1:8080"))
+    ));
+    for bad in [
+        "host:0",
+        "127.0.0.1:0",
+        "user@127.0.0.1:90",
+        "http://localhost:1/path",
+        "https://localhost:2",
+        "0.0.0.0:80",
+    ] {
+        assert!(launch::endpoint(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let import = tmp.0.join("输入.json");
+    let export = tmp.0.join("输出.json");
+    let a = json!({"account_name":"demo","id_token":"example","access_token":"fixture-one","group":"开发","tags":["降智"]});
+    let b =
+        json!({"account_name":"demo","tokens":{"id_token":"example","access_token":"fixture-two"}});
+    fs::write(&import, format!("{a}\n{{}}"))?;
+    assert!(transfer::import(&mut store, &import).is_err());
+    assert!(store.instances.is_empty());
+    fs::write(&import, format!("{a}\n{b}"))?;
+    transfer::import(&mut store, &import)?;
+    transfer::import(&mut store, &import)?;
+    assert_eq!(store.instances.len(), 2);
+    assert!(store.instances[0].options.flagged);
+    assert_eq!(store.instances[0].options.group, "开发");
+    assert_ne!(store.instances[0].name, store.instances[1].name);
+    let ids: Vec<_> = store.instances.iter().map(|i| i.id).collect();
+    let path = store.home(ids[0]).join("auth.json");
+    assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+    transfer::export(&store, &ids, &export)?;
+    assert_eq!(export.metadata()?.permissions().mode() & 0o777, 0o600);
+    assert!(transfer::export(&store, &ids, &export).is_err());
+    let mut other = Store::open(&tmp.0.join("Library"))?;
+    transfer::import(&mut other, &export)?;
+    assert_eq!(other.instances.len(), 2);
+    assert_eq!(
+        fs::read(path)?,
+        fs::read(other.home(other.instances[0].id).join("auth.json"))?
+    );
     Ok(())
 }

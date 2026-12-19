@@ -28,16 +28,66 @@ fn command(program: &Path, home: &Path, work: &Path) -> Command {
     cmd
 }
 
-pub(super) fn cli(path: &Path, home: &Path, work: &Path, resume: bool) -> Result<Command> {
+pub(super) fn endpoint(value: &str) -> Result<std::net::SocketAddr> {
+    let addr = value.strip_prefix("http://").unwrap_or(value);
+    let addr = addr
+        .strip_prefix("localhost:")
+        .map(|port| format!("127.0.0.1:{port}"))
+        .unwrap_or_else(|| addr.to_string());
+    let socket: std::net::SocketAddr = addr
+        .parse()
+        .context("HTTP 代理请输入 IP:端口 或 localhost:端口，不支持密码和路径")?;
+    ensure!(
+        socket.port() != 0 && !socket.ip().is_unspecified(),
+        "代理地址或端口无效"
+    );
+    Ok(socket)
+}
+
+fn route(cmd: &mut Command, proxy: &str, desktop: bool) -> Result<Option<String>> {
+    if proxy.is_empty() {
+        return Ok(None);
+    }
+    let url = if proxy == "direct" {
+        String::new()
+    } else {
+        format!("http://{}", endpoint(proxy)?)
+    };
+    for key in [
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        let value = match key {
+            "NO_PROXY" | "no_proxy" => "localhost,127.0.0.1,::1",
+            "ALL_PROXY" | "all_proxy" => "",
+            _ => url.as_str(),
+        };
+        if value.is_empty() {
+            cmd.env_remove(key);
+        } else {
+            cmd.env(key, value);
+        }
+        if desktop {
+            cmd.arg("--env").arg(format!("{key}={value}"));
+        }
+    }
+    Ok(Some(url))
+}
+
+pub(super) fn cli(path: &Path, home: &Path, work: &Path, proxy: &str) -> Result<Command> {
     let mut cmd = command(path, home, work);
     let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .collect();
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     cmd.env("PATH", env::join_paths(dirs)?);
-    if resume {
-        cmd.arg("resume");
-    }
+    route(&mut cmd, proxy, false)?;
     Ok(cmd)
 }
 
@@ -46,24 +96,38 @@ fn shell_word(path: &Path) -> Result<String> {
     Ok(format!("'{}'", s.replace('\'', "'\\''")))
 }
 
-// Terminal must supply a real TTY. Only the helper path, selected CLI and a UUID
-// go into the private script, never credentials, project names or command text.
-fn terminal_script(helper: &Path, cli: &Path, id: Uuid, resume: bool) -> Result<String> {
-    let action = if resume { "resume" } else { "cli" };
+// Only fixed verbs and parsed UUIDs can become shell words.
+fn terminal_script(
+    helper: &Path,
+    cli: &Path,
+    id: Uuid,
+    action: &str,
+    thread: Option<Uuid>,
+) -> Result<String> {
+    ensure!(
+        matches!(action, "cli" | "resume" | "login" | "logout"),
+        "无效终端操作"
+    );
+    let arg = thread.map(|id| format!(" {id}")).unwrap_or_default();
     Ok(format!(
-        "#!/bin/sh\nexport CODEXDOCK_CLI={}\nexec {} {action} {id}\n",
+        "#!/bin/sh\nexport CODEXDOCK_CLI={}\nexec {} {action} {id}{arg}\n",
         shell_word(cli)?,
         shell_word(helper)?
     ))
 }
 
-pub(super) fn terminal(home: &Path, cli: &Path, id: Uuid, resume: bool) -> Result<()> {
-    let path = home.join(if resume {
-        "Resume.command"
-    } else {
-        "Codex.command"
-    });
-    let script = terminal_script(&env::current_exe()?, cli, id, resume)?;
+pub(super) fn terminal(
+    home: &Path,
+    cli: &Path,
+    id: Uuid,
+    action: &str,
+    thread: Option<Uuid>,
+) -> Result<()> {
+    let script = terminal_script(&env::current_exe()?, cli, id, action, thread)?;
+    let path = home.join(format!(
+        "{action}{}.command",
+        thread.map(|s| format!("-{s}")).unwrap_or_default()
+    ));
     write_private(&path, script.as_bytes(), 0o700)?;
     let status = Command::new("/usr/bin/open")
         .args(["-b", "com.apple.Terminal"])
@@ -79,7 +143,13 @@ fn assignment(key: &str, path: &Path) -> OsString {
     value
 }
 
-fn desktop_command(bundle: &Path, home: &Path, work: &Path, project: bool) -> Result<Command> {
+fn desktop_command(
+    bundle: &Path,
+    home: &Path,
+    work: &Path,
+    project: bool,
+    proxy: &str,
+) -> Result<Command> {
     let data = home.join("desktop");
     let mut cmd = command(Path::new("/usr/bin/open"), home, work);
     // LaunchServices must deliver both environment variables to a NEW instance.
@@ -88,9 +158,9 @@ fn desktop_command(bundle: &Path, home: &Path, work: &Path, project: bool) -> Re
         .arg("--env")
         .arg(assignment("CODEX_HOME=", home))
         .arg("--env")
-        .arg(assignment("CODEX_ELECTRON_USER_DATA_PATH=", &data))
-        .arg("-a")
-        .arg(bundle);
+        .arg(assignment("CODEX_ELECTRON_USER_DATA_PATH=", &data));
+    let routed = route(&mut cmd, proxy, true)?;
+    cmd.arg("-a").arg(bundle);
     if project {
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("path", work.to_str().context("项目路径编码无效")?)
@@ -98,6 +168,13 @@ fn desktop_command(bundle: &Path, home: &Path, work: &Path, project: bool) -> Re
         cmd.arg(format!("codex://threads/new?{query}"));
     }
     cmd.arg("--args").arg(assignment("--user-data-dir=", &data));
+    if let Some(url) = routed {
+        if url.is_empty() {
+            cmd.arg("--no-proxy-server");
+        } else {
+            cmd.arg(format!("--proxy-server={url}"));
+        }
+    }
     Ok(cmd)
 }
 
@@ -130,18 +207,24 @@ pub(super) fn running(app: &Desktop) -> HashMap<PathBuf, (u32, u64)> {
         .collect()
 }
 
-pub(super) fn desktop(app: &Desktop, home: &Path, work: &Path, project: bool) -> Result<()> {
+pub(super) fn desktop(
+    app: &Desktop,
+    home: &Path,
+    work: &Path,
+    project: bool,
+    proxy: &str,
+) -> Result<()> {
     app.verify()?;
-    open_desktop(app, home, work, project)
+    open_desktop(app, home, work, project, proxy)
 }
 
-fn open_desktop(app: &Desktop, home: &Path, work: &Path, project: bool) -> Result<()> {
+fn open_desktop(app: &Desktop, home: &Path, work: &Path, project: bool, proxy: &str) -> Result<()> {
     let data = home.join("desktop");
     ensure!(
         !running(app).contains_key(&data),
         "该实例已打开，请刷新工作台"
     );
-    let status = desktop_command(&app.bundle, home, work, project)?.status()?;
+    let status = desktop_command(&app.bundle, home, work, project, proxy)?.status()?;
     ensure!(
         status.success(),
         "LaunchServices 无法打开桌面版，请检查安装"
@@ -168,7 +251,7 @@ mod tests {
         let home = Path::new("/tmp/工作 台/实例 A");
         let work = Path::new("/tmp/项目 #1?&");
         let app = Path::new("/Applications/ChatGPT.app");
-        let cmd = desktop_command(app, home, work, true).unwrap();
+        let cmd = desktop_command(app, home, work, true, "").unwrap();
         let args = cmd.get_args().collect::<Vec<_>>();
         assert_eq!(cmd.get_program(), "/usr/bin/open");
         assert_eq!(cmd.get_current_dir(), Some(work));
@@ -236,7 +319,7 @@ mod tests {
         fs::create_dir(&project)?;
         for (i, home) in homes.iter().enumerate() {
             fs::create_dir_all(home.join("desktop"))?;
-            open_desktop(&app, home, &project, i == 1)?;
+            open_desktop(&app, home, &project, i == 1, "")?;
             assert!(home.join("received").is_file());
         }
         assert!(!homes[0].join("project").exists());
@@ -250,7 +333,7 @@ mod tests {
             processes[&homes[0].join("desktop")].0,
             processes[&homes[1].join("desktop")].0
         );
-        assert!(open_desktop(&app, &homes[0], &tmp.0, false).is_err());
+        assert!(open_desktop(&app, &homes[0], &tmp.0, false, "").is_err());
         for home in homes {
             fs::write(home.join("done"), "")?;
         }
@@ -264,7 +347,8 @@ mod tests {
             Path::new("/usr/bin/printf"),
             Path::new("/tmp/a' $(false)"),
             id,
-            false,
+            "cli",
+            None,
         )
         .unwrap();
         assert!(script.contains("'/tmp/a'\\'' $(false)'"));

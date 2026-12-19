@@ -4,9 +4,17 @@ mod apps;
 mod launch;
 #[path = "launch/profile.rs"]
 mod profile;
+mod service;
 #[path = "launch/skydive.rs"]
 mod skydive;
 mod storage;
+mod transfer;
+use crate::upstream;
+use serde_json::Value;
+use std::{
+    io::{self, Read},
+    path::Path,
+};
 
 use anyhow::{bail, ensure, Context, Result};
 use apps::Search;
@@ -27,7 +35,7 @@ fn list(store: &Store, search: &Search) {
             let home = store.home(item.id);
             json!({
                 "id": item.id, "name": item.name, "project": item.project,
-                "home": home, "workdir": store.workdir(item),
+                "home": home, "workdir": store.workdir(item), "options":item.options, "hasLogin":home.join("auth.json").is_file(),
                 "pid": running.get(&home.join("desktop")).map(|r| r.0),
             })
         })
@@ -36,6 +44,7 @@ fn list(store: &Store, search: &Search) {
         "{}",
         json!({
             "instances": instances,
+            "models":upstream::TEST_MODELS, "efforts":upstream::TEST_EFFORTS.iter().map(|e|e.0).collect::<Vec<_>>(),
             "desktop": app.map(|d| &d.bundle),
             "desktopError": desktop.as_ref().err().map(ToString::to_string),
             "cli": cli.as_ref().ok(),
@@ -44,10 +53,29 @@ fn list(store: &Store, search: &Search) {
     );
 }
 
+fn input() -> Result<Value> {
+    let mut buf = Vec::new();
+    io::stdin().take(65536).read_to_end(&mut buf)?;
+    ensure!(buf.len() < 65536, "参数过长");
+    if buf.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(&buf).context("无法读取操作信息")
+}
+
+fn verified_cli(search: &Search) -> Result<PathBuf> {
+    let desktop = search.desktop().ok();
+    let cli = search.cli(desktop.as_ref())?;
+    if let Some(app) = desktop.filter(|app| cli.starts_with(&app.bundle)) {
+        app.verify()?;
+    }
+    Ok(cli)
+}
+
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID | terminal UUID | terminal-resume UUID", env!("CARGO_PKG_VERSION"));
+        println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID | terminal UUID | terminal-resume UUID [THREAD] | terminal-login UUID | terminal-logout UUID | configure | account UUID | threads UUID | check-proxy UUID | import | export", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let user = env::home_dir().context("找不到 macOS 用户主目录")?;
@@ -67,24 +95,92 @@ pub(super) fn run() -> Result<()> {
             let project = args.get(index + 1).map(PathBuf::from);
             println!("{}", store.save(prior, &args[index], project)?);
         }
-        action @ ("desktop" | "cli" | "resume" | "terminal" | "terminal-resume")
-            if args.len() == 2 =>
+        "configure" if args.len() == 1 => {
+            #[derive(serde::Deserialize)]
+            struct Draft {
+                id: Option<Uuid>,
+                name: String,
+                project: Option<PathBuf>,
+                options: storage::Options,
+            }
+            let draft: Draft = serde_json::from_value(input()?)?;
+            println!(
+                "{}",
+                store.configure(draft.id, &draft.name, draft.project, draft.options)?
+            );
+        }
+        "import" | "export" if args.len() == 1 => {
+            let req = input()?;
+            let file = Path::new(req["path"].as_str().context("请选择文件")?);
+            let result = if args[0] == "import" {
+                transfer::import(&mut store, file)?
+            } else {
+                let ids: Vec<Uuid> = serde_json::from_value(req["ids"].clone())?;
+                transfer::export(&store, &ids, file)?
+            };
+            println!("{result}");
+        }
+        "check-proxy" if args.len() == 2 => {
+            let endpoint = launch::endpoint(&store.get(id(&args[1])?)?.options.proxy)?;
+            drop(store);
+            let start = std::time::Instant::now();
+            std::net::TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(6))
+                .context("无法连接代理端口")?;
+            println!(
+                "{}",
+                json!({"message":format!("已连接代理端口，耗时 {} 毫秒", start.elapsed().as_millis())})
+            );
+        }
+        action @ ("account" | "threads" | "test" | "wake" | "redeem") if args.len() == 2 => {
+            let item = store.get(id(&args[1])?)?;
+            let home = store.prepare_home(item.id)?;
+            let options = item.options.clone();
+            drop(store);
+            let req = if action == "account" {
+                json!({})
+            } else {
+                input()?
+            };
+            let result = service::run(action, &verified_cli(&search)?, &home, options, req)?;
+            println!("{result}");
+        }
+        action @ ("desktop" | "cli" | "resume" | "login" | "logout" | "terminal"
+        | "terminal-resume" | "terminal-login" | "terminal-logout")
+            if args.len() == 2
+                || (matches!(action, "resume" | "terminal-resume") && args.len() == 3) =>
         {
             let item = store.get(id(&args[1])?)?;
-            let (home, work) = store.prepare(item)?;
+            let verb = action
+                .strip_prefix("terminal-")
+                .unwrap_or(if action == "terminal" { "cli" } else { action });
+            let thread = args.get(2).map(|arg| id(arg)).transpose()?;
+            let (home, work) = if matches!(verb, "login" | "logout") {
+                let home = store.prepare_home(item.id)?;
+                (home.clone(), home)
+            } else {
+                store.prepare(item)?
+            };
             if action == "desktop" {
-                return launch::desktop(&search.desktop()?, &home, &work, item.project.is_some());
+                return launch::desktop(
+                    &search.desktop()?,
+                    &home,
+                    &work,
+                    item.project.is_some(),
+                    &item.options.proxy,
+                );
             }
-            let desktop = search.desktop().ok();
-            let cli = search.cli(desktop.as_ref())?;
-            if let Some(app) = desktop.filter(|app| cli.starts_with(&app.bundle)) {
-                app.verify()?;
-            }
+            let cli = verified_cli(&search)?;
             if action.starts_with("terminal") {
-                return launch::terminal(&home, &cli, item.id, action == "terminal-resume");
+                return launch::terminal(&home, &cli, item.id, verb, thread);
             }
+            let mut cmd = launch::cli(&cli, &home, &work, &item.options.proxy)?;
             drop(store);
-            let mut cmd = launch::cli(&cli, &home, &work, action == "resume")?;
+            if verb != "cli" {
+                cmd.arg(verb);
+            }
+            if let Some(thread) = thread {
+                cmd.arg(thread.to_string());
+            }
             return Err(cmd.exec()).context("无法运行 Codex CLI");
         }
         _ => bail!("参数无效，请运行 codexdock --help"),

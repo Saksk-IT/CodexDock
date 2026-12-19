@@ -20,7 +20,6 @@ mod app;
 mod auth;
 #[cfg(windows)]
 mod codex;
-#[cfg(windows)]
 mod credits;
 #[cfg(windows)]
 mod desktop;
@@ -54,7 +53,6 @@ mod transfer;
 mod tray;
 #[cfg(windows)]
 mod update;
-#[cfg(windows)]
 mod upstream;
 #[cfg(windows)]
 mod view;
