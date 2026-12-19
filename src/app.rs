@@ -819,7 +819,7 @@ impl App {
             self.preview_unavailable();
             changed = true;
         }
-        if let Some(notify) = self.updater.tick(&self.root, &self.data.updates) {
+        if let Some(notify) = self.updater.tick(&self.data.updates) {
             if notify && self.form.is_none() && self.popup.is_none() {
                 self.toast(self.updater.status.clone());
             }
@@ -979,6 +979,7 @@ impl App {
         let mut form = Form::new(self.hwnd, &self.canvas, key, title, info, ok, fields)?;
         if key.0 == "interval" {
             form.auto_update = self.data.updates.automatic;
+            form.install_on_exit = self.data.updates.install_on_exit;
             form.taskbar_quota = self.data.taskbar_quota;
             form.taskbar_sessions = self.data.monitor_sessions();
             form.auto_verify = self.data.auto_verify;
@@ -1160,7 +1161,12 @@ impl App {
         }
         if matches!(
             key,
-            "autoUpdate" | "taskbarQuota" | "taskbarSessions" | "retryFailed" | "verifyImported"
+            "autoUpdate"
+                | "installOnExit"
+                | "taskbarQuota"
+                | "taskbarSessions"
+                | "retryFailed"
+                | "verifyImported"
         ) {
             if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
                 let flag = match key {
@@ -1168,6 +1174,7 @@ impl App {
                     "taskbarSessions" => &mut f.taskbar_sessions,
                     "retryFailed" => &mut f.auto_verify.retry_failed,
                     "verifyImported" => &mut f.auto_verify.verify_imported,
+                    "installOnExit" => &mut f.install_on_exit,
                     _ => &mut f.auto_update,
                 };
                 *flag = !*flag;
@@ -1183,16 +1190,8 @@ impl App {
             crate::forms::export_log(self.hwnd, &self.root);
             return Ok(());
         }
-        if key == "updateFile" {
-            let form = self
-                .form
-                .as_mut()
-                .filter(|f| f.key.0 == "interval")
-                .context("请先打开设置")?;
-            if let Some(file) = crate::forms::update_manifest(self.hwnd)? {
-                form.set_update_file(&file)?;
-            }
-            return Ok(());
+        if key == "releaseNotes" {
+            return crate::update::open_releases(self.hwnd);
         }
         if key == "checkUpdate" {
             let form = self
@@ -1201,7 +1200,7 @@ impl App {
                 .filter(|f| f.key.0 == "interval")
                 .context("请先打开设置")?;
             self.submit(form.key, form.values()?)?;
-            self.updater.begin(&self.root, &self.data.updates, true)?;
+            self.updater.begin(true)?;
             self.form.as_mut().unwrap().error.clear();
             return Ok(());
         }
@@ -1763,10 +1762,6 @@ impl App {
                 &[
                     ("账号池刷新间隔（秒）", self.data.refresh.to_string()),
                     ("运行中实例的账号刷新间隔（秒）", self.data.running_interval().to_string()),
-                    (
-                        "更新源（本机目录、共享目录或 HTTPS 地址）",
-                        self.data.updates.source.clone(),
-                    ),
                 ],
             )?,
             "selectFlagged" | "selectUnflagged" if self.page == 4 => {
@@ -2099,14 +2094,12 @@ impl App {
                 };
                 let pool = interval(&v[0], "账号池")?;
                 let running = interval(&v[1], "运行中实例的账号")?;
-                let source = v[2].trim_matches('"').to_owned();
-                crate::update::validate_source(&self.root, &source)?;
                 let form = self.form.as_ref().context("请先打开设置")?;
                 let settings = crate::update::Settings {
-                    source,
+                    install_on_exit: form.install_on_exit,
                     automatic: form.auto_update,
                 };
-                let changed = settings != self.data.updates;
+                let changed = settings.automatic != self.data.updates.automatic;
                 let interval_changed =
                     running != self.data.running_interval() || pool != self.data.refresh;
                 self.data.refresh = pool;

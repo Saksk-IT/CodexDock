@@ -45,7 +45,8 @@ function Invoke-DockApi([string]$Path, [string]$Method='GET', $Data=$null, [stri
     $uri = "https://api.github.com/repos/$DockRepo/$Path"
     if ($Path -eq 'graphql') { $uri = 'https://api.github.com/graphql' }
     $opts = @{ Uri=$uri; Headers=(Get-DockHeaders); Method=$Method; MaximumRedirection=0
-        SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=120; ErrorAction='Stop' }
+        SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=120; ErrorAction='Stop'
+        DisableKeepAlive=$true }
     if ($File) {
         if ($Path -notmatch '^releases/\d+/assets$') { throw '无效的附件地址' }
         $name = [uri]::EscapeDataString([IO.Path]::GetFileName($File))

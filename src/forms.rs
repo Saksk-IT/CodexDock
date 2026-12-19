@@ -3,7 +3,7 @@ use crate::{
     paint::*,
     upstream::{TEST_EFFORTS, TEST_MODELS},
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -76,14 +76,6 @@ pub fn proxy_file(owner: HWND, core: bool) -> Result<Option<PathBuf>> {
     } else {
         (w!("Mihomo / Clash 配置\0*.yaml;*.yml\0\0"), w!("yaml"))
     };
-    Ok(files(owner, None, Some(filter))?.pop())
-}
-
-pub fn update_manifest(owner: HWND) -> Result<Option<PathBuf>> {
-    let filter = (
-        w!("CodexDock 更新清单 (latest.json)\0latest.json\0\0"),
-        w!("json"),
-    );
     Ok(files(owner, None, Some(filter))?.pop())
 }
 
@@ -165,7 +157,6 @@ pub struct Entry {
     hwnd: HWND,
     rect: Rect,
 }
-const QUOTA_OPTIONS_HEIGHT: f32 = 104.;
 pub const AUTH_SIZE: (f32, f32) = (648., 534.);
 pub struct Form {
     pub mail_proxy: Option<(uuid::Uuid, String)>,
@@ -185,6 +176,7 @@ pub struct Form {
     pub taskbar_sessions: bool,
     pub auto_verify: AutoVerify,
     pub auto_update: bool,
+    pub install_on_exit: bool,
     other_prompt: String,
 }
 impl Drop for Form {
@@ -250,6 +242,7 @@ impl Form {
             taskbar_sessions: false,
             auto_verify: AutoVerify::default(),
             auto_update: false,
+            install_on_exit: true,
             other_prompt: String::new(),
         };
         let mut y = if help.is_empty() { 56. } else { 111. };
@@ -261,10 +254,6 @@ impl Form {
             let (left, width) = match (key.0, f.fields.len()) {
                 ("interval", 0) => (26., 256.),
                 ("interval", 1) => (302., 256.),
-                ("interval", 2) => {
-                    y += QUOTA_OPTIONS_HEIGHT;
-                    (26., 408.)
-                }
                 _ => (26., 532.),
             };
             let multi = label.starts_with('*');
@@ -330,7 +319,7 @@ impl Form {
             f.rect.3 += 36.;
         }
         if key.0 == "interval" {
-            f.rect.3 += 132.;
+            f.rect.3 = 531.;
         }
         if matches!(key.0, "mail" | "text" | "files") {
             f.rect = Rect(240., 0., 640., if key.0 == "text" { 472. } else { 403. });
@@ -522,23 +511,6 @@ impl Form {
                 let _ = SetWindowTextW(e.hwnd, w!(""));
             }
         }
-    }
-    pub fn set_update_file(&mut self, file: &Path) -> Result<()> {
-        ensure!(self.key.0 == "interval", "请先打开设置");
-        ensure!(
-            file.is_absolute()
-                && file
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("latest.json")),
-            "请选择更新目录中的 latest.json"
-        );
-        let source = file
-            .parent()
-            .and_then(Path::to_str)
-            .context("无法识别更新目录")?;
-        unsafe { SetWindowTextW(self.fields[2].hwnd, &HSTRING::from(source))? };
-        self.error.clear();
-        Ok(())
     }
     pub fn values(&self) -> Result<Vec<String>> {
         let mut values = Vec::new();
@@ -823,57 +795,72 @@ impl Form {
                 c.t(x + left + 26., y + 245., 222., label, 13, INK, true);
                 c.hit(Rect(x + left + 22., y + 243., 160., 31.), action);
             }
-            let update_y = y + QUOTA_OPTIONS_HEIGHT;
-            let opt = ("autoUpdate", 0);
+            c.fill(Rect(x + 26., y + 281., 532., 111.), BG, 9.);
+            c.t(
+                x + 39.,
+                y + 289.,
+                340.,
+                concat!(
+                    "CodexDock  v",
+                    env!("CARGO_PKG_VERSION"),
+                    "    ·    GitHub Releases"
+                ),
+                14,
+                INK,
+                true,
+            );
             c.button(
-                Rect(x + 444., update_y + 211., 114., 34.),
-                "选择更新清单",
-                ("updateFile", 0),
+                Rect(x + 429., y + 290., 116., 31.),
+                "查看更新日志",
+                ("releaseNotes", 0),
                 0,
             );
+            let latest = updater.latest.as_deref().unwrap_or("未获取");
+            let checked = updater.checked.as_deref().unwrap_or("尚未检查");
             c.t(
-                x + 26.,
-                update_y + 256.,
-                532.,
-                "局域网可粘贴共享路径，或选择共享目录中的 latest.json。留空只检查本机。",
+                x + 39.,
+                y + 319.,
+                493.,
+                &format!("最新版本　{latest}　　　 上次检查　{checked}"),
                 12,
                 SUB,
                 false,
             );
-            crate::view::check(c, x + 27., update_y + 296., self.auto_update, opt);
-            c.t(
-                x + 53.,
-                update_y + 291.,
-                500.,
-                "自动更新，启动时和每小时检查，退出时安装",
-                13,
-                INK,
-                true,
-            );
-            c.hit(Rect(x + 50., update_y + 287., 352., 31.), opt);
-            c.fill(Rect(x + 26., update_y + 328., 532., 57.), BG, 8.);
-            c.t(
-                x + 39.,
-                update_y + 331.,
-                500.,
-                concat!("CodexDock  v", env!("CARGO_PKG_VERSION")),
-                13,
-                INK,
-                true,
-            );
-            c.t(
-                x + 39.,
-                update_y + 354.,
-                508.,
-                if updater.status.is_empty() {
-                    "可手动检查更新"
-                } else {
-                    &updater.status
-                },
-                12,
-                SUB,
-                false,
-            );
+            let status = if updater.status.is_empty() {
+                "可手动检查，下载后将验证签名和文件"
+            } else {
+                &updater.status
+            };
+            c.t(x + 39., y + 347., 500., status, 13, INK, false);
+            if let Some(percent) = updater.percent {
+                c.fill(Rect(x + 39., y + 379., 504., 4.), LINE, 2.);
+                if percent > 0 {
+                    c.fill(
+                        Rect(x + 39., y + 379., 504. * percent as f32 / 100., 4.),
+                        BLUE,
+                        2.,
+                    );
+                }
+            }
+            for (left, enabled, key, text) in [
+                (
+                    27.,
+                    self.auto_update,
+                    "autoUpdate",
+                    "启动时及每小时自动检查并下载",
+                ),
+                (
+                    303.,
+                    self.install_on_exit,
+                    "installOnExit",
+                    "自动更新时，彻底退出后安装",
+                ),
+            ] {
+                let action = (key, 0);
+                crate::view::check(c, x + left, y + 408., enabled, action);
+                c.t(x + left + 26., y + 403., 230., text, 13, INK, true);
+                c.hit(Rect(x + left + 22., y + 401., 210., 31.), action);
+            }
             let (label, key) = if updater.ready() {
                 ("重启并更新", "restartUpdate")
             } else {
