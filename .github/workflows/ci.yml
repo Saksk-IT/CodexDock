@@ -49,5 +49,10 @@ jobs:
         run: cargo test --locked
       - name: Release tests (temporary keys)
         run: cargo test --locked --example publish
-      - name: Build unsigned executable
-        run: cargo build --locked --release
+      - name: Build and check unsigned executable
+        run: |
+          . ./scripts/release-common.ps1
+          Invoke-DockReleaseBuild
+          $binary = Get-Item -LiteralPath target/release/codexdock.exe
+          Assert-DockBuildPaths ([IO.File]::ReadAllBytes($binary.FullName))
+          if ($binary.VersionInfo.ProductVersion -ne (Get-DockVersion)) { throw 'Version mismatch' }

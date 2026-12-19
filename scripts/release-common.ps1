@@ -12,6 +12,29 @@ function Invoke-DockCargo {
     if ($LASTEXITCODE) { throw "Cargo $($args[0]) 失败" }
 }
 
+function Invoke-DockReleaseBuild {
+    # Rust panic locations may otherwise expose absolute cargo registry paths.
+    # Unit separators keep the complete prefix together even with spaces in it.
+    $savedFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    try {
+        $flags = foreach ($prefix in @($env:USERPROFILE,$DockRoot,$env:CARGO_HOME)) {
+            if ($prefix) {
+                "--remap-path-prefix=$prefix=/build"
+                "--remap-path-prefix=$($prefix.Replace('\','/'))=/build"
+            }
+        }
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+        Invoke-DockCargo build --release --locked
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $savedFlags
+    }
+}
+
+function Assert-DockBuildPaths([byte[]]$Bytes) {
+    $text = [Text.Encoding]::ASCII.GetString($Bytes).Replace([string][char]0,'')
+    if ($text -match '[a-z]:[\\/]Users[\\/]') { throw '构建产物中发现个人目录，已停止签名' }
+}
+
 function Get-DockTag([string]$Tag) {
     $line = Invoke-DockGit ls-remote --tags origin "refs/tags/$Tag"
     if ($line) { $line.Split()[0] }

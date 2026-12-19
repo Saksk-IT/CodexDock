@@ -10,6 +10,17 @@ foreach ($file in Get-ChildItem -Path "$PSScriptRoot/*.ps1","$DockRoot/release.p
 $version = Get-DockVersion
 if (!(Test-Path -LiteralPath "docs/releases/$version.md")) { throw "缺少 $version 发布说明" }
 
+Assert-DockBuildPaths ([Text.Encoding]::ASCII.GetBytes('MZ /build/cargo/registry'))
+foreach ($encoding in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
+    $fixture = 'MZ ' + 'X:' + '\Users\Example\cargo\registry'
+    try {
+        Assert-DockBuildPaths ($encoding.GetBytes($fixture))
+        throw 'Did not reject an embedded home directory'
+    } catch {
+        if ($_.Exception.Message -notlike '*个人目录*') { throw }
+    }
+}
+
 # In-memory GitHub transport. Never sign, push or call GitHub in this test.
 $expected = @(
     [pscustomobject]@{Name='package.exe';Path='package.exe';Digest='sha256:aaa';Size=4}

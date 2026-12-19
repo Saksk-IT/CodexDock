@@ -54,11 +54,12 @@ if (Test-Path -LiteralPath $receipt) {
         throw '上次构建记录与当前提交或产物不一致，请保留原件并核对'
     }
 } else {
-    Invoke-DockCargo build --release --locked
+    Invoke-DockReleaseBuild
     $info = (Get-Item -LiteralPath $binary).VersionInfo
     if ($info.ProductName -ne 'CodexDock' -or $info.ProductVersion -ne $version) {
         throw '构建产物与 Cargo.toml 不一致'
     }
+    Assert-DockBuildPaths ([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $binary).Path))
     @{commit=$sha;hash=(Get-FileHash -LiteralPath $binary).Hash} |
         ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8
 }
