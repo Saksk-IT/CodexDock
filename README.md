@@ -1,14 +1,14 @@
 # CodexDock
 
-CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项目会话恢复和授权便携粘贴板。[macOS Apple Silicon 预览版](docs/macOS.md) 支持独立实例、ChatGPT 和 Codex 桌面启动、CLI 会话恢复及 Skydive 目录检查。
+CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项目会话恢复和授权便携粘贴板。[macOS Apple Silicon](docs/macOS.md) 支持独立实例、ChatGPT 和 Codex 桌面启动、CLI 会话恢复及 Skydive 目录检查。
 
 [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
-## macOS 预览版
+## macOS · Apple Silicon
 
-使用 M 系列芯片的 Mac 可从 [macOS CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/macos.yml) 成功的推送记录下载 `CodexDock-macos-arm64`。预览包采用临时签名，尚未经过 Apple 公证。[安装、构建与路径说明](docs/macOS.md)列出了功能范围和首次启动步骤。下文介绍 Windows 正式版。
+使用 M 系列芯片的 Mac 可从 [macOS CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/macos.yml) 成功的推送记录下载 `CodexDock-macos-arm64`。CI 构建采用本机签名，正式分发需经过 Developer ID 签名和 Apple 公证。[安装、构建与路径说明](docs/macOS.md)列出了功能范围和首次启动步骤。下文介绍 Windows 正式版。
 
 ## Windows 特色功能
 

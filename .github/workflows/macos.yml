@@ -45,8 +45,8 @@ jobs:
         with:
           name: CodexDock-macos-arm64
           path: |
-            dist/CodexDock-macos-arm64-*-preview.zip
-            dist/CodexDock-macos-arm64-*-preview.zip.sha256
+            dist/CodexDock-macos-arm64-*.zip
+            dist/CodexDock-macos-arm64-*.zip.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

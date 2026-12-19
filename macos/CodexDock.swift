@@ -32,7 +32,8 @@ struct DockApp: App {
                     workspace.run()
                 }
         }
-        .defaultSize(width: 940, height: 620)
+        .defaultSize(width: 1000, height: 700)
+        .windowToolbarStyle(.unified)
         Settings { ClientSettings(workspace: workspace) }
     }
 }
@@ -41,8 +42,45 @@ struct Dashboard: View {
     @ObservedObject var workspace: Workspace
     @State private var editor: Draft?
 
+    @AppStorage("showSidebar") private var showSidebar = true
+
     var body: some View {
-        NavigationSplitView {
+        // One window-wide toolbar and one split divider. A separate titlebar
+        // separator can drift from the sidebar when resizing or changing scale.
+        HSplitView {
+            if showSidebar {
+                sidebar.frame(minWidth: 184, idealWidth: 224, maxWidth: 300)
+            }
+            detail.frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 800, minHeight: 540)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button { showSidebar.toggle() } label: {
+                    Label("显示或隐藏侧栏", systemImage: "sidebar.left")
+                }.keyboardShortcut("s", modifiers: [.control, .command])
+            }
+            ToolbarItemGroup {
+                if workspace.busy { ProgressView().controlSize(.small) }
+                SettingsLink { Label("设置", systemImage: "gearshape") }
+                Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r").disabled(workspace.busy)
+            }
+        }
+        .sheet(item: $editor) { draft in
+            InstanceEditor(draft: draft, existing: workspace.state?.instances ?? []) { arguments in
+                editor = nil
+                workspace.run(arguments)
+            }
+        }
+        .alert("操作未完成", isPresented: Binding(
+            get: { workspace.error != nil },
+            set: { if !$0 { workspace.error = nil } }
+        )) { Button("好", role: .cancel) {} } message: { Text(workspace.error ?? "") }
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
             List(selection: $workspace.selection) {
                 Section("我的实例") {
                     ForEach(workspace.state?.instances ?? []) { item in
@@ -59,8 +97,9 @@ struct Dashboard: View {
                     }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 222, max: 300)
-            .safeAreaInset(edge: .bottom) {
+            .listStyle(.sidebar)
+            Divider()
+            HStack {
                 Button { editor = Draft() } label: {
                     Label("新建实例", systemImage: "plus.circle")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,7 +107,10 @@ struct Dashboard: View {
                 .buttonStyle(.plain).keyboardShortcut("n")
                 .padding(16).disabled(workspace.busy)
             }
-        } detail: {
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
             if let item = workspace.current, let state = workspace.state {
                 InstanceView(workspace: workspace, state: state, item: item) {
                     editor = Draft(item)
@@ -84,24 +126,6 @@ struct Dashboard: View {
                     Button("新建实例") { editor = Draft() }.buttonStyle(.borderedProminent)
                 }
             }
-        }
-        .frame(minWidth: 770, minHeight: 530)
-        .toolbar {
-            if workspace.busy { ProgressView().controlSize(.small) }
-            SettingsLink { Label("客户端路径", systemImage: "gearshape") }
-            Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
-                .keyboardShortcut("r").disabled(workspace.busy)
-        }
-        .sheet(item: $editor) { draft in
-            InstanceEditor(draft: draft, existing: workspace.state?.instances ?? []) { arguments in
-                editor = nil
-                workspace.run(arguments)
-            }
-        }
-        .alert("操作未完成", isPresented: Binding(
-            get: { workspace.error != nil },
-            set: { if !$0 { workspace.error = nil } }
-        )) { Button("好", role: .cancel) {} } message: { Text(workspace.error ?? "") }
     }
 }
 
@@ -172,7 +196,7 @@ private struct PathRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(title).frame(width: 72, alignment: .leading)
+            Text(title).frame(width: 72, alignment: .leading).fixedSize()
             if let path {
                 Text((path as NSString).abbreviatingWithTildeInPath)
                     .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
@@ -181,8 +205,9 @@ private struct PathRow: View {
                 let available = FileManager.default.fileExists(atPath: path)
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                } label: { Image(systemName: "arrow.up.forward.square") }
-                    .buttonStyle(.borderless).disabled(!available)
+                } label: { Image(systemName: "arrow.up.forward.square").frame(width: 22, height: 22).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).disabled(!available)
+                    .accessibilityLabel("在访达中显示\(title)")
                     .help(available ? "在访达中显示" : "首次启动时创建目录")
             } else {
                 Text(error ?? "未找到").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

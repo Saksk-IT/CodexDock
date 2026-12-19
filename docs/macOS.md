@@ -1,16 +1,16 @@
-# CodexDock for macOS · Apple Silicon 预览版
+# CodexDock for macOS · Apple Silicon
 
 [返回首页](../README.md) · [macOS 构建记录](https://github.com/Saksk-IT/CodexDock/actions/workflows/macos.yml) · [Windows 使用手册](使用手册.md)
 
 适用于 **M 系列 Mac，macOS 14 或更高版本**。工作台和启动程序都使用原生 arm64。请自行安装含 Codex 的 ChatGPT 桌面应用、旧版 Codex 桌面应用或 Codex CLI。只使用终端时可以单独安装 CLI。
 
-预览版支持新建和编辑实例、选择项目、启动和定位桌面窗口、打开系统终端以及使用 `codex resume` 选择历史会话。登录由官方客户端完成。Windows 版的账号库、内置授权窗口、额度监控、自动换号恢复、代理管理和自动更新尚未移植。Intel 和通用二进制包不在本次构建范围内。
+应用支持新建和编辑实例、选择项目、启动和定位桌面窗口、打开系统终端以及使用 `codex resume` 选择历史会话。登录由官方客户端完成。Windows 版的账号库、内置授权窗口、额度监控、自动换号恢复、代理管理和自动更新尚未移植。Intel 和通用二进制包不在本次构建范围内。
 
 ## 安装和第一次启动
 
 1. 登录 GitHub，在 [macOS CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/macos.yml) 中选择所需分支上成功的 **push** 记录。下载 **Artifacts** 中的 `CodexDock-macos-arm64`。构建产物保留 14 天。
-2. 解开 GitHub 外层压缩包。保留内层 ZIP 和旁边的校验文件，在该目录执行 `shasum -a 256 -c CodexDock-macos-arm64-*-preview.zip.sha256`。校验通过后，使用访达解开内层 ZIP，把 `CodexDock.app` 移入“应用程序”。
-3. 预览包只使用 ad hoc 临时签名，没有 Developer ID 签名或 Apple 公证。若系统拦截首次打开，请先核实来源，参阅 [Apple 的安全打开指引](https://support.apple.com/zh-cn/102445)，也可在自己的 Mac 上从源码构建。
+2. 解开 GitHub 外层压缩包。保留内层 ZIP 和旁边的校验文件，在该目录执行 `shasum -a 256 -c CodexDock-macos-arm64-*.zip.sha256`。校验通过后，使用访达解开内层 ZIP，把 `CodexDock.app` 移入“应用程序”。
+3. CI 包只使用 ad hoc 临时签名，没有 Developer ID 签名或 Apple 公证。若系统拦截首次打开，请先核实来源，参阅 [Apple 的安全打开指引](https://support.apple.com/zh-cn/102445)，也可在自己的 Mac 上从源码构建。
 4. 点击 **新建实例**，填写名称并按需选择项目。选择 **启动桌面版** 或 **启动 CLI**，在新窗口登录。不同账号请逐个完成登录。再次打开工作台时，用 **显示窗口** 定位运行中的实例，用 **⌘R** 刷新。
 5. 点击 **恢复会话** 会在系统终端为当前实例运行 `codex resume`。它使用该实例的工作目录和登录状态。关闭工作台后，已经打开的客户端可以继续运行。
 
@@ -48,6 +48,8 @@ cargo test --locked --target aarch64-apple-darwin
 bash scripts/build-macos.sh
 ```
 
-脚本从 Cargo.toml 读取版本，在 `dist/` 生成 `CodexDock-macos-arm64-<版本>-preview.zip` 和 `.sha256`。它会运行 [解压后验收](../scripts/test-macos.sh)，核对两个 Mach-O 的架构、签名、空工作台和双实例界面、CLI 启动与恢复。Rust 测试还会用本地临时应用验证 LaunchServices 双实例分发。测试使用临时目录和模拟客户端，无须真实登录。构建不会上传正式版或改动 Windows 更新清单。
+脚本从 Cargo.toml 读取版本，在 `dist/` 生成 `CodexDock-macos-arm64-<版本>.zip` 和 `.sha256`。它会运行 [解压后验收](../scripts/test-macos.sh)，核对两个 Mach-O 的架构、签名、空工作台和双实例界面、CLI 启动与恢复。Rust 测试还会用本地临时应用验证 LaunchServices 双实例分发。测试使用临时目录和模拟客户端，无须真实登录。构建不会上传正式版或改动 Windows 更新清单。
 
-CI 在 macOS 15 和 26 的 Apple Silicon 运行器上分别构建并验收，只上传 macOS 15 构建的预览包。若要复核真实客户端，请保留原有窗口，新建两个测试实例，分别启动并登录，确认各自的工作目录、窗口切换及重开后的会话归属。可用 Skydive 时依次从两个实例的侧栏打开，核对任务历史。测试后从对应客户端退出，保留需要的资料。
+对外分发时，在持有 Developer ID Application 证书的 Mac 上设置 `MACOS_SIGN_IDENTITY` 和已配置的钥匙串公证配置名 `MACOS_NOTARY_PROFILE`，运行 `bash scripts/build-macos.sh --distribution`。脚本为两个程序启用强化运行时和安全时间戳，先验收再提交 Apple 公证，装订票据并运行 Gatekeeper 检查。任何步骤失败都会中止，不能用默认 CI 构建替代正式分发包。脚本不会创建 GitHub Release。
+
+CI 在 macOS 15 和 26 的 Apple Silicon 运行器上分别构建并验收，只上传 macOS 15 构建的应用包。若要复核真实客户端，请保留原有窗口，新建两个测试实例，分别启动并登录，确认各自的工作目录、窗口切换及重开后的会话归属。可用 Skydive 时依次从两个实例的侧栏打开，核对任务历史。测试后从对应客户端退出，保留需要的资料。

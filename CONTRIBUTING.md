@@ -4,7 +4,7 @@
 
 ## macOS · Apple Silicon
 
-在 M 系列 Mac 上安装 Xcode 命令行工具和稳定版 Rust，运行 `rustup target add aarch64-apple-darwin` 和 `bash scripts/build-macos.sh`。完整应用包包含 SwiftUI 工作台和 Rust 启动程序。直接使用 Cargo 只构建后者。[macOS 指南](docs/macOS.md)列出了测试命令、目录规则和预览包验收步骤。
+在 M 系列 Mac 上安装 Xcode 命令行工具和稳定版 Rust，运行 `rustup target add aarch64-apple-darwin` 和 `bash scripts/build-macos.sh`。完整应用包包含 SwiftUI 工作台和 Rust 启动程序。直接使用 Cargo 只构建后者。[macOS 指南](docs/macOS.md)列出了测试命令、目录规则和应用包验收步骤。
 
 ## Windows x64
 

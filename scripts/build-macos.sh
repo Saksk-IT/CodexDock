@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build a local Apple Silicon preview. This never reads distribution keys or publishes.
+# CI and local builds are ad hoc signed. Distribution explicitly requires both
+# a Developer ID identity and a notarytool profile on the maintainer's Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || {
@@ -12,7 +13,19 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-archive="CodexDock-macos-arm64-$version-preview.zip"
+archive="CodexDock-macos-arm64-$version.zip"
+distribution=false
+case "${1-}" in
+    '') ;;
+    --distribution)
+        : "${MACOS_SIGN_IDENTITY:?Set a Developer ID Application identity}"
+        : "${MACOS_NOTARY_PROFILE:?Set the notarytool keychain profile}"
+        [[ "$MACOS_SIGN_IDENTITY" == "Developer ID Application: "* ]]
+        distribution=true
+        ;;
+    *) echo 'Usage: bash scripts/build-macos.sh [--distribution]' >&2; exit 1 ;;
+esac
+[[ $# -le 1 ]]
 mkdir -p dist "$CARGO_TARGET_DIR"
 stage=$(mktemp -d "$CARGO_TARGET_DIR/codexdock-mac.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
@@ -38,9 +51,21 @@ for size in 16 32 128 256 512; do
     sips -z "$((size*2))" "$((size*2))" assets/logo.png --out "$icon@2x.png" >/dev/null
 done
 iconutil -c icns "$stage/CodexDock.iconset" -o "$contents/Resources/CodexDock.icns"
-codesign --force --sign - --timestamp=none "$contents/Helpers/codexdock"
-codesign --force --sign - --timestamp=none "$app"
+sign=(--force --options runtime --sign - --timestamp=none)
+if $distribution; then
+    sign=(--force --options runtime --sign "$MACOS_SIGN_IDENTITY" --timestamp)
+fi
+codesign "${sign[@]}" "$contents/Helpers/codexdock"
+codesign "${sign[@]}" "$app"
 codesign --verify --strict --deep "$app"
+if $distribution; then
+    ditto -c -k --keepParent "$app" "$stage/submit.zip"
+    bash scripts/test-macos.sh "$stage/submit.zip"
+    xcrun notarytool submit "$stage/submit.zip" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    spctl --assess --type execute --verbose "$app"
+fi
 ditto -c -k --keepParent "$app" "$stage/$archive"
 bash scripts/test-macos.sh "$stage/$archive"
 mv -f "$stage/$archive" "dist/$archive"
