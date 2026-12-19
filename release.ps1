@@ -1,44 +1,97 @@
-param(
-    [string]$Directory = (Join-Path $env:LOCALAPPDATA 'CodexDock\releases'),
-    [string]$ShareDirectory,
-    [switch]$RememberShare,
-    [switch]$LocalOnly
-)
-$ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
-$releaseDir = [System.IO.Path]::GetFullPath($Directory)
-$shareFile = Join-Path $env:LOCALAPPDATA 'CodexDockPublisher\share.txt'
-if ($RememberShare -and [string]::IsNullOrWhiteSpace($ShareDirectory)) {
-    throw 'Specify -ShareDirectory with -RememberShare.'
+#requires -Version 7.2
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$FromVersion)
+. "$PSScriptRoot/scripts/release-common.ps1"
+Set-Location -LiteralPath $DockRoot
+Assert-DockOrigin
+Assert-DockClean
+if ((Invoke-DockGit branch --show-current) -ne 'main') { throw '只能在 main 发布' }
+Invoke-DockGit fetch origin --prune --tags
+$sha = Invoke-DockGit rev-parse HEAD
+if ($sha -ne (Invoke-DockGit rev-parse origin/main)) { throw 'main 与远端不一致' }
+$version = Get-DockVersion
+$tag = "v$version"
+$local = Join-Path $env:LOCALAPPDATA 'CodexDock/releases'
+if ([version]$version -le [version]$FromVersion -or
+    !(Test-Path -LiteralPath "$local/CodexDock-windows-x86_64-$FromVersion.exe" -PathType Leaf)) {
+    throw '请指定本机已有的上一正式版用于升级验收'
 }
-if ($LocalOnly -and ($ShareDirectory -or $PSBoundParameters.ContainsKey('Directory'))) {
-    throw 'Use -LocalOnly without -ShareDirectory or -Directory.'
+$notes = Get-Content -Raw -LiteralPath "docs/releases/$version.md"
+if (!$notes.Trim()) { throw '请先提交本版更新说明' }
+$latest = Invoke-DockApi 'releases/latest'
+$release = Get-DockRelease $tag
+$target = Get-DockTag $tag
+if ($target -and $target -ne $sha) { throw "远端 $tag 已指向其他提交" }
+if ($latest.tag_name -notin @("v$FromVersion",$tag)) { throw "最新正式版已变化 $($latest.tag_name)" }
+if ($release -and !$release.draft) {
+    if ($target -ne $sha) { throw '已发布标签与源代码不一致' }
+    & "$PSScriptRoot/scripts/verify-release.ps1" -FromVersion $FromVersion
+    return
 }
-# An explicit -Directory keeps the original single-destination behaviour.
-if (!$LocalOnly -and !$PSBoundParameters.ContainsKey('Directory') -and
-    !$PSBoundParameters.ContainsKey('ShareDirectory') -and (Test-Path -LiteralPath $shareFile)) {
-    $ShareDirectory = [System.IO.File]::ReadAllText($shareFile).Trim()
+if ($release -and ($release.target_commitish -ne $sha -or $release.prerelease)) {
+    throw '同版本草稿的目标提交或发布类型不符'
 }
-$destinations = @($releaseDir)
-if ($ShareDirectory) {
-    if ($ShareDirectory -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\?.][^\\]*\\[^\\]+)' -or
-        $ShareDirectory -match '[\r\n]') {
-        throw 'Use an absolute Windows or UNC path for -ShareDirectory.'
+if (!(Test-Path -LiteralPath "$env:LOCALAPPDATA/CodexDockPublisher/signing-key.dpapi" -PathType Leaf)) {
+    throw '请在持有原签名密钥的 Windows 用户下发版'
+}
+$prior = Get-DockAssets $local $FromVersion | Where-Object Name -like '*.exe'
+$previous = $latest.assets | Where-Object name -ceq $prior.Name
+if (!$previous -or $previous.digest -ne $prior.Digest -or $previous.size -ne $prior.Size) {
+    throw '用于升级验收的历史 EXE 与 GitHub 不符'
+}
+Invoke-DockCargo test --locked
+Invoke-DockCargo test --locked --example publish
+Wait-DockChecks $sha main
+Assert-DockClean
+if ((Get-DockRemoteHead main) -ne $sha) { throw 'main 已变化，请先同步并复测' }
+
+# A retry reuses the exact same signed build. Never replace a released version.
+$binary = 'target/release/codexdock.exe'
+$receipt = "target/release/dock-$version.json"
+if (Test-Path -LiteralPath $receipt) {
+    $saved = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+    if ($saved.commit -ne $sha -or $saved.hash -ne (Get-FileHash -LiteralPath $binary).Hash) {
+        throw '上次构建记录与当前提交或产物不一致，请保留原件并核对'
     }
-    $ShareDirectory = [System.IO.Path]::GetFullPath($ShareDirectory)
-    $destinations += $ShareDirectory
+} else {
+    Invoke-DockReleaseBuild
+    $info = (Get-Item -LiteralPath $binary).VersionInfo
+    if ($info.ProductName -ne 'CodexDock' -or $info.ProductVersion -ne $version) {
+        throw '构建产物与 Cargo.toml 不一致'
+    }
+    Assert-DockBuildPaths ([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $binary).Path))
+    @{commit=$sha;hash=(Get-FileHash -LiteralPath $binary).Hash} |
+        ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8
 }
-& "$PSScriptRoot\dev.ps1" build --release --locked
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$version = (Select-String -LiteralPath 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-$binary = Get-Item -LiteralPath 'target\release\codexdock.exe'
-if ($binary.VersionInfo.ProductName -ne 'CodexDock' -or $binary.VersionInfo.ProductVersion -ne $version) {
-    throw 'Release binary does not match Cargo.toml'
+Assert-DockClean
+if ((Invoke-DockGit rev-parse HEAD) -ne $sha) { throw '构建期间提交已变化' }
+$current = Get-Content -Raw -LiteralPath "$local/latest.json" | ConvertFrom-Json
+if ($current.version -ne $version) { Invoke-DockCargo run --locked --example publish '--' publish }
+Test-DockPackage $local
+$expected = @(Get-DockAssets $local $version)
+if (!$release) {
+    try {
+        $release = Invoke-DockApi releases POST @{
+            tag_name=$tag;target_commitish=$sha;draft=$true;prerelease=$false
+            name="CodexDock $tag";body=$notes
+        }
+    } catch {
+        $release = Get-DockRelease $tag
+        if (!$release -or !$release.draft -or $release.target_commitish -ne $sha) { throw }
+    }
 }
-& "$PSScriptRoot\dev.ps1" run --locked --example publish '--' publish @destinations
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-if ($RememberShare) {
-    [System.IO.File]::WriteAllText($shareFile, $ShareDirectory)
-    Write-Host "Saved additional release folder: $ShareDirectory"
+$release = Send-DockAssets $release $expected
+if (!$release.draft -or $release.target_commitish -ne $sha -or
+    (Get-DockRemoteHead main) -ne $sha -or (Invoke-DockApi 'releases/latest').tag_name -ne "v$FromVersion") {
+    throw '草稿或主分支已发生变化，请先核对'
 }
-exit 0
+if (!$target) { Invoke-DockGit push origin "${sha}:refs/tags/$tag" }
+if ((Get-DockTag $tag) -ne $sha) { throw '标签校验失败' }
+Invoke-DockGit fetch origin tag $tag
+try {
+    Invoke-DockApi "releases/$($release.id)" PATCH @{draft=$false;prerelease=$false;make_latest='true'} | Out-Null
+} catch {
+    $published = Invoke-DockApi "releases/$($release.id)"
+    if ($published.draft) { throw }
+}
+& "$PSScriptRoot/scripts/verify-release.ps1" -FromVersion $FromVersion

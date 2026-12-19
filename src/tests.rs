@@ -347,7 +347,9 @@ fn native_window_and_controls() {
         let previous = SelectObject(dc, bitmap);
         a.canvas.bind_test_dc(dc).unwrap();
         let snapshot = |a: &mut app::App, name: &str| {
-            a.draw().unwrap();
+            if name != "authorization" {
+                a.draw().unwrap();
+            }
             let _ = GdiFlush();
             let pixels = std::slice::from_raw_parts(data.cast::<u8>(), 1120 * 768 * 4);
             assert!(pixels
@@ -356,7 +358,20 @@ fn native_window_and_controls() {
                 .iter()
                 .any(|c| c[2] < 60 && c[0] > 160));
             if let Ok(path) = std::env::var("CODEXDOCK_TEST_IMAGES") {
-                std::fs::write(PathBuf::from(path).join(format!("{name}.bgra")), pixels).unwrap()
+                let output = PathBuf::from(path).join(format!("{name}.bgra"));
+                if name == "authorization" {
+                    let (w, h) = forms::AUTH_SIZE;
+                    let panel: Vec<_> = pixels
+                        .as_chunks::<{ 1120 * 4 }>()
+                        .0
+                        .iter()
+                        .take(h as usize)
+                        .flat_map(|row| row[..w as usize * 4].iter().copied())
+                        .collect();
+                    std::fs::write(output, panel).unwrap();
+                } else {
+                    std::fs::write(output, pixels).unwrap();
+                }
             }
         };
         snapshot(&mut a, "empty");
@@ -415,7 +430,7 @@ fn native_window_and_controls() {
         let retry = ("retryFailed", 0);
         let imported = ("verifyImported", 0);
         let form = a.form.as_ref().unwrap();
-        assert_eq!(form.values().unwrap(), ["120", "60", ""]);
+        assert_eq!(form.values().unwrap(), ["120", "60"]);
         assert!(!form.taskbar_quota && !form.taskbar_sessions && form.auto_update);
         assert!(form.auto_verify.retry_failed && form.auto_verify.verify_imported);
         for (x, action) in [
@@ -485,15 +500,12 @@ fn native_window_and_controls() {
         snapshot(&mut a, "update-settings");
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "exportLog"));
         assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
-        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "updateFile"));
-        let form = a.form.as_mut().unwrap();
-        let source = std::path::Path::new(r"\\server\共享\CodexDockUpdates");
-        assert!(form.set_update_file(&source.join("accounts.json")).is_err());
-        form.set_update_file(&source.join("latest.json")).unwrap();
-        assert_eq!(
-            form.values().unwrap(),
-            ["120", "60", source.to_str().unwrap()]
-        );
+        assert!(!a.canvas.hits.iter().any(|(_, k)| k.0 == "updateFile"));
+        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "releaseNotes"));
+        assert_eq!(a.form.as_ref().unwrap().values().unwrap(), ["120", "60"]);
+        assert!(a.form.as_ref().unwrap().install_on_exit);
+        a.click_visible(("installOnExit", 0));
+        assert!(!a.form.as_ref().unwrap().install_on_exit);
         let pool = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
         let running = FindWindowExW(hwnd, pool, w!("Edit"), None).unwrap();
         SetWindowTextW(pool, w!("86401")).unwrap();
@@ -505,7 +517,6 @@ fn native_window_and_controls() {
         assert!(a.form.as_ref().unwrap().error.contains("运行中"));
         assert_eq!((a.data.refresh, a.data.running_interval()), (120, 60));
         SetWindowTextW(running, w!("30")).unwrap();
-        assert!(a.data.updates.source.is_empty());
         a.act(quota);
         a.act(("autoUpdate", 0));
         a.act(("submit", 0));
@@ -513,10 +524,7 @@ fn native_window_and_controls() {
         assert!(!saved.taskbar_quota && saved.updates.automatic);
         assert!(!saved.taskbar_sessions && !saved.needs_desktop_link(0));
         assert_eq!((saved.refresh, saved.running_interval()), (180, 30));
-        assert_eq!(saved.updates.source, source.to_str().unwrap());
-        // Restore the offline test source before any background checks run.
-        a.data.updates.source.clear();
-        Store::open(&t.0).unwrap().save(&a.data).unwrap();
+        assert!(!saved.updates.install_on_exit);
         a.act(("add", 0));
         snapshot(&mut a, "add");
         a.act(("files", 0));
@@ -854,10 +862,24 @@ fn native_window_and_controls() {
         assert!(a.form.is_none());
         // Exercise real non-client layout and command dispatch on the hidden test HWND.
         SetWindowPos(hwnd, None, 60, 60, 1120, 768, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
-        assert_eq!(size(hwnd).unwrap(), (1120, 768));
+        // Windows caps a resizable HWND on small displays (including hosted CI).
+        // The fixture above renders at design size, but hit tests use client pixels.
+        let (width, height) = size(hwnd).unwrap();
+        assert!((940..=1120).contains(&width) && (615..=768).contains(&height));
         snapshot(&mut a, "frame");
+        a.canvas = paint::Canvas::create(hwnd, width, height).unwrap();
+        a.draw().unwrap();
+        let scale = a.canvas.scale;
+        let left = a.canvas.left;
+        let client = |x: i32, y: i32| {
+            (
+                ((x as f32 + left) * scale).round() as i32,
+                (y as f32 * scale).round() as i32,
+            )
+        };
         APP.with(|cell| *cell.borrow_mut() = Some(a));
         let screen = |x: i32, y: i32| {
+            let (x, y) = client(x, y);
             let mut p = POINT { x, y };
             assert!(ClientToScreen(hwnd, &mut p).as_bool());
             LPARAM(((p.y as isize) << 16) | (p.x as u16 as isize))
@@ -875,7 +897,8 @@ fn native_window_and_controls() {
             assert_eq!(actual.0 as u32, part, "point {x}, {y}");
         }
         for (x, cmd) in [(1017, SC_MINIMIZE), (1054, SC_MAXIMIZE), (1091, SC_CLOSE)] {
-            let lp = LPARAM((29 << 16) | x as isize);
+            let (px, py) = client(x, 29);
+            let lp = LPARAM(((py as isize) << 16) | px as isize);
             if cmd == SC_MAXIMIZE {
                 SendMessageW(
                     hwnd,

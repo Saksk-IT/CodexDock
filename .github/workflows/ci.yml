@@ -1,0 +1,58 @@
+name: Windows CI
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: ${{ github.event_name == 'pull_request' && 'Windows checks' || 'Windows build' }}
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust and MinGW
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu' >> $env:GITHUB_ENV
+          if (Test-Path C:\mingw64\bin\windres.exe) {
+            'C:\mingw64\bin' >> $env:GITHUB_PATH
+          } else {
+            Get-Command gcc.exe, windres.exe -ErrorAction Stop
+          }
+      - name: Task handoff between two clones
+        run: ./scripts/test-workflow.ps1
+      - name: Release integrity and retry
+        run: ./scripts/test-release.ps1
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Locked dependencies
+        run: cargo metadata --locked --format-version 1 > $null
+      - name: Lints
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Application tests
+        run: cargo test --locked
+      - name: Release tests (temporary keys)
+        run: cargo test --locked --example publish
+      - name: Build and check unsigned executable
+        run: |
+          . ./scripts/release-common.ps1
+          Invoke-DockReleaseBuild
+          $binary = Get-Item -LiteralPath target/release/codexdock.exe
+          Assert-DockBuildPaths ([IO.File]::ReadAllBytes($binary.FullName))
+          if ($binary.VersionInfo.ProductVersion -ne (Get-DockVersion)) { throw 'Version mismatch' }

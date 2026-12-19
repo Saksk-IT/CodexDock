@@ -1,0 +1,17 @@
+name: 故障报告
+description: 报告可以复现的问题
+labels: ["bug", "状态/待开发"]
+body:
+  - type: markdown
+    attributes:
+      value: 这是公开仓库。请勿上传账号、导出 JSON、代理配置、令牌、个人路径或未脱敏的日志和截图。
+  - type: input
+    id: version
+    attributes:
+      label: CodexDock 与 Windows 版本
+  - type: textarea
+    id: details
+    attributes:
+      label: 复现步骤、期望结果与实际结果
+    validations:
+      required: true

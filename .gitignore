@@ -6,3 +6,12 @@
 *.pdb
 *.sqlite*
 *.log
+
+/.claude/worktrees/
+*.dpapi
+auth.json
+.env
+.env.*
+*.pfx
+*.key
+*.bgra

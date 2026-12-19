@@ -21,6 +21,20 @@ fn fixture(dir: &Path, version: &str) -> (String, Manifest, Vec<u8>) {
     (STANDARD.encode(signing.verifying_key().as_bytes()), m, data)
 }
 
+fn offline(dir: &Path, key: &str, current: &str) -> Result<Check> {
+    check(
+        key,
+        current,
+        |url, limit, _| {
+            let file = url.rsplit('/').next().unwrap();
+            let bytes = fs::read(dir.join(file))?;
+            ensure!(bytes.len() as u64 <= limit, "oversize");
+            Ok(bytes)
+        },
+        |_| {},
+    )
+}
+
 impl Updater {
     pub(crate) fn with_test_update(root: &Path) -> Self {
         let dir = root.join("test-releases");
@@ -28,12 +42,13 @@ impl Updater {
         next.patch += 1;
         let (key, _, _) = fixture(&dir, &next.to_string());
         let (tx, rx) = mpsc::channel();
-        tx.send(check(Feed::Folder(dir), &key, VERSION)).unwrap();
+        tx.send(Event::Finished(offline(&dir, &key, VERSION)))
+            .unwrap();
         let mut updater = Self {
             job: Some(rx),
             ..Self::default()
         };
-        assert_eq!(updater.tick(root, &Settings::default()), Some(true));
+        assert_eq!(updater.tick(&Settings::default()), Some(true));
         assert!(updater.ready());
         updater
     }
@@ -44,7 +59,7 @@ fn accepts_only_signed_increasing_versions_and_keeps_backup() {
     let t = Sandbox::new();
     let dir = t.0.join("releases");
     let (key, _, data) = fixture(&dir, "0.10.0");
-    let probe = |v| check(Feed::parse(&t.0, "").unwrap(), &key, v);
+    let probe = |v| offline(&dir, &key, v);
     for current in ["0.11.0", "0.10.0"] {
         assert!(
             matches!(probe(current).unwrap(), Check::NoUpdate(v) if v == Version::new(0, 10, 0))
@@ -119,21 +134,16 @@ fn archives_only_identifiable_previous_executables_without_clobbering() -> Resul
 
 #[test]
 #[ignore = "set CODEXDOCK_TEST_FROM_VERSION to an earlier version in the local release folder"]
-fn local_release_upgrades_a_copy_and_keeps_the_original() {
+fn github_release_upgrades_a_copy_and_keeps_the_original() {
     let from = std::env::var("CODEXDOCK_TEST_FROM_VERSION").unwrap();
     let version = Version::parse(&from).unwrap();
     let root = crate::root().unwrap();
-    let source = std::env::var("CODEXDOCK_TEST_UPDATE_SOURCE").unwrap_or_default();
-    let feed = || Feed::parse(&root, &source).unwrap();
-    let Check::Available(release) = check(feed(), KEY, &from).unwrap() else {
-        panic!("the selected update source has no upgrade for v{version}");
+    let Check::Available(release) = check_github(&from, |_| {}).unwrap() else {
+        panic!("GitHub has no upgrade for v{version}");
     };
     assert_eq!(release.manifest.version, VERSION);
     let file = format!("{}-{version}.exe", manifest::TARGET);
-    let prior = Feed::parse(&root, "")
-        .unwrap()
-        .read(&file, manifest::MAX_EXE)
-        .unwrap();
+    let prior = fs::read(root.join("releases").join(file)).unwrap();
     let sandbox = Sandbox::new();
     fs::create_dir_all(&sandbox.0).unwrap();
     let exe = sandbox.0.join("CodexDock.exe");
@@ -155,30 +165,27 @@ fn local_release_upgrades_a_copy_and_keeps_the_original() {
         .manifest
         .verify_exe(&fs::read(exe).unwrap())
         .unwrap();
-    let settings = Settings {
-        source,
-        automatic: true,
+    let settings = Settings::default();
+    let mut updater = Updater {
+        live: true,
+        ..Default::default()
     };
-    let mut updater = Updater::default();
-    assert_eq!(updater.tick(&root, &settings), Some(false));
+    assert_eq!(updater.tick(&settings), Some(false));
     let start = Instant::now();
-    while updater.tick(&root, &settings).is_none() {
-        assert!(start.elapsed() < Duration::from_secs(60));
+    while updater.tick(&settings).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(130));
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(
-        updater.status,
-        format!("更新源版本 v{VERSION}，没有更高版本")
-    );
+    assert_eq!(updater.status, "当前已是最新正式版");
     assert!(!updater.ready());
-    assert_eq!(updater.tick(&root, &settings), None);
+    assert_eq!(updater.tick(&settings), None);
 }
 
 #[test]
-fn rejects_wrong_signature_corruption_and_dangerous_sources() {
+fn rejects_wrong_signature_corruption_and_oversized_manifest() {
     let t = Sandbox::new();
     let (key, mut m, mut bytes) = fixture(&t.0, "1.0.0");
-    let probe = |k| check(Feed::Folder(t.0.clone()), k, "0.3.0");
+    let probe = |k| offline(&t.0, k, "0.3.0");
     assert!(probe(KEY).is_err());
     bytes[3] ^= 1;
     fs::write(t.0.join(m.file_name()), &bytes).unwrap();
@@ -189,29 +196,84 @@ fn rejects_wrong_signature_corruption_and_dangerous_sources() {
     assert!(m.verify(&key).is_err());
     fs::write(t.0.join("latest.json"), vec![0; 16 * 1024 + 1]).unwrap();
     assert!(probe(&key).is_err());
-    for src in [
-        "http://example.com",
-        "relative/path",
-        r"\\.\pipe\name",
-        "https://user:pwd@host",
-        "https://host/a?token=x",
-    ] {
-        assert!(validate_source(&t.0, src).is_err());
+}
+
+#[test]
+fn only_the_verified_tag_supplies_the_executable() {
+    let dir = Sandbox::new();
+    let (key, manifest, bytes) = fixture(&dir.0, "0.5.0");
+    let mut urls = Vec::new();
+    let mut download = |url: &str, limit, _: &mut dyn FnMut(u64)| {
+        urls.push(url.to_owned());
+        if url.ends_with(".json") {
+            assert_eq!(limit, manifest::MAX_MANIFEST);
+            return Ok(serde_json::to_vec(&manifest).unwrap());
+        }
+        assert_eq!(limit, manifest.size);
+        Ok(bytes.clone())
+    };
+    assert!(check(KEY, "0.4.23", &mut download, |_| {}).is_err());
+    assert!(matches!(
+        check(&key, "0.5.0", &mut download, |_| {}).unwrap(),
+        Check::NoUpdate(_)
+    ));
+    assert!(matches!(
+        check(&key, "0.4.23", &mut download, |_| {}).unwrap(),
+        Check::Available(_)
+    ));
+    assert_eq!(urls.len(), 4);
+    assert!(
+        urls[..3]
+            .iter()
+            .all(|u| u
+                == "https://github.com/Saksk-IT/CodexDock/releases/latest/download/latest.json")
+    );
+    assert_eq!(urls[3],"https://github.com/Saksk-IT/CodexDock/releases/download/v0.5.0/CodexDock-windows-x86_64-0.5.0.exe");
+}
+
+#[test]
+fn legacy_sources_are_discarded_and_update_preferences_survive() {
+    for source in [r"\\server\share", "https://example.org/update", ""] {
+        for automatic in [true, false] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({"automatic":automatic, "source":source}))
+                    .unwrap();
+            assert_eq!(settings.automatic, automatic);
+            assert_eq!(settings.auto_install(), automatic);
+            assert!(serde_json::to_value(settings)
+                .unwrap()
+                .get("source")
+                .is_none());
+        }
     }
-    for src in [
-        r"\\server\share\更新",
-        r#""\\server\share\更新\latest.json""#,
-        r"\\server\share\更新\LATEST.JSON",
-    ] {
-        assert!(matches!(Feed::parse(&t.0, src).unwrap(), Feed::Folder(dir)
-            if dir == Path::new(r"\\server\share\更新")));
-    }
-    for src in [
-        r"C:\local path\latest.json",
-        "https://example.org/desktop/latest.json",
-    ] {
-        assert!(validate_source(&t.0, src).is_ok());
-    }
+    let settings = Settings {
+        automatic: true,
+        install_on_exit: false,
+    };
+    assert!(!settings.auto_install());
+}
+
+#[test]
+fn errors_clear_progress_and_allow_an_immediate_manual_retry() {
+    let (tx, rx) = mpsc::channel();
+    let mut updater = Updater {
+        job: Some(rx),
+        ..Default::default()
+    };
+    let settings = Settings::default();
+    tx.send(Event::Progress {
+        version: "1.0.0".into(),
+        percent: 41,
+    })
+    .unwrap();
+    assert_eq!(updater.tick(&settings), Some(false));
+    assert_eq!(updater.percent, Some(41));
+    assert!(updater.begin(true).is_err());
+    tx.send(Event::Finished(Err(anyhow::anyhow!("interrupted"))))
+        .unwrap();
+    assert_eq!(updater.tick(&settings), Some(false));
+    assert!(!updater.ready() && updater.percent.is_none());
+    updater.begin(true).unwrap();
 }
 
 #[test]
@@ -222,13 +284,12 @@ fn automatic_updates_are_independent_of_the_quota_timer() {
     assert!(model.updates.automatic);
     model.refresh = 0;
     let mut updater = Updater::default();
-    assert_eq!(updater.tick(&t.0, &model.updates), Some(false));
+    assert_eq!(updater.tick(&model.updates), Some(false));
     assert!(updater.job.is_some());
     updater.reset();
     model.updates.automatic = false;
-    model.updates.source = r"\\server\share".into();
     db.save(&model).unwrap();
     assert_eq!(db.read().unwrap().updates, model.updates);
-    assert_eq!(updater.tick(&t.0, &model.updates), None);
+    assert_eq!(updater.tick(&model.updates), None);
     assert!(updater.job.is_none());
 }
