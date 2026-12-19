@@ -1,0 +1,456 @@
+use crate::upstream::{CodexQuota, InstanceLaunchMode, InstanceProfile};
+use anyhow::{ensure, Context, Result};
+use chrono::{Local, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+pub fn now() -> i64 {
+    Local::now().timestamp()
+}
+pub fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Access {
+    #[default]
+    Pending,
+    Imported,
+    Verified,
+    Reauthorize,
+    Offline,
+}
+impl Access {
+    pub fn text(&self) -> &'static str {
+        match self {
+            Self::Pending => "待授权",
+            Self::Imported => "待刷新验证",
+            Self::Verified => "已验证",
+            Self::Reauthorize => "需重新授权",
+            Self::Offline => "刷新失败",
+        }
+    }
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Imported | Self::Offline)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct Contact {
+    pub email: String,
+    #[serde(rename = "displayName", alias = "alias")]
+    pub alias: String,
+    pub tags: Vec<String>,
+    pub note: String,
+    pub structure: String,
+    pub group: String,
+    pub plan: String,
+    #[serde(rename = "validUntil", alias = "until")]
+    pub until: String,
+}
+impl Contact {
+    pub fn clean(&mut self) -> Result<()> {
+        self.email = self.email.trim().to_owned();
+        let (local, host) = self.email.split_once('@').context("请输入有效的账号邮箱")?;
+        ensure!(
+            !local.is_empty()
+                && !host.starts_with('.')
+                && !host.ends_with('.')
+                && host.contains('.')
+                && self.email.len() <= 254
+                && !self.email.contains("----")
+                && !host.contains('@')
+                && !self
+                    .email
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control()),
+            "请只输入账号邮箱，不要输入密码或验证码"
+        );
+        self.until = self.until.trim().replace('/', "-");
+        ensure!(
+            self.until.is_empty() || NaiveDate::parse_from_str(&self.until, "%Y-%m-%d").is_ok(),
+            "有效期请使用 YYYY-MM-DD 或留空"
+        );
+        self.tags = self
+            .tags
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        self.tags.retain(|tag| seen.insert(tag.clone()));
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[serde(default)]
+pub struct Workspace {
+    pub account_id: Option<String>,
+    pub organization_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Account {
+    pub id: String,
+    pub contact: Contact,
+    pub access: Access,
+    pub uid: Option<String>,
+    pub workspace: Workspace,
+    pub workspace_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable: Option<crate::protected::Protected>,
+    pub quota: Option<CodexQuota>,
+    pub allowed: Option<bool>,
+    pub updated: i64,
+    pub issue: String,
+    pub cards: Option<u64>,
+    pub card_until: Option<i64>,
+    pub daily: BTreeMap<String, u64>,
+}
+impl Account {
+    pub fn new(mut contact: Contact) -> Result<Self> {
+        contact.clean()?;
+        Ok(Self {
+            id: new_id(),
+            contact,
+            ..Self::default()
+        })
+    }
+    pub fn home(&self, root: &Path) -> PathBuf {
+        root.join("profiles").join(&self.id)
+    }
+    pub fn low_quality(&self) -> bool {
+        self.contact.tags.iter().any(|s| s == "降智")
+    }
+    pub fn limit(&self, weekly: bool) -> Option<(i32, Option<i64>)> {
+        let q = self.quota.as_ref()?;
+        if weekly {
+            q.weekly_window_present?
+                .then_some((q.weekly_percentage, q.weekly_reset_time))
+        } else {
+            q.hourly_window_present?
+                .then_some((q.hourly_percentage, q.hourly_reset_time))
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.access == Access::Verified
+    }
+    pub fn can_verify(&self) -> bool {
+        self.active() || self.access.retryable()
+    }
+    pub fn can_wake(&self) -> bool {
+        self.active()
+            && !self.low_quality()
+            && self.allowed != Some(false)
+            && self
+                .limit(false)
+                .is_some_and(|(left, reset)| left == 100 && reset.is_none_or(|t| t <= now()))
+            && self.limit(true).is_none_or(|(left, _)| left > 0)
+    }
+    pub fn expiring(&self) -> bool {
+        NaiveDate::parse_from_str(&self.contact.until, "%Y-%m-%d")
+            .is_ok_and(|date| (0..=3).contains(&(date - Local::now().date_naive()).num_days()))
+    }
+    pub fn eligible(&self, rule: &Rule) -> bool {
+        self.active()
+            && !self.low_quality()
+            && self.allowed != Some(false)
+            && (0..=600).contains(&(now() - self.updated))
+            && (self.contact.until.is_empty()
+                || self.contact.until >= Local::now().format("%Y-%m-%d").to_string())
+            && [false, true].into_iter().all(|w| {
+                self.limit(w).is_some_and(|(v, t)| {
+                    v > if w { rule.weekly } else { rule.hourly } && t.is_none_or(|x| x > now())
+                })
+            })
+    }
+    pub fn total(&self, days: i64) -> Option<u64> {
+        if self.daily.is_empty() {
+            return None;
+        }
+        let today = Local::now().date_naive();
+        (0..days)
+            .filter_map(|d| {
+                self.daily
+                    .get(&(today - chrono::Duration::days(d)).to_string())
+            })
+            .copied()
+            .reduce(u64::saturating_add)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Rule {
+    pub enabled: bool,
+    pub hourly: i32,
+    pub weekly: i32,
+    pub prompt: String,
+}
+impl Default for Rule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hourly: 5,
+            weekly: 10,
+            prompt: "请检查上次已完成的工作，从中断处继续，避免重复已完成的操作。".into(),
+        }
+    }
+}
+impl Rule {
+    pub fn hit(&self, a: &Account) -> bool {
+        self.enabled
+            && a.active()
+            && [false, true].into_iter().any(|w| {
+                a.limit(w)
+                    .is_some_and(|(v, _)| v <= if w { self.weekly } else { self.hourly })
+            })
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Unit {
+    pub number: i32,
+    pub profile: InstanceProfile,
+    pub custom: Option<Rule>,
+    #[serde(default)]
+    pub birth: u64,
+    #[serde(skip)]
+    pub background: bool,
+}
+impl Unit {
+    pub fn new(number: i32, name: String, dir: Option<String>) -> Self {
+        let id = new_id();
+        Self {
+            number,
+            custom: None,
+            birth: 0,
+            background: false,
+            profile: InstanceProfile {
+                user_data_dir: id.clone(),
+                id,
+                name,
+                working_dir: dir,
+                extra_args: String::new(),
+                bind_account_id: None,
+                launch_mode: InstanceLaunchMode::App,
+                created_at: now(),
+                last_launched_at: None,
+                last_pid: None,
+            },
+        }
+    }
+    pub fn bound(&self) -> Option<&str> {
+        self.profile.bind_account_id.as_deref()
+    }
+    pub fn stopped(&mut self) {
+        self.profile.last_pid = None;
+        self.background = false;
+        self.birth = 0
+    }
+}
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Model {
+    pub units: Vec<Unit>,
+    pub accounts: Vec<Account>,
+    pub global: Rule,
+    pub refresh: i64,
+    pub updates: crate::update::Settings,
+}
+impl Model {
+    pub fn fresh() -> Self {
+        Self {
+            units: ["前端开发", "接口开发", "自动化测试"]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| Unit::new(i as i32 + 1, n.to_string(), None))
+                .collect(),
+            refresh: 300,
+            ..Self::default()
+        }
+    }
+    pub fn owner(&self, k: usize) -> Option<usize> {
+        let id = self.accounts.get(k)?.id.as_str();
+        self.units.iter().position(|u| u.bound() == Some(id))
+    }
+    pub fn account(&self, i: usize) -> Option<usize> {
+        let id = self.units.get(i)?.bound()?;
+        self.accounts.iter().position(|a| a.id == id)
+    }
+    /// Make a workspace distinguishable even when two cards have the same email.
+    pub fn account_label(&self, k: usize) -> String {
+        let a = &self.accounts[k];
+        let email = &a.contact.email;
+        let alias = a.contact.alias.trim();
+        let multiple = self
+            .accounts
+            .iter()
+            .any(|other| other.id != a.id && other.contact.email.eq_ignore_ascii_case(email));
+        let prefix = if multiple {
+            let workspace = a
+                .workspace_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| (!alias.is_empty()).then_some(alias))
+                .unwrap_or("工作区");
+            let id = if self.accounts.iter().any(|other| {
+                other.id != a.id
+                    && other.contact.email.eq_ignore_ascii_case(email)
+                    && other.workspace.account_id == a.workspace.account_id
+            }) {
+                a.workspace.organization_id.as_deref()
+            } else {
+                a.workspace.account_id.as_deref()
+            };
+            let id = id.unwrap_or(&a.id);
+            let suffix: String = id
+                .chars()
+                .skip(id.chars().count().saturating_sub(6))
+                .collect();
+            format!("{workspace} {suffix}")
+        } else {
+            alias.to_owned()
+        };
+        if prefix.is_empty() || prefix.eq_ignore_ascii_case(email) {
+            email.clone()
+        } else {
+            format!("{prefix} · {email}")
+        }
+    }
+    // A user can own several workspaces, but only one instance at a time.
+    pub fn identity_owners(&self) -> impl Fn(usize) -> Option<usize> + '_ {
+        // Resolve UUIDs once per list, not once for each card in a large import.
+        let bound: Vec<_> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter_map(|(i, u)| {
+                let id = u.bound()?;
+                self.accounts.iter().find(|a| a.id == id).map(|a| (i, a))
+            })
+            .collect();
+        move |k| {
+            let a = self.accounts.get(k)?;
+            bound.iter().find_map(|(i, other)| {
+                (a.contact.email.eq_ignore_ascii_case(&other.contact.email)
+                    || (a.uid.is_some() && a.uid == other.uid))
+                    .then_some(*i)
+            })
+        }
+    }
+    pub fn identity_owner(&self, k: usize) -> Option<usize> {
+        self.identity_owners()(k)
+    }
+    pub fn rule(&self, i: usize) -> &Rule {
+        self.units[i].custom.as_ref().unwrap_or(&self.global)
+    }
+    pub fn available(&self, i: usize) -> Vec<usize> {
+        let owner = self.identity_owners();
+        let mut list: Vec<_> = (0..self.accounts.len())
+            .filter(|&k| owner(k).is_none() && self.accounts[k].eligible(self.rule(i)))
+            .collect();
+        list.sort_by_key(|&k| {
+            -(self.accounts[k]
+                .limit(false)
+                .unwrap()
+                .0
+                .min(self.accounts[k].limit(true).unwrap().0))
+        });
+        list
+    }
+    pub fn assign(&mut self, i: usize, k: Option<usize>) -> Result<()> {
+        ensure!(
+            self.units
+                .get(i)
+                .is_some_and(|u| u.profile.last_pid.is_none()),
+            "请先停止目标实例"
+        );
+        let id = if let Some(k) = k {
+            let account = self.accounts.get(k).context("找不到账号")?;
+            ensure!(account.active(), "请先完成账号验证");
+            ensure!(
+                self.identity_owner(k).is_none_or(|owner| owner == i),
+                "此账号已由其他实例独占"
+            );
+            Some(account.id.clone())
+        } else {
+            None
+        };
+        self.units[i].profile.bind_account_id = id;
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<()> {
+        let mut mails = HashSet::new();
+        let mut uids = HashSet::new();
+        let mut aids = HashSet::new();
+        for a in &self.accounts {
+            ensure!(
+                Uuid::parse_str(&a.id).is_ok() && aids.insert(&a.id),
+                "账号标识重复或无效"
+            );
+            ensure!(
+                mails.insert((a.contact.email.to_lowercase(), &a.workspace)),
+                "此账号的工作区已在账号库中"
+            );
+            if let Some(uid) = &a.uid {
+                ensure!(
+                    uids.insert((uid, &a.workspace)),
+                    "同一个账号的工作区不能重复添加"
+                )
+            }
+        }
+        let mut occupied = HashSet::new();
+        let mut bound_users = HashSet::new();
+        let mut bound_emails = HashSet::new();
+        let mut numbers = HashSet::new();
+        for u in &self.units {
+            ensure!(
+                Uuid::parse_str(&u.profile.id).is_ok() && u.number > 0 && numbers.insert(u.number),
+                "无效的实例编号"
+            );
+            if let Some(id) = &u.profile.bind_account_id {
+                let a = self
+                    .accounts
+                    .iter()
+                    .find(|a| &a.id == id)
+                    .context("找不到绑定的账号")?;
+                ensure!(
+                    occupied.insert(id)
+                        && bound_emails.insert(a.contact.email.to_lowercase())
+                        && a.uid.as_ref().is_none_or(|uid| bound_users.insert(uid)),
+                    "同一账号只能绑定一个实例"
+                );
+            }
+        }
+        Ok(())
+    }
+    pub fn import(&mut self, mut rows: Vec<Contact>) -> Result<Vec<String>> {
+        ensure!(
+            !rows.is_empty() && rows.len() <= 10000,
+            "请选择有效的账号资料"
+        );
+        for c in &mut rows {
+            c.clean()?;
+        }
+        let mut emails: HashSet<_> = self
+            .accounts
+            .iter()
+            .map(|a| a.contact.email.to_lowercase())
+            .collect();
+        let mut ids = Vec::new();
+        for row in rows {
+            if emails.insert(row.email.to_lowercase()) {
+                let a = Account::new(row)?;
+                ids.push(a.id.clone());
+                self.accounts.push(a)
+            }
+        }
+        Ok(ids)
+    }
+}

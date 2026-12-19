@@ -1,0 +1,357 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+mod app;
+mod auth;
+mod codex;
+mod credits;
+mod forms;
+mod frame;
+mod launch;
+mod model;
+mod paint;
+mod protected;
+mod store;
+mod taskbar;
+mod tasks;
+#[cfg(test)]
+mod tests;
+mod transfer;
+mod tray;
+mod update;
+mod upstream;
+mod view;
+use std::{cell::RefCell, path::PathBuf};
+use windows::{
+    core::{w, HSTRING},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        UI::{Controls::WM_MOUSELEAVE, HiDpi::*, WindowsAndMessaging::*},
+    },
+};
+thread_local! {static APP:RefCell<Option<app::App>>= const {RefCell::new(None)};}
+
+fn size(hwnd: HWND) -> windows::core::Result<(u32, u32)> {
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rect)? }
+    Ok((rect.right.max(1) as u32, rect.bottom.max(1) as u32))
+}
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(result) = frame::nonclient(hwnd, msg, wp, lp) {
+        return result;
+    }
+    if msg == WM_DESTROY {
+        taskbar::clear(hwnd);
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if msg == WM_GETMINMAXINFO {
+        let info = &mut *(lp.0 as *mut MINMAXINFO);
+        info.ptMinTrackSize = POINT { x: 940, y: 615 };
+        return LRESULT(0);
+    }
+    if msg == WM_PAINT {
+        let mut paint = PAINTSTRUCT::default();
+        let _ = BeginPaint(hwnd, &mut paint);
+        APP.with(|cell| {
+            if let Ok(mut ctx) = cell.try_borrow_mut() {
+                if let Some(state) = ctx.as_mut() {
+                    if state.draw().is_err() {
+                        if let Ok((w, h)) = size(hwnd) {
+                            if let Ok(c) = paint::Canvas::create(hwnd, w, h) {
+                                state.canvas = c;
+                                let _ = state.draw();
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let _ = EndPaint(hwnd, &paint);
+        return LRESULT(0);
+    }
+    if msg == WM_DPICHANGED {
+        APP.with(|cell| {
+            if let Ok(mut state) = cell.try_borrow_mut() {
+                if let Some(a) = state.as_mut() {
+                    a.canvas.dpi((wp.0 as u16) as f32 / 96.);
+                }
+            }
+        });
+        let r = &*(lp.0 as *const RECT);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        return LRESULT(0);
+    }
+    let handled = APP.with(|cell| {
+        let Ok(mut ctx) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(a) = ctx.as_mut() else { return false };
+        let mut repaint = true;
+        match msg {
+            WM_SIZE => {
+                if !IsIconic(hwnd).as_bool() {
+                    if let Ok((w, h)) = size(hwnd) {
+                        let _ = a.canvas.resize(w, h);
+                    }
+                    if let Some(f) = &mut a.form {
+                        f.layout(&a.canvas)
+                    }
+                }
+            }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                let c = &mut a.canvas;
+                let max = matches!(c.which(c.mouse.0, c.mouse.1), Some(("maximize", _)));
+                if (msg == WM_NCMOUSELEAVE) == max {
+                    c.mouse = (-10000., -10000.);
+                }
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                a.canvas.pressed = None;
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                let scale = a.canvas.scale;
+                let x = lp.0 as i16 as f32 / scale - a.canvas.left;
+                let y = (lp.0 >> 16) as i16 as f32 / scale;
+                let point = a.canvas.which(x, y);
+                let prev = a.canvas.which(a.canvas.mouse.0, a.canvas.mouse.1);
+                a.canvas.mouse = (x, y);
+                if msg == WM_LBUTTONDOWN {
+                    a.canvas.pressed = point;
+                    if frame::is_system(point) {
+                        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                    }
+                } else if msg == WM_LBUTTONUP {
+                    let pressed = a.canvas.pressed.take();
+                    if frame::is_system(pressed) {
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                        if pressed == point {
+                            if let Some((key, _)) = point {
+                                frame::command(hwnd, key)
+                            }
+                        }
+                    } else if let Some(action) = point {
+                        if !frame::is_system(point) && pressed.is_none_or(|s| s == action) {
+                            a.act(action)
+                        }
+                    }
+                } else {
+                    frame::track(hwnd, false);
+                    if point.is_some_and(|p| !matches!(p.0, "caption" | "none"))
+                        && !frame::is_system(point)
+                    {
+                        if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                            SetCursor(cursor);
+                        }
+                    }
+                    repaint = point != prev;
+                }
+            }
+            WM_MOUSEWHEEL => {
+                a.scroll_by(-((wp.0 >> 16) as i16) as f32 * 0.78);
+            }
+            WM_KEYDOWN => match wp.0 {
+                27 => a.dismiss(),
+                33 => a.scroll_by(-383.),
+                34 => a.scroll_by(383.),
+                36 => a.scroll_by(-100000.),
+                35 => a.scroll_by(100000.),
+                116 if a.form.is_none() && a.popup.is_none() => a.act(("refresh", 0)),
+                _ => return false,
+            },
+            WM_TIMER => {
+                repaint = a.tick();
+            }
+            tray::TRAY_EVENT => {
+                if let Some(i) = a
+                    .data
+                    .units
+                    .iter()
+                    .position(|u| u.number == wp.0 as i32 && u.profile.last_pid.is_some())
+                {
+                    match lp.0 as u32 {
+                        WM_LBUTTONUP => {
+                            if let Err(e) = launch::focus(&a.data.units[i]) {
+                                let _ = ShowWindow(hwnd, SW_RESTORE);
+                                let _ = SetForegroundWindow(hwnd);
+                                a.toast(e);
+                            }
+                        }
+                        WM_RBUTTONUP => {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                            let _ = SetForegroundWindow(hwnd);
+                            if a.form.is_none() && a.popup.is_none() {
+                                a.go(0);
+                                a.scroll = (i / 3) as f32 * 493.;
+                                a.act(("options", i))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            WM_CLOSE if a.operating() => {
+                a.toast("操作正在进行，请稍候");
+            }
+            WM_CLOSE => {
+                if a.updater.restart && !a.idle() {
+                    a.updater.restart = false;
+                    a.toast("请等待当前任务完成后再重启");
+                } else if let Err(e) = a.updater.on_exit(&a.data.updates) {
+                    a.toast(format!("更新失败，{e}。再次关闭将直接退出。"));
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        if repaint {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+        true
+    });
+    if handled {
+        LRESULT(0)
+    } else {
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+fn root() -> anyhow::Result<PathBuf> {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| anyhow::anyhow!("未找到本机应用数据目录"))?;
+    Ok(PathBuf::from(dir).join("CodexDock"))
+}
+unsafe fn create_window() -> anyhow::Result<HWND> {
+    let module = GetModuleHandleW(None)?;
+    let class = w!("CodexDock.Native");
+    let resource = windows::core::PCWSTR(std::ptr::without_provenance(1));
+    let app_icon = |metric| -> windows::core::Result<HICON> {
+        let px = GetSystemMetrics(metric);
+        Ok(HICON(
+            LoadImageW(module, resource, IMAGE_ICON, px, px, LR_SHARED)?.0,
+        ))
+    };
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as _,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wndproc),
+        hInstance: module.into(),
+        hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hIcon: app_icon(SM_CXICON)?,
+        hIconSm: app_icon(SM_CXSMICON)?,
+        lpszClassName: class,
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    let dpi = GetDpiForSystem() as f32 / 96.;
+    let w = ((1160. * dpi) as i32)
+        .min(GetSystemMetrics(SM_CXSCREEN) - 52)
+        .max(940);
+    let h = ((820. * dpi) as i32)
+        .min(GetSystemMetrics(SM_CYSCREEN) - 94)
+        .max(615);
+    let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
+    let y = ((GetSystemMetrics(SM_CYSCREEN) - h) / 2 - 18).max(0);
+    let hwnd = CreateWindowExW(
+        WINDOW_EX_STYLE(0),
+        class,
+        w!("CodexDock"),
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        x,
+        y,
+        w,
+        h,
+        None,
+        None,
+        module,
+        None,
+    )?;
+    taskbar::identify(hwnd, wc.hIcon, wc.hIconSm)?;
+    frame::shadow(hwnd);
+    SetWindowPos(
+        hwnd,
+        None,
+        0,
+        0,
+        0,
+        0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+    )?;
+    Ok(hwnd)
+}
+unsafe fn run() -> anyhow::Result<()> {
+    let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    taskbar::identify_process();
+    let guard = CreateMutexW(None, false, w!("Local\\CodexDock.0.1"))?;
+    if GetLastError() == ERROR_ALREADY_EXISTS {
+        if let Ok(hw) = FindWindowW(w!("CodexDock.Native"), None) {
+            let _ = ShowWindow(hw, SW_RESTORE);
+            let _ = SetForegroundWindow(hw);
+        }
+        let _ = CloseHandle(guard);
+        return Ok(());
+    }
+    let hwnd = create_window()?;
+    let (w, h) = size(hwnd)?;
+    let app = app::App::open(hwnd, paint::Canvas::create(hwnd, w, h)?, root()?)?;
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+    SetTimer(hwnd, 1, 200, None);
+    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    let _ = UpdateWindow(hwnd);
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        if msg.message == WM_KEYDOWN && msg.wParam.0 == 27 && IsChild(hwnd, msg.hwnd).as_bool() {
+            let _ = PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
+            continue;
+        }
+        if msg.message == WM_KEYDOWN
+            && msg.wParam.0 == 9
+            && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd).as_bool())
+            && IsDialogMessageW(hwnd, &msg).as_bool()
+        {
+            continue;
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    let restart = APP.with(|cell| cell.borrow_mut().take().is_some_and(|a| a.updater.restart));
+    let _ = CloseHandle(guard);
+    CoUninitialize();
+    if restart {
+        std::process::Command::new(std::env::current_exe()?).spawn()?;
+    }
+    Ok(())
+}
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(launch::package::HELPER.as_ref()) {
+        let success = args.next().is_some_and(|s| {
+            args.next().is_none()
+                && s.to_str()
+                    .is_some_and(|p| launch::package::run_helper(p).is_ok())
+        });
+        std::process::exit(if success { 0 } else { 2 });
+    }
+    unsafe {
+        if let Err(err) = run() {
+            MessageBoxW(
+                None,
+                &HSTRING::from(format!("启动失败\n{err:#}")),
+                w!("CodexDock"),
+                MB_ICONERROR,
+            );
+        }
+    }
+}

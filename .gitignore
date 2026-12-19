@@ -1,0 +1,8 @@
+/.reference/
+/.tools/
+/target/
+/dist/
+/.dev-data/
+*.pdb
+*.sqlite*
+*.log
