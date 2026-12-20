@@ -1,9 +1,17 @@
 #requires -Version 7.2
-param([switch]$Merge)
+param(
+    [switch]$Merge,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PublishFrom
+)
 . "$PSScriptRoot/task-common.ps1"
 Set-Location -LiteralPath $DockRoot
 Assert-DockOrigin
 Assert-DockClean
+if ($PublishFrom) {
+    if (!$Merge) { throw '连续发布请同时指定 -Merge 和 -PublishFrom' }
+    . "$PSScriptRoot/release-common.ps1"
+    if ([version](Get-DockVersion) -le [version]$PublishFrom) { throw '请先准备比上一正式版更高的版本' }
+}
 $branch = Invoke-DockGit branch --show-current
 if ($branch -notmatch '^codex/([1-9]\d*)(-[a-z0-9-]+)?$') { throw '请在任务分支执行' }
 $issue = [int]$Matches[1]
@@ -41,4 +49,27 @@ if (!$result.merged) { throw 'PR 未合入，请核对分支状态、冲突和�
 Invoke-DockGit fetch origin --prune --tags
 Invoke-DockGit merge-base --is-ancestor $sha origin/main
 Set-DockStatus $issue '等待发布'
-Write-Host "已合入 $($result.sha)，请在主检出目录快进 main 并复测。仍需独立发版授权。"
+Write-Host "已合入 $($result.sha)"
+if (!$PublishFrom) { return }
+if (!$env:LOCALAPPDATA -or !(Test-Path -LiteralPath "$env:LOCALAPPDATA/CodexDockPublisher/signing-key.dpapi" -PathType Leaf)) {
+    Write-Warning "已合并，尚未发布。请在原签名机将 main 快进至 $($result.sha)，再运行 .\release.ps1 -FromVersion $PublishFrom"
+    return
+}
+
+# Publish only the exact tree we tested. Never move a dirty or unrelated checkout.
+if ((Invoke-DockGit rev-parse origin/main) -ne $result.sha -or
+    (Invoke-DockGit rev-parse 'origin/main^{tree}') -ne (Invoke-DockGit rev-parse "$sha^{tree}")) {
+    throw '主分支与本次测试内容不一致，已停止发布'
+}
+$main = Split-Path (Invoke-DockGit rev-parse --path-format=absolute --git-common-dir) -Parent
+Push-Location -LiteralPath $main
+try {
+    if ((Invoke-DockGit branch --show-current) -ne 'main') { throw '请先核对主检出目录的分支' }
+    Assert-DockClean
+    Invoke-DockGit merge-base --is-ancestor HEAD $result.sha
+    Invoke-DockGit merge --ff-only $result.sha
+    if ((Invoke-DockGit rev-parse HEAD) -ne $result.sha) { throw '主分支提交已变化，已停止发布' }
+    & "$main/release.ps1" -FromVersion $PublishFrom
+} finally {
+    Pop-Location
+}

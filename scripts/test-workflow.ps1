@@ -44,7 +44,9 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[switch]$Allow
     if ($Path -eq 'issues/7/labels') { return @{name=$Data.labels[-1]} }
     if ($Path -eq 'pulls/8/merge' -and $Method -eq 'PUT') {
         if ($Data.sha -ne (Get-DockRemoteHead 'codex/7')) { throw 'wrong merge commit' }
-        throw 'fixture reached merge'
+        if (!$simulateMerge) { throw 'fixture reached merge' }
+        Invoke-DockGit "--git-dir=$root/remote.git" update-ref refs/heads/main $Data.sha
+        return @{merged=$true;sha=$Data.sha}
     }
     if ($Path -eq 'releases/latest') {
         return @{tag_name='v1.0.0';assets=@(Get-DockAssets "$env:LOCALAPPDATA/CodexDock/releases" '1.0.0')}
@@ -116,6 +118,18 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[switch]$Allow
     Assert-Rejected { & ./release.ps1 -FromVersion 1.0.0 } 'Cargo build 失败'
     if (($calls -join ',') -ne "test --locked,test --locked --example publish,$failAt") { throw 'missing release tests' }
     Write-Host 'PASS local test failures stop merge and release, passing tests proceed without Actions'
+
+    Set-Location -LiteralPath $a
+    Assert-Rejected { & ./scripts/task-finish.ps1 -PublishFrom 1.0.0 } '同时指定'
+    Assert-Rejected { & ./scripts/task-finish.ps1 -Merge -PublishFrom 1.0.1 } '更高的版本'
+    $simulateMerge = $true
+    $calls.Clear()
+    Assert-Rejected { & ./scripts/task-finish.ps1 -Merge -PublishFrom 1.0.0 } 'Cargo build 失败'
+    if ((git -C "$root/first" rev-parse main) -ne (git -C $a rev-parse HEAD) -or
+        ($calls -join ',') -ne "test --locked,test --locked --example publish,build --locked,test --locked,test --locked --example publish,$failAt") {
+        throw 'merged checkout or local checks did not match'
+    }
+    Write-Host 'PASS merge continues into local release at the tested commit without a second command'
 } finally {
     $env:LOCALAPPDATA = $localAppData
     Set-Location -LiteralPath $start
