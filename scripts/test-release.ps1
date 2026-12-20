@@ -1,6 +1,5 @@
 #requires -Version 7.2
 . "$PSScriptRoot/release-github.ps1"
-. "$PSScriptRoot/macos-assets.ps1"
 
 # Parse all entry points, including the production-only signing and verification paths.
 foreach ($file in Get-ChildItem -Path "$PSScriptRoot/*.ps1","$DockRoot/*.ps1") {
@@ -82,6 +81,38 @@ catch { if ($_.Exception.Message -notmatch '归档缺少') { throw } }
 Expand-DockMacBuild $zip $out '1.0.0' $digest
 if (@(Get-ChildItem -LiteralPath $out -File).Count -ne 4) { throw 'incomplete Mac package' }
 Write-Host 'PASS Mac artifact provenance checks and exact four-file extraction'
+function New-DockMacFixture([string]$Path,[int]$Cpu) {
+    [IO.Directory]::CreateDirectory($Path) | Out-Null
+    $prefix = Join-Path $Path 'CodexDock-macos-arm64-1.0.0'
+    $disk = [byte[]]::new(1024)
+    [Text.Encoding]::ASCII.GetBytes('koly').CopyTo($disk,512)
+    [IO.File]::WriteAllBytes("$prefix.dmg",$disk)
+    $app = [IO.Compression.ZipFile]::Open("$prefix.zip",'Create')
+    try {
+        foreach ($entry in 'MacOS/CodexDock','Helpers/codexdock') {
+            $writer = [IO.BinaryWriter]::new($app.CreateEntry("CodexDock.app/Contents/$entry").Open())
+            try {
+                $writer.Write([uint32]4277009103)
+                $writer.Write($Cpu)
+                $writer.Write([byte[]]::new(24))
+            } finally { $writer.Dispose() }
+        }
+    } finally { $app.Dispose() }
+    foreach ($ext in 'dmg','zip') {
+        $file = "$prefix.$ext"
+        $sum = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText("$file.sha256","$sum  $(Split-Path $file -Leaf)")
+    }
+}
+New-DockMacFixture "$folder/intel" 16777223
+try { Get-DockMacAssets "$folder/intel" '1.0.0' | Out-Null; throw 'accepted Intel' }
+catch { if ($_.Exception.Message -notmatch '架构不符') { throw } }
+New-DockMacFixture "$folder/arm" 16777228
+if (@(Get-DockMacAssets "$folder/arm" '1.0.0').Count -ne 4) { throw 'rejected arm64' }
+[IO.File]::AppendAllText("$folder/arm/CodexDock-macos-arm64-1.0.0.dmg",'changed')
+try { Get-DockMacAssets "$folder/arm" '1.0.0' | Out-Null; throw 'accepted mismatched DMG' }
+catch { if ($_.Exception.Message -notmatch '摘要不符') { throw } }
+Write-Host 'PASS arm64 binaries, disk image and SHA-256 sidecars'
 $draft.assets[0].state='starter'
 Assert-DockStopped '附件异常'
 $draft.assets=@()
@@ -90,7 +121,7 @@ Assert-DockStopped '草稿状态已改变'
 Write-Host 'PASS release retry, digest, size, incomplete uploads and immutable published files'
 
 # Simulate a successful publish with a lost HTTP response, then retry a public release.
-$server = @{release=$null;created=0;published=0;uploaded=0}
+$server = @{release=$null;created=0;published=0;uploaded=0;ready=$false;interrupted=$false}
 $testRecord = [pscustomobject]@{
     version='1.0.0';commit=('a'*40);previous='0.8.0';pushed=$false;published=$false
 }
@@ -98,10 +129,17 @@ function Assert-DockOrigin {}
 function Sync-DockCommit {}
 function Get-DockTag { $testRecord.commit }
 function Get-DockRelease { $server.release }
-function Get-DockAssets { $fixtures }
+function Get-DockAssets { $expected[0..1] }
+function Get-DockReleaseMacAssets {
+    if (!$server.ready) { throw 'no Mac package' }
+    $fixtures[2..5]
+}
 function Save-DockReceipt {}
 function Invoke-DockGit { 'Release notes' }
-$fixtures = $expected
+$fixtures = @($expected) + @(foreach ($ext in 'dmg.sha256','dmg','zip.sha256','zip') {
+    $name = "CodexDock-macos-arm64-1.0.0.$ext"
+    [pscustomobject]@{Name=$name;Path=$name;Size=12;Digest=('sha256:'+('b'*64))}
+})
 function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[string]$File,[switch]$AllowMissing) {
     switch ("$Method $Path") {
         'GET releases/latest' { return @{tag_name='v0.9.0'} }
@@ -112,11 +150,16 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[string]$File,
         }
         'GET releases/4' { return $server.release }
         'POST releases/4/assets' {
+            if (!$server.interrupted -and $server.uploaded -eq 4) {
+                $server.interrupted = $true
+                throw 'interrupted during Mac upload'
+            }
             $server.uploaded++
             $asset = $fixtures | Where-Object Path -ceq $File
             $server.release.assets += @{name=$asset.Name;state='uploaded';size=$asset.Size;digest=$asset.Digest}
         }
         'PATCH releases/4' {
+            if ($server.release.assets.Count -ne 6) { throw 'incomplete public release' }
             $server.published++
             $server.release.draft = $false
             throw 'lost response'
@@ -124,10 +167,17 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[string]$File,
         default { throw "unexpected request $Method $Path" }
     }
 }
+try { Publish-DockGitHub 'fixture' $testRecord; throw 'accepted missing Mac' }
+catch { if ($_.Exception.Message -ne 'no Mac package') { throw } }
+if (!$testRecord.pushed -or $server.published -or $server.created) { throw 'missing build published a release' }
+$server.ready = $true
+try { Publish-DockGitHub 'fixture' $testRecord; throw 'ignored partial upload' }
+catch { if ($_.Exception.Message -ne 'interrupted during Mac upload') { throw } }
+if (!$server.release.draft -or $server.published -or $server.release.assets.Count -ne 4) { throw 'partial upload was published' }
 Publish-DockGitHub 'fixture' $testRecord
 Publish-DockGitHub 'fixture' $testRecord
 if (!$testRecord.pushed -or !$testRecord.published -or $testRecord.previous -ne '0.9.0' -or
-    $server.created -ne 1 -or $server.published -ne 1 -or $server.uploaded -ne 2) {
+    $server.created -ne 1 -or $server.published -ne 1 -or $server.uploaded -ne 6) {
     throw 'Retry recreated a published release'
 }
-Write-Host 'PASS previous version discovery, lost publish response and repeated release'
+Write-Host 'PASS dual-platform draft, Mac interruption, previous version discovery and lost response retry'

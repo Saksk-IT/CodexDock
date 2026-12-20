@@ -97,7 +97,8 @@ function New-DockVersion([string]$Requested) {
             Select-Object -Unique | ForEach-Object { "- $_" })
         if (!$lines.Count) { $lines = @("- 更新 Windows x64 免安装版至 $Requested。") }
         $changes[$path] = (@("## CodexDock $Requested",'') + $lines + @(
-            '',"在设置中检查更新，或下载 CodexDock-windows-x86_64-$Requested.exe，退出旧版后替换。",'')) -join [char]10
+            '',"Mac · Apple Silicon 请选择 CodexDock-macos-arm64-$Requested.dmg 或 ZIP 并核对同名 SHA-256 文件。默认采用 ad hoc 签名，未经 Apple 公证。",
+            '',"Windows x64 可在设置中检查更新，或下载 CodexDock-windows-x86_64-$Requested.exe，退出旧版后替换。",'')) -join [char]10
         Assert-DockPublic $changes[$path]
     }
     foreach ($name in $changes.Keys) { [IO.File]::WriteAllText((Join-Path $DockRoot $name),$changes[$name]) }
@@ -169,7 +170,7 @@ function New-DockPackage {
     Assert-DockMain $sha
     Invoke-DockCargo run --locked --example publish '--' publish $directory $sha
     $record = [pscustomobject]@{ version=$version; commit=$sha; previous=$prior; local=$false
-        pushed=$false; published=$false; verified=$false; upgraded=$false }
+        pushed=$false; published=$false; verified=$false; upgraded=$false; dualPlatform=$true; macDigests=$null }
     Test-DockPackage $directory $version $sha
     $exe = Get-DockAssets $directory $version | Where-Object Name -like '*.exe'
     if ($exe.Digest -ne "sha256:$((Get-FileHash -LiteralPath $binary.FullName).Hash)") { throw '已签名产物与构建不一致' }

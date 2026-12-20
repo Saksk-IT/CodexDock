@@ -1,6 +1,7 @@
 #requires -Version 7.2
 . "$PSScriptRoot/github.ps1"
 . "$PSScriptRoot/release-common.ps1"
+. "$PSScriptRoot/macos-assets.ps1"
 
 function Get-DockTag([string]$Tag) {
     $line = Invoke-DockGit ls-remote --tags origin "refs/tags/$Tag"
@@ -20,7 +21,7 @@ function Assert-DockAssets($Release, $Expected, [switch]$Partial) {
     $mac = @{}
     foreach ($asset in $Release.assets) {
         $local = $Expected | Where-Object Name -CEQ $asset.name
-        # Mac downloads arrive independently of the signed Windows feed.
+        # Older public versions may have received Mac downloads separately.
         if (!$local -and !$Release.draft -and $Release.tag_name -cmatch '^v(\d+\.\d+\.\d+)$') {
             $prefix = [regex]::Escape("CodexDock-macos-arm64-$($Matches[1])")
             if ($asset.name -cmatch "^$prefix\.(zip|dmg)(\.sha256)?$" -and !$mac[$asset.name] -and
@@ -110,7 +111,7 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     if ($release) {
         if ($release.prerelease -or $release.tag_name -cne $tag -or
             ($release.draft -and $release.target_commitish -ne $sha)) { throw '已有草稿或版本的目标不一致' }
-        Assert-DockAssets $release $expected -Partial:$release.draft
+        if (!$release.draft) { Assert-DockAssets $release $expected }
     }
     if (!$release -or $release.draft) {
         $latest = Invoke-DockApi 'releases/latest' -AllowMissing
@@ -122,6 +123,17 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     $Record.pushed = $true
     Save-DockReceipt $Record $Directory
     Write-Host "GitHub main 和 $tag 已同步"
+    # Resolve the exact main-push artifact *after* pushing. A retry uses the same
+    # SHA, Windows signature and cached four files, even if the branch has moved.
+    if (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform) {
+        $mac = @(Get-DockReleaseMacAssets $Record 720)
+        if ($mac.Count -ne 4) { throw 'Mac 安装包不完整，未公开发布' }
+        $expected += $mac
+        $Record | Add-Member -NotePropertyName dualPlatform -NotePropertyValue $true -Force
+        Save-DockReceipt $Record $Directory
+        if ($release) { Assert-DockAssets $release $expected -Partial:$release.draft }
+        Write-Host "已核对 Windows x64 和 Mac arm64 共 $($expected.Count) 个附件。"
+    }
     if (!$release) {
         try {
             $release = Invoke-DockApi releases POST @{

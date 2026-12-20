@@ -9,6 +9,10 @@ $sha = $record.commit
 $tag = "v$version"
 if ((Get-DockTag $tag) -ne $sha) { throw '提交与公开标签不符' }
 $expected = @(Get-DockAssets $Package $version)
+if ($record.dualPlatform) {
+    if (!$record.macDigests) { throw '缺少 Mac 构建摘要' }
+    $expected += @(Get-DockReleaseMacAssets $record)
+}
 $dir = Join-Path $DockRoot "target/verify-$tag-$([guid]::NewGuid())"
 New-Item -Path $dir -ItemType Directory -Force | Out-Null
 if ((Get-Item -LiteralPath $dir).LinkType) { throw '请使用独立的本机验收目录' }

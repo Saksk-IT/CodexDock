@@ -7,7 +7,6 @@ param(
     [switch]$StageOnly
 )
 . "$PSScriptRoot/release-github.ps1"
-. "$PSScriptRoot/macos-assets.ps1"
 $ErrorActionPreference = 'Stop'
 $tag = "v$Version"
 if ($Directory) {
@@ -25,19 +24,7 @@ try {
     $record = Read-DockReceipt $receipt
     if (!$record.local -or !$record.published -or $record.commit -ne $Commit) { throw '请先发布并核对对应版本' }
     if (!$Directory) { $Directory = Get-DockMacBuild $Version $Commit }
-    if ((Get-Item -LiteralPath $Directory -Force).LinkType) { throw 'Mac 构建目录被重定向' }
-    $files = foreach ($suffix in 'dmg','zip') {
-        $name = "CodexDock-macos-arm64-$Version.$suffix"
-        $path = Join-Path $Directory $name
-        $sum = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
-        if ((Get-Content -LiteralPath "$path.sha256" -Raw).Trim() -cne "$sum  $name") { throw "摘要不符 $name" }
-        foreach ($part in @("$path.sha256",$path)) {
-            $f = Get-Item -LiteralPath $part
-            if ($f.LinkType -or !$f.Length) { throw '安装包或校验文件异常' }
-            [pscustomobject]@{Name=$f.Name;Path=$f.FullName;Size=$f.Length
-                Digest='sha256:'+(Get-FileHash -LiteralPath $part).Hash.ToLowerInvariant()}
-        }
-    }
+    $files = @(Get-DockMacAssets $Directory $Version)
     if ($StageOnly) {
         Write-Host "已按标签核对 $tag 的 Mac 安装包与校验文件，未上传。"
         return

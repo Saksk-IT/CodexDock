@@ -21,23 +21,31 @@ function Expand-DockMacBuild([string]$Path,[string]$Directory,[string]$Version,[
     } finally { $archive.Dispose() }
 }
 
-function Get-DockMacBuild([string]$Version,[string]$Commit) {
+function Get-DockMacBuild([string]$Version,[string]$Commit,[int]$WaitSeconds=0) {
     $root = Join-Path (Get-DockReleaseRoot) "macos/$Version/$Commit"
     $dir = Join-Path $root 'arm64'
     if (Test-Path -LiteralPath $dir -PathType Container) { return $dir }
     # Select by source workflow, event and exact tagged commit, independently of CI status.
     $query = "actions/workflows/macos.yml/runs?branch=main&head_sha=$Commit&event=push&per_page=10"
-    $runs = (Invoke-DockApi $query).workflow_runs | Where-Object {
-        $_.head_sha -ceq $Commit -and $_.head_branch -ceq 'main' -and $_.event -ceq 'push' -and
-        $_.head_repository.full_name -eq $DockRepo
-    }
-    $product = foreach ($run in $runs) {
-        (Invoke-DockApi "actions/runs/$($run.id)/artifacts").artifacts | Where-Object {
-            $_.name -ceq 'CodexDock-macos-arm64' -and !$_.expired -and $_.workflow_run.head_sha -ceq $Commit
+    $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+    do {
+        $runs = (Invoke-DockApi $query).workflow_runs | Where-Object {
+            $_.head_sha -ceq $Commit -and $_.head_branch -ceq 'main' -and $_.event -ceq 'push' -and
+            $_.head_repository.full_name -eq $DockRepo
         }
-    }
-    $item = $product | Select-Object -First 1
-    if (!$item) { throw "尚无 v$Version 对应的主分支 Mac 安装包。构建完成后复用原版本补传。" }
+        $product = foreach ($run in $runs) {
+            (Invoke-DockApi "actions/runs/$($run.id)/artifacts").artifacts | Where-Object {
+                $_.name -ceq 'CodexDock-macos-arm64' -and !$_.expired -and $_.workflow_run.head_sha -ceq $Commit
+            }
+        }
+        $item = $product | Select-Object -First 1
+        if ($item) { break }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw "尚无 v$Version 对应的 Mac 安装包。已保留本机签名包，请在构建完成后用 -Retry 续传。"
+        }
+        Write-Host "正在获取 v$Version 对应的 Apple Silicon 安装包，两个平台将一起公开。"
+        Start-Sleep -Seconds 20
+    } while ($true)
     $api = "https://api.github.com/repos/$DockRepo/actions/artifacts/$($item.id)/zip"
     $response = Invoke-WebRequest -Uri $api -Headers (Get-DockHeaders) -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction SilentlyContinue
     $url = $response.Headers.Location | Select-Object -First 1
@@ -50,6 +58,63 @@ function Get-DockMacBuild([string]$Version,[string]$Commit) {
     catch { throw 'Mac 构建归档下载失败，请重试' }
     $files = Join-Path $staging 'arm64'
     Expand-DockMacBuild $path $files $Version $item.digest
+    Get-DockMacAssets $files $Version | Out-Null
     [IO.Directory]::Move($files, $dir)
     return $dir
+}
+
+function Get-DockMacAssets([string]$Directory,[string]$Version) {
+    if (!$Directory -or (Get-Item -LiteralPath $Directory -Force).LinkType) { throw 'Mac 构建目录无效' }
+    foreach ($suffix in 'dmg','zip') {
+        $name = "CodexDock-macos-arm64-$Version.$suffix"
+        $path = Join-Path $Directory $name
+        $parts = foreach ($part in @("$path.sha256",$path)) {
+            $f = Get-Item -LiteralPath $part -Force
+            if ($f.LinkType -or $f.PSIsContainer -or !$f.Length -or $f.Length -gt 60MB -or $f.Name -cne (Split-Path $part -Leaf)) {
+                throw 'Mac 安装包或校验文件异常'
+            }
+            [pscustomobject]@{Name=$f.Name;Path=$f.FullName;Size=$f.Length
+                Digest='sha256:'+(Get-FileHash -LiteralPath $part).Hash.ToLowerInvariant()}
+        }
+        $sum = $parts[1].Digest.Substring(7)
+        if ((Get-Content -LiteralPath "$path.sha256" -Raw).Trim() -cne "$sum  $name") { throw "摘要不符 $name" }
+        if ($suffix -eq 'dmg') {
+            $disk = [IO.File]::OpenRead($path)
+            try {
+                if ($disk.Length -lt 512) { throw 'Mac 磁盘映像不完整' }
+                $disk.Seek(-512,[IO.SeekOrigin]::End) | Out-Null
+                $marker = [byte[]]::new(4)
+                if ($disk.Read($marker,0,4) -ne 4 -or [Text.Encoding]::ASCII.GetString($marker) -cne 'koly') {
+                    throw 'Mac 磁盘映像格式不符'
+                }
+            } finally { $disk.Dispose() }
+        } else {
+            $app = [IO.Compression.ZipFile]::OpenRead($path)
+            try {
+                foreach ($entry in 'MacOS/CodexDock','Helpers/codexdock') {
+                    $exe = $app.GetEntry("CodexDock.app/Contents/$entry")
+                    if (!$exe -or $exe.Length -lt 32) { throw "缺少 Mac 可执行文件 $entry" }
+                    $reader = [IO.BinaryReader]::new($exe.Open())
+                    try {
+                        if ($reader.ReadUInt32() -ne 4277009103 -or $reader.ReadUInt32() -ne 16777228) {
+                            throw "Mac 安装包架构不符 $entry"
+                        }
+                    } finally { $reader.Dispose() }
+                }
+            } finally { $app.Dispose() }
+        }
+        $parts
+    }
+}
+
+function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0) {
+    $dir = Get-DockMacBuild $Record.version $Record.commit $WaitSeconds
+    $assets = @(Get-DockMacAssets $dir $Record.version)
+    if ($assets.Count -ne 4) { throw 'Mac 安装包不完整' }
+    $identities = ($assets.Digest -join ',')
+    if ($Record.macDigests -and $Record.macDigests -cne $identities) {
+        throw '同一版本的 Mac 文件已变化，请还原原始构建归档'
+    }
+    $Record | Add-Member -NotePropertyName macDigests -NotePropertyValue $identities -Force
+    $assets
 }
