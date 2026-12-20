@@ -116,8 +116,13 @@ function Get-DockMacAssets([string]$Directory,[string]$Version,[switch]$RequireK
     }
 }
 
-function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0) {
-    $dir = Get-DockMacBuild $Record.version $Record.commit $WaitSeconds
+function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0,[string]$LocalDirectory) {
+    if ($Record.macOnly) {
+        if (!$LocalDirectory -or !$Record.macDigests -or !$Record.macSigned) { throw '缺少本机 Mac 签名包目录或摘要' }
+        $dir = $LocalDirectory
+    } else {
+        $dir = Get-DockMacBuild $Record.version $Record.commit $WaitSeconds
+    }
     $assets = @(Get-DockMacAssets $dir $Record.version -RequireKey:([bool]$Record.macSigned))
     if ($assets.Count -ne 4) { throw 'Mac 安装包不完整' }
     $identities = ($assets.Digest -join ',')
@@ -132,7 +137,7 @@ function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0) {
             if ((Get-Item -LiteralPath $file -Force).LinkType) { throw 'Mac 签名文件路径无效' }
             Invoke-DockCargo run --locked --example publish '--' verify-mac $dir $Record.version
         } else {
-            if ($Record.published) { throw '缺少原版 Mac 更新签名，请恢复签名存档' }
+            if ($Record.published -or ($Record.macOnly -and $Record.local)) { throw '缺少原版 Mac 更新签名，请恢复签名存档' }
             Invoke-DockCargo run --locked --example publish '--' sign-mac $dir $Record.version
         }
         $signature = Get-Item -LiteralPath $file

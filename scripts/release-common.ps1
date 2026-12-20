@@ -49,6 +49,9 @@ function Test-DockPackage([string]$Directory, [string]$Version, [string]$Commit)
 }
 
 function Get-DockReleaseRoot {
+    if ($IsMacOS -and !$env:LOCALAPPDATA) {
+        return Join-Path $HOME 'Library/Application Support/CodexDockPublisher/releases'
+    }
     if (!$env:LOCALAPPDATA) { throw '在非 Windows 系统请用 -Retry -Package 指定签名包目录' }
     Join-Path $env:LOCALAPPDATA 'CodexDock/releases'
 }
@@ -57,7 +60,7 @@ function Get-DockLocalTag([string]$Version) {
     Invoke-DockGit tag -l "v$Version"
 }
 
-function New-DockVersion([string]$Requested) {
+function New-DockVersion([string]$Requested,[switch]$MacOnly) {
     $old = Get-DockVersion
     $current = [version]$old
     # A previous attempt may have stopped after preparing a version but before signing.
@@ -90,6 +93,8 @@ function New-DockVersion([string]$Requested) {
         $notes = Get-Content -Raw -LiteralPath $path
         if (!$notes -or !$notes.Trim()) { throw '发布说明为空' }
         Assert-DockPublic $notes
+    } elseif ($MacOnly) {
+        throw "请先在 $path 写明本次仅发布 Mac 安装包"
     } else {
         $range = if (Get-DockLocalTag $old) { "v$old..HEAD" } else { 'HEAD' }
         $lines = @(Invoke-DockGit log --no-merges --format=%s -40 $range |
@@ -106,7 +111,9 @@ function New-DockVersion([string]$Requested) {
     Invoke-DockGit add -- @newFiles
     Invoke-DockGit diff --cached --check
     Assert-DockPatch @('--cached')
-    Invoke-DockGit -c user.name=Codex -c user.email=codex@localhost commit -m "chore: prepare v$Requested" -- @newFiles | Out-Host
+    $extra = @()
+    if ($MacOnly) { $extra = @('-m','[skip ci]') }
+    Invoke-DockGit -c user.name=Codex -c user.email=codex@localhost commit -m "chore: prepare v$Requested" @extra -- @newFiles | Out-Host
 }
 
 function Save-DockReceipt($Record,[string]$Directory) {
@@ -116,7 +123,7 @@ function Save-DockReceipt($Record,[string]$Directory) {
     [IO.File]::Move($tmp,$file,$true)
 }
 
-function Read-DockReceipt([string]$Directory) {
+function Read-DockReceipt([string]$Directory, [switch]$MacOnly) {
     $record = Get-Content -Raw -LiteralPath "$Directory/release.json" | ConvertFrom-Json
     if ($record.version -cnotmatch '^\d+\.\d+\.\d+$' -or $record.commit -cnotmatch '^[0-9a-f]{40}$' -or
         $record.previous -cnotmatch '^\d+\.\d+\.\d+$' -or [version]$record.previous -ge [version]$record.version) {
@@ -127,7 +134,15 @@ function Read-DockReceipt([string]$Directory) {
         (Invoke-DockGit rev-parse "refs/tags/v$($record.version)") -ne $record.commit) { throw '本地标签指向其他提交' }
     $toml = Invoke-DockGit show "$($record.commit):Cargo.toml"
     if ($toml -cnotcontains ('version = "'+$record.version+'"')) { throw '发布记录与源码版本不同' }
-    Test-DockPackage $Directory $record.version $record.commit
+    if ([bool]$record.macOnly -ne [bool]$MacOnly) { throw '请核对发布记录与 -MacOnly 参数' }
+    if ($MacOnly) {
+        if (!$record.macDigests -or !$record.macSigned -or
+            (Invoke-DockGit log -1 --format=%B $record.commit) -cnotcontains '[skip ci]') {
+            throw '缺少本机 Mac 构建摘要、签名要求或跳过 CI 的提交标记'
+        }
+    } else {
+        Test-DockPackage $Directory $record.version $record.commit
+    }
     return $record
 }
 

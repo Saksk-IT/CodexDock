@@ -1,14 +1,18 @@
 #requires -Version 7.2
-param([Parameter(Mandatory)][string]$Package)
+param([Parameter(Mandatory)][string]$Package,[switch]$MacOnly)
 . "$PSScriptRoot/release-github.ps1"
 Set-Location -LiteralPath $DockRoot
 Assert-DockOrigin
-$record = Read-DockReceipt $Package
+$record = Read-DockReceipt $Package -MacOnly:$MacOnly
 $version = $record.version
 $sha = $record.commit
 $tag = "v$version"
 if ((Get-DockTag $tag) -ne $sha) { throw '提交与公开标签不符' }
-$expected = @(Get-DockAssets $Package $version)
+if ($MacOnly) {
+    $expected = @(Get-DockMacOnlyAssets $Package $record)
+} else {
+    $expected = @(Get-DockAssets $Package $version)
+}
 if ($record.dualPlatform) {
     if (!$record.macDigests) { throw '缺少 Mac 构建摘要' }
     $expected += @(Get-DockReleaseMacAssets $record)
@@ -43,7 +47,7 @@ for ($try=1; ; $try++) {
         Start-Sleep -Seconds (5*$try)
     }
 }
-Test-DockPackage $dir $version
+if (!$MacOnly) { Test-DockPackage $dir $version }
 if ($record.macSigned) {
     Invoke-DockCargo run --locked --example publish '--' verify-mac $dir $version
 }
@@ -51,18 +55,31 @@ $record.verified = $true
 Save-DockReceipt $record $Package
 Write-Host "公开下载及验签通过  $base/tag/$tag"
 if ($record.upgraded) { return }
+if ($MacOnly) {
+    & /bin/bash "$DockRoot/scripts/test-macos-upgrade.sh" $dir $record.previous $version
+    if ($LASTEXITCODE) { throw '从旧版 Mac 升级验收失败' }
+    $record.upgraded = $true
+    Save-DockReceipt $record $Package
+    Write-Host "已验收 Mac v$($record.previous) 升级至 v$version"
+    return
+}
 if (!$IsWindows -or (Get-DockVersion) -ne $version) {
     Write-Warning "旧版升级待验收。在 Windows 检出 $tag 后用 -Retry -Package 指定原包"
     return
 }
 $fromVersion = $record.previous
-$prior = Join-Path (Get-DockReleaseRoot) "CodexDock-windows-x86_64-$fromVersion.exe"
-$name = Split-Path $prior -Leaf
 $priorDir = Join-Path $dir 'previous'
 New-Item -ItemType Directory -Path $priorDir | Out-Null
 $priorUrl = "$base/download/v$fromVersion"
 Invoke-WebRequest @web -Uri "$priorUrl/latest.json" -OutFile "$priorDir/latest.json"
 $manifest = Get-Content -Raw -LiteralPath "$priorDir/latest.json" | ConvertFrom-Json
+if ($manifest.version -cnotmatch '^\d+\.\d+\.\d+$' -or [version]$manifest.version -gt [version]$fromVersion) {
+    throw '上一版 Windows 清单版本不符'
+}
+$fromVersion = $manifest.version
+$priorUrl = "$base/download/v$fromVersion"
+$prior = Join-Path (Get-DockReleaseRoot) "CodexDock-windows-x86_64-$fromVersion.exe"
+$name = Split-Path $prior -Leaf
 if ((Test-Path -LiteralPath $prior -PathType Leaf) -and (Get-FileHash -LiteralPath $prior).Hash -eq $manifest.sha256) {
     Copy-Item -LiteralPath $prior -Destination "$priorDir/$name"
 } else {

@@ -98,12 +98,44 @@ function Sync-DockCommit([string]$Commit,[string]$Tag) {
     if ($head -ne $Commit) { Invoke-DockGit merge-base --is-ancestor $Commit $head }
 }
 
+# Windows clients look for latest.json on the latest release, then fetch the
+# EXE at its original version tag. Keep the last signed feed byte-for-byte.
+function Get-DockMacOnlyAssets([string]$Directory, $Record) {
+    if (!$Record.local -or !$Record.macOnly -or
+        (Invoke-DockGit log -1 --format=%B $Record.commit) -cnotcontains '[skip ci]') {
+        throw '缺少本机 Mac 签名或跳过 CI 的提交标记'
+    }
+    $mac = @(Get-DockReleaseMacAssets $Record -LocalDirectory $Directory)
+    if ($mac.Count -ne 5) { throw 'Mac 签名包不完整' }
+    $base = "https://github.com/$DockRepo/releases/download"
+    $scratch = Join-Path $DockRoot "target/previous-windows-$([guid]::NewGuid())"
+    New-Item -Path $scratch -ItemType Directory | Out-Null
+    $web = @{MaximumRedirection=5;TimeoutSec=120;ErrorAction='Stop'}
+    Invoke-WebRequest @web -Uri "$base/v$($Record.previous)/latest.json" -OutFile "$scratch/latest.json"
+    $previous = (Get-Content -Raw -LiteralPath "$scratch/latest.json" | ConvertFrom-Json).version
+    if ($previous -cnotmatch '^\d+\.\d+\.\d+$' -or [version]$previous -gt [version]$Record.previous) {
+        throw '上一版 Windows 更新清单无效'
+    }
+    $exe = "CodexDock-windows-x86_64-$previous.exe"
+    Invoke-WebRequest @web -Uri "$base/v$previous/$exe" -OutFile "$scratch/$exe"
+    Test-DockPackage $scratch $previous
+    $feed = Get-DockAssets $scratch $previous | Where-Object Name -CEQ 'latest.json'
+    if ($Record.windowsDigest -and $Record.windowsDigest -cne $feed.Digest) { throw '上一版 Windows 更新清单已变化' }
+    $Record.windowsDigest = $feed.Digest
+    $mac
+    $feed
+}
+
 function Publish-DockGitHub([string]$Directory, $Record) {
     Assert-DockOrigin
     $sha = $Record.commit
     $version = $Record.version
     $tag = "v$version"
-    $expected = @(Get-DockAssets $Directory $version)
+    if ($Record.macOnly) {
+        $expected = @(Get-DockMacOnlyAssets $Directory $Record)
+    } else {
+        $expected = @(Get-DockAssets $Directory $version)
+    }
     $notes = (Invoke-DockGit show "$($sha):docs/releases/$version.md") -join [char]10
     if (!$notes.Trim()) { throw '缺少发布说明' }
     Assert-DockPublic $notes
@@ -117,6 +149,7 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     if (!$release -or $release.draft) {
         $latest = Invoke-DockApi 'releases/latest' -AllowMissing
         Assert-DockLatest $latest $version
+        if ($Record.macOnly -and $latest.tag_name -cne "v$($Record.previous)") { throw '上一版已变化，请核对 Mac 发布记录' }
         if ($latest) { $Record.previous = $latest.tag_name.Substring(1) }
     } elseif ((Get-DockTag $tag) -ne $sha) { throw '已发布标签指向其他提交' }
 
@@ -126,7 +159,10 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     Write-Host "GitHub main 和 $tag 已同步"
     # Resolve the exact main-push artifact *after* pushing. A retry uses the same
     # SHA, Windows signature and cached four files, even if the branch has moved.
-    if (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform -or $Record.macSigned) {
+    if ($Record.macOnly) {
+        if ($release) { Assert-DockAssets $release $expected -Partial:$release.draft }
+        Write-Host '已核对五个本机 Mac 文件和上一版 Windows 更新清单'
+    } elseif (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform -or $Record.macSigned) {
         $mac = @(Get-DockReleaseMacAssets $Record 720)
         if ($mac.Count -ne (4 + [int][bool]$Record.macSigned)) { throw 'Mac 安装包或更新签名不完整，未公开发布' }
         $expected += $mac

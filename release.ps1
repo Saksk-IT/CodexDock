@@ -3,6 +3,7 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [switch]$LocalOnly,
+    [switch]$MacOnly,
     [switch]$Retry,
     [string]$Package
 )
@@ -16,7 +17,20 @@ $lock = $null
 try {
     $gitDir = Invoke-DockGit rev-parse --path-format=absolute --git-common-dir
     $lock = [IO.File]::Open((Join-Path $gitDir 'dock-release.lock'),'OpenOrCreate','ReadWrite','None')
-    if ($Retry) {
+    if ($MacOnly) {
+        if (!$IsMacOS -or $env:LOCALAPPDATA) { throw '请在原生 macOS 环境运行 -MacOnly' }
+        . "$PSScriptRoot/scripts/release-macos.ps1"
+        if (!$Retry) {
+            if ($Package) { throw '首次构建不能指定签名包目录' }
+            $Package = New-DockMacPackage $Version
+        } elseif (!$Package) {
+            if (!$Version) { $Version = Get-DockVersion }
+            $Package = Join-Path (Get-DockReleaseRoot) "versions/$Version"
+        }
+        $record = Read-DockReceipt $Package -MacOnly
+        if ($Version -and $record.version -cne $Version) { throw '请求版本与存档不符' }
+        Publish-DockLocalMac $Package $record
+    } elseif ($Retry) {
         if (!$Package) {
             if (!$Version) { $Version = Get-DockVersion }
             $Package = Join-Path (Get-DockReleaseRoot) "versions/$Version"
@@ -45,7 +59,7 @@ try {
     # A slow remote must never hold the local version/merge lock.
     $lock.Dispose()
     $lock = $null
-    if (!$LocalOnly) {
+    if (!$LocalOnly -and $record.local) {
         $prompt = $env:GIT_TERMINAL_PROMPT
         $interactive = $env:GCM_INTERACTIVE
         try {
@@ -53,10 +67,11 @@ try {
             $env:GCM_INTERACTIVE = 'Never'
             . "$DockRoot/scripts/release-github.ps1"
             Publish-DockGitHub $Package $record
-            & "$DockRoot/scripts/verify-release.ps1" -Package $Package
+            & "$DockRoot/scripts/verify-release.ps1" -Package $Package -MacOnly:$MacOnly
         } catch {
             Write-Warning "本机发布已保留，GitHub 步骤未完成。$($_.Exception.Message)"
-            Write-Warning "排除问题后执行 .\release.ps1 -Retry -Package `"$Package`""
+            $mode = if ($MacOnly) { ' -MacOnly' } else { '' }
+            Write-Warning "排除问题后执行 .\release.ps1$mode -Retry -Package `"$Package`""
         } finally {
             $env:GIT_TERMINAL_PROMPT = $prompt
             $env:GCM_INTERACTIVE = $interactive

@@ -128,6 +128,15 @@ exit 0
     Assert-Rejected { Sync-DockCommit $ours 'v2.0.1' } '分叉'
     if ((Get-DockTag 'v2.0.1') -or (Invoke-TestGit rev-parse main) -ne $ours) { throw 'changed local or remote refs' }
     Write-Host 'PASS atomic sync, retry, tag conflict and two-machine divergence'
+    if ($IsMacOS) {
+        Set-Content -LiteralPath docs/releases/1.0.1.md -Value 'Mac only'
+        New-DockVersion -MacOnly
+        $sha = Invoke-TestGit rev-parse HEAD
+        New-DockVersion -MacOnly
+        if ((Invoke-TestGit rev-parse HEAD) -ne $sha -or (Get-DockVersion) -ne '1.0.1' -or
+            (Invoke-TestGit log -1 --format=%B) -cnotcontains '[skip ci]') { throw 'Mac retry changed release or enabled CI' }
+        Write-Host 'PASS local Mac version preparation and skipped push workflows'
+    }
 } finally {
     $env:LOCALAPPDATA = $localAppData
     Set-Location -LiteralPath $start
