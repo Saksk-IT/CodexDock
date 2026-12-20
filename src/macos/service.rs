@@ -12,6 +12,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod scan;
+
 struct Client {
     _child: Child,
     input: ChildStdin,
@@ -124,19 +126,6 @@ impl Client {
             .take(50)
             .collect();
         Ok(json!({"threads":threads,"cursor":result["nextCursor"].as_str()}))
-    }
-
-    async fn watch(&mut self, id: Uuid, cwd: &Path, home: &Path) -> Result<Value> {
-        let data = self
-            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
-            .await?;
-        let latest = self
-            .call(
-                "thread/turns/list",
-                json!({"threadId":id,"itemsView":"notLoaded","limit":1,"sortDirection":"desc"}),
-            )
-            .await?;
-        super::automatic::inspect(id, &data["thread"], &latest["data"][0], cwd, home)
     }
 
     async fn thread(&mut self, id: Uuid) -> Result<Value> {
@@ -393,14 +382,24 @@ async fn resume(
     drop(pipe);
     let mut output = BufReader::new(child.stdout.take().context("无法确认任务")?);
     let mut started = false;
-    let mut completed = false;
+    let mut phase = "";
+    // The GUI receives only status transitions. Never forward CLI messages,
+    // prompts, tool parameters or paths from the JSON event stream.
+    let mut report = |value: &'static str| -> Result<()> {
+        if input["progress"] == true && phase != value {
+            use std::io::Write;
+            println!("{}", json!({"phase":value}));
+            std::io::stdout().flush()?;
+            phase = value;
+        }
+        Ok(())
+    };
+    report("sent")?;
     loop {
         let mut line = Vec::new();
         const MAX: u64 = 16 * 1024 * 1024;
         let n = (&mut output).take(MAX).read_until(b'\n', &mut line).await?;
-        if n == 0 {
-            break;
-        }
+        ensure!(n != 0, "未确认续跑完成，请在原会话查看");
         ensure!(n < MAX as usize, "任务输出过大，请在原会话确认");
         let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -409,16 +408,28 @@ async fn resume(
             Some("thread.started") => {
                 ensure!(msg["thread_id"] == id.to_string(), "会话不符，请手动核对");
                 started = true;
+                report("accepted")?;
             }
-            Some("turn.completed") if started => completed = true,
+            Some("turn.started" | "item.started" | "item.completed") if started => {
+                report("running")?
+            }
+            Some("turn.completed") if started => break,
             Some("turn.failed") => bail!("续跑未完成，请在原会话查看"),
             _ => {}
         }
     }
-    ensure!(
-        child.wait().await?.success() && completed,
-        "未确认续跑完成，请在原会话查看"
-    );
+    // A tool or child process may inherit stdout long after the turn ends.
+    // Bound shutdown and drain concurrently instead of waiting for EOF.
+    let exit = timeout(Duration::from_secs(8), async {
+        let mut sink = tokio::io::sink();
+        tokio::select! {
+            status = child.wait() => status,
+            _ = tokio::io::copy(&mut output, &mut sink) => child.wait().await,
+        }
+    })
+    .await
+    .context("已收到完成事件，客户端退出状态待核对")??;
+    ensure!(exit.success(), "未确认续跑完成，请在原会话查看");
     Ok(json!({"id":id,"completed":true}))
 }
 
@@ -431,14 +442,11 @@ pub(super) fn run(
 ) -> Result<Value> {
     // A terminal holds both its shared client lock and a per-thread lock.
     // Its read-only launch check must not block a sibling opening another project.
-    let _idle = (action == "continue-turn")
-        .then(|| super::switch::idle(home))
-        .transpose()?;
     // Session queries take a shared client lease in the caller before the
     // catalog lock is released. They do not modify the login or send a turn.
     let _guard = (!matches!(
         action,
-        "thread" | "threads" | "turns" | "inspect" | "continue-turn"
+        "thread" | "threads" | "turns" | "inspect" | "watch-turn" | "continue-turn" | "pause-turn"
     ))
     .then(|| super::switch::job_lock(home))
     .transpose()?;
@@ -450,43 +458,16 @@ pub(super) fn run(
         let mut client = timeout(limit, Client::start(command(cli, home, &options)?))
             .await
             .context("CLI 连接超时")??;
-        if action == "watch-turn" {
+        if matches!(action, "watch-turn" | "pause-turn") {
             return timeout(limit, async {
-                if input["beforeQuit"] == true {
-                    let mut cursor = None;
-                    for _ in 0..10 {
-                        let page = client.sessions(cursor.as_deref()).await?;
-                        for session in page["threads"].as_array().context("无法核对桌面会话")?
-                        {
-                            ensure!(
-                                matches!(
-                                    session["status"].as_str(),
-                                    Some("idle" | "notLoaded" | "systemError")
-                                ),
-                                "有正在执行、待交互或状态未知的会话，保留桌面窗口"
-                            );
-                        }
-                        cursor = page["cursor"].as_str().map(str::to_owned);
-                        if cursor.is_none() {
-                            break;
-                        }
-                    }
-                    ensure!(cursor.is_none(), "桌面会话较多，请手动退出客户端");
+                if action == "pause-turn" {
+                    client.pause(&input, home).await
+                } else {
+                    client.review(&input, home).await
                 }
-                let mut rows = Vec::new();
-                for target in super::recovery::selection(&input)? {
-                    let cwd = target.cwd.context("未提供会话项目")?;
-                    // An unavailable or active session never authorizes another send.
-                    if let Ok(_lock) = super::switch::thread_lock(home, target.id) {
-                        if let Ok(row) = client.watch(target.id, &cwd, home).await {
-                            rows.push(row);
-                        }
-                    }
-                }
-                Ok(json!(rows))
             })
             .await
-            .context("会话检查超时")?;
+            .context("会话检查超时，已保留原窗口")?;
         }
         if action == "continue-turn" {
             let id = Uuid::parse_str(input["id"].as_str().context("缺少会话")?)?;
@@ -500,7 +481,7 @@ pub(super) fn run(
                     super::automatic::enough(&account["limits"], &input),
                     "新登录额度不足或未知"
                 );
-                let row = client.watch(id, cwd, home).await?;
+                let (row, _) = client.watch(id, cwd, home).await?;
                 super::automatic::verify(&input, &row)?;
                 let proof = super::transfer::binding(home)?.context("无法确认本机登录")?;
                 ensure!(

@@ -21,14 +21,17 @@ pub(super) fn inspect(
         row["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) == Some(id),
         "会话已改变"
     );
+    let active = row["status"]["type"] == "active";
+    let waiting = row["status"]["activeFlags"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty());
     ensure!(
-        matches!(
-            row["status"]["type"].as_str(),
-            Some("idle" | "notLoaded" | "systemError")
-        ) && row["status"]["activeFlags"]
-            .as_array()
-            .is_none_or(|a| a.is_empty()),
-        "会话进行中、待交互或状态未知"
+        active
+            || (matches!(
+                row["status"]["type"].as_str(),
+                Some("idle" | "notLoaded" | "systemError")
+            ) && !waiting),
+        "会话状态未知"
     );
     ensure!(
         row["modelProvider"] == "openai"
@@ -67,9 +70,13 @@ pub(super) fn inspect(
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .context("缺少轮次")?;
     let state = match turn["status"].as_str() {
+        _ if active && waiting => "waiting",
+        Some("inProgress") if active => "running",
+        _ if active => anyhow::bail!("活动轮次不明"),
         Some("failed") if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" => "quota",
         Some("completed") => "completed",
-        Some("interrupted" | "failed") => "stopped",
+        Some("interrupted") => "interrupted",
+        Some("failed" | "cancelled" | "canceled") => "stopped",
         _ => anyhow::bail!("轮次尚未结束或状态未知"),
     };
     let meta = fs::metadata(cwd)?;
@@ -82,16 +89,34 @@ pub(super) fn inspect(
     let key = format!("{:?}", meta.created()?);
     let stamp = format!("{:x}", Sha256::digest(format!("{id}:{turn_id}")));
     let sent = home.join(".dock-recovery").join(&stamp).try_exists()?;
-    Ok(json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent}))
+    let title = row["name"]
+        .as_str()
+        .or_else(|| row["preview"].as_str())
+        .unwrap_or("未命名会话");
+    Ok(
+        json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent,
+        "desktop": row["source"]=="vscode", "title":title.chars().take(140).collect::<String>(),
+        "ended":turn["completedAt"].as_i64(), "updated":row["updatedAt"].as_i64()}),
+    )
+}
+
+pub(super) fn same_turn(request: &Value, current: &Value) -> bool {
+    ["id", "cwd", "project", "turn"]
+        .iter()
+        .all(|k| current[k].is_string() && current[k] == request[k])
+        && (request["desktop"] != true || current["desktop"] == true)
 }
 
 pub(super) fn verify(request: &Value, current: &Value) -> Result<()> {
     ensure!(
-        current["state"] == "quota"
+        (current["state"] == "quota"
+            || (current["state"] == "interrupted"
+                && current["desktop"] == true
+                && current["paused"] == true
+                && current["ended"].is_i64()
+                && request["pausedAt"] == current["ended"]))
             && current["sent"] == false
-            && ["id", "cwd", "project", "turn"]
-                .iter()
-                .all(|k| current[k].is_string() && current[k] == request[k]),
+            && same_turn(request, current),
         "会话已有进展、项目变化或本轮已发送，未重复续跑"
     );
     Ok(())

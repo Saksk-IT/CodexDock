@@ -50,7 +50,8 @@ pub(super) fn cli_lock(home: &Path) -> Result<Lease> {
 
 pub(super) fn thread_lock(home: &Path, id: Uuid) -> Result<Lease> {
     let file = lock_file(home, &format!(".dock-thread-{id}"))?;
-    file.try_lock().context("此会话已在本机终端打开")?;
+    file.try_lock()
+        .context("此会话正在续跑或已在本机终端打开")?;
     Ok(Lease(file))
 }
 
@@ -65,6 +66,10 @@ pub(super) fn desktop_lock(home: &Path) -> Result<Lease> {
 fn leases(home: &Path) -> Result<[Lease; 3]> {
     let desktop = desktop_lock(home)?;
     let job = job_lock(home)?;
+    Ok([desktop, job, exclusive_client(home)?])
+}
+
+pub(super) fn exclusive_client(home: &Path) -> Result<Lease> {
     let client = lock_file(home, ".dock-client")?;
     client.try_lock().map_err(|e| match e {
         std::fs::TryLockError::WouldBlock => anyhow::anyhow!(
@@ -74,7 +79,7 @@ fn leases(home: &Path) -> Result<[Lease; 3]> {
             anyhow::Error::new(e).context("无法核对终端占用，请检查实例目录权限")
         }
     })?;
-    Ok([desktop, job, Lease(client)])
+    Ok(Lease(client))
 }
 
 pub(super) fn idle(home: &Path) -> Result<[Lease; 3]> {

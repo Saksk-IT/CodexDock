@@ -134,7 +134,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
                 guard control === job else { return }
                 let result = try await Task.detached { [weak self] in
                     let input = try JSONSerialization.data(withJSONObject: ["email": expected, "callbackPort": port] as [String: Any])
-                    let data = try Runtime.call(["web-login", id], input: input, control: job) { [weak self] url, route in
+                    let data = try Runtime.call(["web-login", id], input: input, control: job, onLogin: { [weak self] url, route in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.control === job else { return }
                             self.started = url
@@ -144,7 +144,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
                             self.hasLink = true
                             if embedded { self.reopen() } else { self.external() }
                         }
-                    }
+                    })
                     return try JSONDecoder().decode(Account.self, from: data)
                 }.value
                 guard control === job else { owner.run(); return }

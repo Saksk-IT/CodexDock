@@ -336,6 +336,49 @@ def assign(data, valid):
 owner = next(a for a in state()["library"] if a["ownerId"]==profile)
 assert owner["email"]=="demo@example.invalid"
 login = auth.read_bytes()
+import time, select
+gate = home / "finish"
+env.update(FIXTURE_BATCH="1",FIXTURE_GATE=str(gate))
+for i in range(2,9):
+    (home / "sessions" / ("rollout-"+thread[:-1]+str(i)+".jsonl")).touch()
+(pathlib.Path(os.environ["FIXTURE_CWD"]) / "project-2").mkdir()
+scan = {"since":int(time.time())-60}
+def query(action, data):
+    return json.loads(subprocess.check_output([exe,action,profile],env=env,timeout=8,
+                                               input=json.dumps(data).encode()))
+rows = query("watch-turn",scan)
+assert [r["state"] for r in rows] == ["quota","quota","running","waiting","completed","previous"]
+assert rows[0]["project"] != rows[1]["project"]
+assert subprocess.run([exe,"watch-turn",profile],env=env,input=json.dumps(dict(scan,beforeQuit=True)),
+                      text=True,capture_output=True).returncode != 0
+def start(target, verb="continue-turn", **extra):
+    request = dict(target,binding=account["binding"], loginKey=account["loginKey"], email=account["email"],
+                   prompt="继续测试",short=5,week=10,progress=True,**extra)
+    job = subprocess.Popen([exe,verb,profile],env=dict(env,CODEXDOCK_JOB="1"),
+                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
+    job.stdin.write((json.dumps(request)+"\n").encode())
+    return job
+with start(rows[3],"pause-turn",allowInterrupt=True) as waiting:
+    assert waiting.wait(timeout=8) != 0
+with start(rows[2],"pause-turn",allowInterrupt=True) as running:
+    assert running.wait(timeout=8) == 0 and json.loads(running.stdout.read())["state"] == "interrupted"
+with start(rows[0]) as one, start(rows[1]) as two:
+    for job in [one,two]:
+        for phase in ["sent","accepted","running"]:
+            assert select.select([job.stdout],[],[],6)[0]
+            assert json.loads(job.stdout.readline()) == {"phase":phase}
+    assert query("threads",{})["threads"] and query("turns",{"id":rows[0]["id"]})["turns"]
+    assert one.poll() is None and two.poll() is None
+    assign({"first":owner["binding"],"unbind":True},False)
+    with start(rows[0]) as duplicate:
+        assert duplicate.wait(timeout=6) != 0
+    one.stdin.close()
+    assert one.wait(timeout=6) != 0 and two.poll() is None
+    gate.touch()
+    assert two.wait(timeout=6) == 0 and json.loads(two.stdout.read())["completed"]
+assert all(r["sent"] for r in query("watch-turn",scan)[:2])
+assert auth.read_bytes() == login
+print("PASS parallel recovery, session reads, pause, cancel, binding and duplicate guards")
 assign({"first":"stale","unbind":True},False)
 assert auth.read_bytes()==login
 assign({"first":owner["binding"],"unbind":True},True)

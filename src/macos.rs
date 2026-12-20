@@ -387,7 +387,7 @@ pub(super) fn run() -> Result<()> {
             println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
-        | "watch-turn" | "continue-turn" | "authorize")
+        | "watch-turn" | "continue-turn" | "pause-turn" | "authorize")
             if args.len() == 2 =>
         {
             let target = id(&args[1])?;
@@ -407,29 +407,28 @@ pub(super) fn run() -> Result<()> {
                     );
                 }
             }
-            if matches!(action, "watch-turn" | "continue-turn") {
+            if matches!(action, "watch-turn" | "continue-turn" | "pause-turn") {
                 ensure!(
                     !options.flagged && !options.archived,
                     "已归档或标记降智的实例不参与自动续跑"
                 );
             }
-            if action == "continue-turn" {
+            if matches!(action, "continue-turn" | "pause-turn") {
                 ensure!(
                     env::var_os("CODEXDOCK_JOB").is_some(),
                     "请从工作台启动自动恢复"
                 );
-                if let Ok(app) = search.desktop() {
-                    ensure!(
-                        !launch::running(&app).contains_key(&home.join("desktop")),
-                        "请先退出对应桌面窗口"
-                    );
-                }
                 options.task_proxy.clear();
             }
             let project = store.workdir(item);
-            let _reader = matches!(action, "threads" | "turns" | "inspect")
-                .then(|| switch::cli_lock(&home))
-                .transpose()?;
+            // Hold the login stable before releasing the catalog. Independent
+            // sessions, read-only views and the desktop can all share it.
+            let _reader = matches!(
+                action,
+                "threads" | "turns" | "inspect" | "watch-turn" | "continue-turn" | "pause-turn"
+            )
+            .then(|| switch::cli_lock(&home))
+            .transpose()?;
             drop(store);
             let live = env::var_os("CODEXDOCK_JOB").is_some();
             ensure!(action != "authorize" || live, "请从工作台授权");
@@ -498,7 +497,11 @@ pub(super) fn run() -> Result<()> {
                 return launch::terminal(&home, &cli, item.id, verb, thread, &item.options.proxy);
             }
             let options = item.options.clone();
-            let lease = switch::cli_lock(&home)?;
+            let lease = if matches!(verb, "login" | "logout") {
+                switch::exclusive_client(&home)?
+            } else {
+                switch::cli_lock(&home)?
+            };
             let thread_lock = thread
                 .map(|id| switch::thread_lock(&home, id))
                 .transpose()?;

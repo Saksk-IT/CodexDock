@@ -217,13 +217,15 @@ enum Runtime {
 
     // Pass account identities, file selections and notes over stdin, never in argv.
     static func call(_ arguments: [String], input: Data? = nil, control: JobControl? = nil,
+                     progress: ((String) -> Void)? = nil,
                      onLogin: ((URL, String) throws -> Void)? = nil) throws -> Data {
         try Journal.shared.measure(arguments.first ?? "task", profile: arguments.dropFirst().first) {
-            try invoke(arguments, input: input, control: control, onLogin: onLogin)
+            try invoke(arguments, input: input, control: control, progress: progress, onLogin: onLogin)
         }
     }
 
     private static func invoke(_ arguments: [String], input: Data?, control: JobControl?,
+                               progress: ((String) -> Void)?,
                                onLogin: ((URL, String) throws -> Void)?) throws -> Data {
         let limit = ["import", "export"].contains(arguments.first) ? 32 * 1024 * 1024 : 256 * 1024
         guard (input?.count ?? 0) + (control == nil ? 0 : 1) < limit else {
@@ -270,7 +272,21 @@ enum Runtime {
                 }
             }
         }
-        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        var bytes = Data()
+        if let progress, arguments.first == "continue-turn" {
+            while let byte = try pipe.fileHandleForReading.read(upToCount: 1)?.first {
+                if byte == 10, let event = try? JSONDecoder().decode([String: String].self, from: bytes),
+                   let phase = event["phase"] {
+                    progress(phase)
+                    bytes.removeAll(keepingCapacity: true)
+                } else {
+                    bytes.append(byte)
+                    guard bytes.count < 4096 else { throw LaunchError(message: "续跑状态异常，请核对原会话。") }
+                }
+            }
+        } else {
+            bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        }
         let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {
