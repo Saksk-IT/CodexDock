@@ -140,8 +140,14 @@ pub(super) fn terminal(
     id: Uuid,
     action: &str,
     thread: Option<Uuid>,
+    proxy: &str,
 ) -> Result<()> {
-    let script = terminal_script(&env::current_exe()?, cli, id, action, thread)?;
+    let mut script = terminal_script(&env::current_exe()?, cli, id, action, thread)?;
+    if let Some(key) = super::settings::managed(proxy)? {
+        // Terminal is launched by LaunchServices and cannot inherit the GUI's environment.
+        let port = endpoint(proxy)?.port();
+        script.insert_str("#!/bin/sh\n".len(), &format!("export {key}={port}\n"));
+    }
     let path = home.join(format!(
         "{action}{}.command",
         thread.map(|s| format!("-{s}")).unwrap_or_default()

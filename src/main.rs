@@ -38,6 +38,7 @@ mod frame;
 mod launch;
 #[cfg(windows)]
 mod model;
+mod nodes;
 #[cfg(windows)]
 mod paint;
 mod portable;

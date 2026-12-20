@@ -4,7 +4,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+pub(super) fn managed(value: &str) -> Result<Option<String>> {
+    value
+        .strip_prefix("node:")
+        .map(|id| {
+            let id = Uuid::parse_str(id).context("节点编号无效")?;
+            Ok(format!("CODEXDOCK_NODE_{}", id.simple()))
+        })
+        .transpose()
+}
+
 pub(super) fn endpoint(value: &str) -> Result<std::net::SocketAddr> {
+    if let Some(key) = managed(value)? {
+        let port = std::env::var(key)
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|port| *port > 1023)
+            .context("代理节点未启动，请在工作台检查内核")?;
+        return Ok(([127, 0, 0, 1], port).into());
+    }
     let addr = value.strip_prefix("http://").unwrap_or(value);
     let addr = addr
         .strip_prefix("localhost:")
@@ -60,7 +78,7 @@ impl Options {
             "分组最多 48 个字符，备注最多 500 个字符"
         );
         for addr in [&self.proxy, &self.task_proxy] {
-            if !matches!(addr.as_str(), "" | "direct") {
+            if !matches!(addr.as_str(), "" | "direct") && managed(addr)?.is_none() {
                 endpoint(addr)?;
             }
         }
@@ -144,6 +162,25 @@ impl Change {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn managed_proxies_require_the_selected_engine() -> Result<()> {
+        let id = Uuid::new_v4();
+        let slot = format!("node:{id}");
+        let item = Options {
+            proxy: slot.clone(),
+            ..Options::default()
+        }
+        .validated()?;
+        assert_eq!(item.background_route(), slot);
+        assert!(endpoint(&slot).is_err());
+        assert!(managed("node:../bad").is_err());
+        assert_eq!(
+            managed(&slot)?,
+            Some(format!("CODEXDOCK_NODE_{}", id.simple()))
+        );
+        Ok(())
+    }
 
     #[test]
     fn legacy_settings_and_overrides_keep_client_and_background_separate() -> Result<()> {

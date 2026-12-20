@@ -89,6 +89,34 @@ pub(super) fn run() -> Result<()> {
     let id = |s: &str| Uuid::parse_str(s).context("无效的实例编号");
     match args[0].as_str() {
         "list" if args.len() == 1 => list(&store, &search),
+        "route" if args.len() == 2 => {
+            let options = &store.get(id(&args[1])?)?.options;
+            println!(
+                "{}",
+                json!({"client":options.proxy,"task":options.background_route()})
+            );
+        }
+        "node-import" if args.len() == 1 => {
+            drop(store);
+            let request = input()?;
+            let path = Path::new(request["path"].as_str().context("请选择 YAML 文件")?);
+            storage::check_file(path)?;
+            ensure!(path.is_absolute() && path.is_file(), "请选择本地配置文件");
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?
+                .take(8 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)?;
+            let (nodes, skipped) = crate::nodes::parse(&bytes)?;
+            println!("{}", json!({"nodes":nodes,"skipped":skipped}));
+        }
+        "node-config" if args.len() == 1 => {
+            drop(store);
+            let mut request = input()?;
+            let node = crate::nodes::Node::parse(request["value"].take())?;
+            let port: u16 = serde_json::from_value(request["port"].take())?;
+            ensure!(port > 1023, "请选择非特权端口");
+            println!("{}", crate::nodes::config(node.value, port));
+        }
         "create" | "edit" => {
             let edit = args[0] == "edit";
             let index = if edit { 2 } else { 1 };
@@ -253,7 +281,7 @@ pub(super) fn run() -> Result<()> {
             }
             let cli = verified_cli(&search)?;
             if action.starts_with("terminal") {
-                return launch::terminal(&home, &cli, item.id, verb, thread);
+                return launch::terminal(&home, &cli, item.id, verb, thread, &item.options.proxy);
             }
             let options = item.options.clone();
             let _lease = switch::cli_lock(&home)?;
@@ -262,7 +290,9 @@ pub(super) fn run() -> Result<()> {
                 .transpose()?;
             drop(store);
             if let Some(id) = thread {
-                let info = service::run("thread", &cli, &home, options.clone(), json!({"id":id}))?;
+                let mut client_options = options.clone();
+                client_options.task_proxy.clear();
+                let info = service::run("thread", &cli, &home, client_options, json!({"id":id}))?;
                 ensure!(info["status"] != "active", "会话正在运行，未重复打开");
                 if verb == "resume" {
                     work = PathBuf::from(
