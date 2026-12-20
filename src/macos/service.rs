@@ -304,10 +304,7 @@ pub(super) fn run(
     options: Options,
     input: Value,
 ) -> Result<Value> {
-    let lock = home.join(".dock-job");
-    super::storage::check_file(&lock)?;
-    let file = fs::File::options().create(true).append(true).open(lock)?;
-    file.try_lock().context("此实例已有后台操作，请稍后再试")?;
+    let _guard = super::switch::job_lock(home)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -404,6 +401,14 @@ pub(super) fn run(
             let daily: Vec<Value> = usage["dailyUsageBuckets"].as_array().into_iter().flatten()
                 .filter_map(|d| Some(json!({"date":d["startDate"].as_str()?.get(..10)?,"tokens":d["tokens"].as_u64()?}))).collect();
             result["daily"] = json!(daily);
+        }
+        if let Ok(Some(proof)) = super::transfer::binding(home) {
+            if result["email"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase() == proof.identity.0)
+            {
+                result["binding"] = json!(proof.stamp);
+            }
         }
         result["updated"] = json!(chrono::Utc::now().timestamp());
         Ok(result)

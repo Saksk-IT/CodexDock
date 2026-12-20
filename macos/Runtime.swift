@@ -60,6 +60,7 @@ struct Account: Decodable {
     let limits: Limits?
     let warning, message, reply: String?
     let daily: [UsageDay]?
+    var binding: String?
 }
 
 struct Session: Identifiable, Decodable {
@@ -236,6 +237,15 @@ final class Workspace: ObservableObject {
                     notice = try JSONDecoder().decode([String: String].self, from: result)["message"]
                     if action == "import" { selection = "library" }
                 }
+                if arguments.first == "swap" {
+                    let ids = Set(arguments.dropFirst())
+                    for id in ids {
+                        accounts[id] = nil
+                        issues[id] = nil
+                    }
+                    notice = "已互换本机登录。正在核对两边的账号和额度。"
+                    enqueue(snapshot.instances.filter { ids.contains($0.id) })
+                }
                 if let action = arguments.first, ["terminal-login", "terminal-logout"].contains(action) {
                     let id = arguments[1]
                     accounts[id] = nil
@@ -259,6 +269,24 @@ final class Workspace: ObservableObject {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    func canSwap(_ item: Instance) -> Bool {
+        guard let info = accounts[item.id], info.binding != nil, info.limits != nil else { return false }
+        return !item.options.archived && !item.options.flagged && item.hasLogin && item.pid == nil &&
+            jobs[item.id] == nil && !batch.contains(item.id) && Date().timeIntervalSince1970 - info.updated < 600
+    }
+
+    func swap(_ first: Instance, _ second: Instance) {
+        guard canSwap(first), canSwap(second),
+              let a = accounts[first.id]?.binding, let b = accounts[second.id]?.binding else {
+            error = "请先关闭两个客户端并刷新两边的账号。"
+            return
+        }
+        do {
+            let input = try JSONEncoder().encode(["first": a, "second": b])
+            run(["swap", first.id, second.id], input: input)
+        } catch { self.error = error.localizedDescription }
     }
 
     func configure(_ draft: Draft) {

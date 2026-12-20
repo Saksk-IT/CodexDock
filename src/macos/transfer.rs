@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
 use uuid::Uuid;
@@ -111,12 +111,59 @@ fn info(row: &Value) -> Result<(Value, String, Options)> {
     Ok((auth, name, options))
 }
 
+pub(super) struct Binding {
+    pub identity: (String, String),
+    pub stamp: String,
+}
+
+// These local claims are only matching hints. Authentication is performed by
+// the CLI. A changed inode, size or modification timestamp invalidates consent.
+fn identity(auth: &Value) -> Option<(String, String)> {
+    let tokens = &auth["tokens"];
+    let claims = decode_jwt_payload_value(tokens["id_token"].as_str()?)?;
+    let email = read_json_string(&claims, &["email"])?.to_lowercase();
+    let account = read_json_string(tokens, &["account_id"]).or_else(|| {
+        read_json_string(
+            &claims["https://api.openai.com/auth"],
+            &["chatgpt_account_id"],
+        )
+    })?;
+    Some((email, account))
+}
+
+pub(super) fn binding(home: &Path) -> Result<Option<Binding>> {
+    let file = home.join("auth.json");
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let meta = file.symlink_metadata()?;
+    let auth: Value = serde_json::from_str(&read(&file)?)
+        .ok()
+        .context("无法读取本机登录")?;
+    if !(auth["auth_mode"].is_null() || auth["auth_mode"] == "chatgpt")
+        || !auth["OPENAI_API_KEY"].is_null()
+        || extract_codex_tokens_from_value(&auth).is_none()
+    {
+        return Ok(None);
+    }
+    let stamp = format!(
+        "{}-{}-{}-{}-{}",
+        meta.dev(),
+        meta.ino(),
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec()
+    );
+    Ok(identity(&auth).map(|identity| Binding { identity, stamp }))
+}
+
 pub(super) fn import(store: &mut Store, path: &Path) -> Result<Value> {
     let entries = rows(&read(path)?)?
         .iter()
         .map(info)
         .collect::<Result<Vec<_>>>()?;
     let mut seen = HashSet::new();
+    let mut accounts = HashSet::new();
     let mut names = HashSet::new();
     for item in &store.instances {
         names.insert(item.name.clone());
@@ -124,6 +171,9 @@ pub(super) fn import(store: &mut Store, path: &Path) -> Result<Value> {
         super::skydive::check_storage(&store.home(item.id))?;
         if let Ok(raw) = read(&file) {
             if let Ok(obj) = serde_json::from_str::<Value>(&raw) {
+                if let Some(key) = identity(&obj) {
+                    accounts.insert(key);
+                }
                 if let Some(key) = obj["tokens"]["access_token"].as_str() {
                     seen.insert(key.to_owned());
                 }
@@ -135,6 +185,9 @@ pub(super) fn import(store: &mut Store, path: &Path) -> Result<Value> {
     let result = (|| -> Result<()> {
         for (auth, label, options) in entries {
             if !seen.insert(auth["tokens"]["access_token"].as_str().unwrap().to_owned()) {
+                continue;
+            }
+            if identity(&auth).is_some_and(|key| !accounts.insert(key)) {
                 continue;
             }
             let mut name = label.clone();

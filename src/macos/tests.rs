@@ -182,3 +182,41 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn login_exchange_preserves_history_and_refuses_stale_or_busy_profiles() -> Result<()> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let root = Sandbox::new();
+    let mut store = Store::open(&root.0)?;
+    let a = store.save(None, "A", None)?;
+    let b = store.save(None, "B", None)?;
+    for (id, name) in [(a, "one"), (b, "two")] {
+        let home = store.prepare_home(id)?;
+        let payload =
+            URL_SAFE_NO_PAD.encode(json!({"email":format!("{name}@example.invalid")}).to_string());
+        let fake = json!({"tokens":{"account_id":name,"id_token":format!("demo.{payload}.example"),"access_token":name}});
+        fs::write(home.join("auth.json"), serde_json::to_vec(&fake)?)?;
+        fs::write(home.join("history"), name)?;
+    }
+    let proof = |id| transfer::binding(&store.home(id)).unwrap().unwrap();
+    let first = proof(a);
+    let second = proof(b);
+    let pair = [first.stamp.as_str(), second.stamp.as_str()];
+    assert!(switch::swap(&store, a, b, ["wrong", pair[1]]).is_err());
+    let lock = switch::job_lock(&store.home(b))?;
+    assert!(switch::swap(&store, a, b, pair).is_err());
+    drop(lock);
+    let marker = store.home(a).join("desktop/SingletonLock");
+    symlink("missing", &marker)?;
+    assert!(switch::swap(&store, a, b, pair).is_err());
+    fs::remove_file(marker)?;
+    assert_eq!(proof(a).identity, first.identity);
+    assert_eq!(proof(b).identity, second.identity);
+    switch::swap(&store, a, b, pair)?;
+    assert_eq!(proof(a).identity, second.identity);
+    assert_eq!(proof(b).identity, first.identity);
+    assert_eq!(fs::read_to_string(store.home(a).join("history"))?, "one");
+    assert_eq!(fs::read_to_string(store.home(b).join("history"))?, "two");
+    assert!(switch::swap(&store, a, b, pair).is_err());
+    Ok(())
+}

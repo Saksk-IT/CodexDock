@@ -8,6 +8,7 @@ mod service;
 #[path = "launch/skydive.rs"]
 mod skydive;
 mod storage;
+mod switch;
 mod transfer;
 use crate::upstream;
 use serde_json::Value;
@@ -120,6 +121,29 @@ pub(super) fn run() -> Result<()> {
             };
             println!("{result}");
         }
+        "swap" if args.len() == 3 => {
+            let a = id(&args[1])?;
+            let b = id(&args[2])?;
+            let req = input()?;
+            if let Ok(desktop) = search.desktop() {
+                let active = launch::running(&desktop);
+                ensure!(
+                    [a, b]
+                        .iter()
+                        .all(|id| !active.contains_key(&store.home(*id).join("desktop"))),
+                    "请先退出两个桌面实例"
+                );
+            }
+            switch::swap(
+                &store,
+                a,
+                b,
+                [
+                    req["first"].as_str().unwrap_or(""),
+                    req["second"].as_str().unwrap_or(""),
+                ],
+            )?;
+        }
         "check-proxy" if args.len() == 2 => {
             let endpoint = launch::endpoint(&store.get(id(&args[1])?)?.options.proxy)?;
             drop(store);
@@ -191,6 +215,7 @@ pub(super) fn run() -> Result<()> {
                 return launch::terminal(&home, &cli, item.id, verb, thread);
             }
             let options = item.options.clone();
+            let _lease = switch::cli_lock(&home)?;
             drop(store);
             if let Some(id) = thread {
                 let info = service::run("thread", &cli, &home, options.clone(), json!({"id":id}))?;

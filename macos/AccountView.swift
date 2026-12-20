@@ -47,6 +47,7 @@ struct AccountView: View {
     @State private var effort = "medium"
     @State private var action = ""
     @State private var confirming = false
+    @State private var swapping = false
     @State private var identity: [String: String] = [:]
 
     private var account: Account? { workspace.accounts[item.id] }
@@ -78,6 +79,8 @@ struct AccountView: View {
                                     Task { await workspace.execute("authorize", item: item) }
                                 }.disabled(item.hasLogin)
                                 Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }
+                                Button("与其他实例互换账号…") { swapping = true }
+                                Divider()
                                 Button("退出登录…") { request("logout") }
                             }.fixedSize().disabled(offline)
                         }
@@ -125,6 +128,7 @@ struct AccountView: View {
                 Text(item.options.note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .sheet(isPresented: $swapping) { SwitchView(workspace: workspace, item: item) }
         .confirmationDialog(commands[action] ?? "确认操作", isPresented: $confirming, titleVisibility: .visible) {
             Button(commands[action] ?? "继续") {
                 if action == "logout" { workspace.run(["terminal-logout", item.id]) }
@@ -195,5 +199,63 @@ struct AccountView: View {
                 }.frame(height: 112)
             }.padding(10)
         }
+    }
+}
+
+private struct SwitchView: View {
+    @ObservedObject var workspace: Workspace
+    let item: Instance
+    @Environment(\.dismiss) private var dismiss
+    @State private var choice: String?
+    @State private var accepted = false
+
+    private var available: [Instance] {
+        workspace.active.filter { $0.id != item.id && workspace.canSwap($0) }.sorted {
+            let a = workspace.accounts[$0.id]?.limits
+            let b = workspace.accounts[$1.id]?.limits
+            return min(a?.short ?? 100, a?.week ?? 100) > min(b?.short ?? 100, b?.week ?? 100)
+        }
+    }
+
+    var body: some View {
+        let selected = available.first { $0.id == choice }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("互换本机登录").font(.title2.bold())
+            Text("\(item.name)  ·  \(workspace.accounts[item.id]?.email ?? "请先刷新")").lineLimit(1)
+            Text("请先退出两边的桌面版、Skydive 和终端。只显示 10 分钟内已验证、使用文件登录且未标记降智的空闲实例。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("刷新可用账号") { workspace.enqueue(workspace.active.filter { $0.hasLogin && $0.pid == nil }) }
+                if !workspace.jobs.isEmpty || !workspace.batch.isEmpty { ProgressView().controlSize(.small) }
+                Spacer()
+                if !workspace.canSwap(item) { Text("当前实例尚未就绪").foregroundStyle(.orange) }
+            }
+            List(available, selection: $choice) { other in
+                let info = workspace.accounts[other.id]
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(other.name).font(.headline)
+                        Text([info?.email, info?.workspace].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+                    }
+                    Spacer()
+                    Text("5h \(percent(info?.limits?.short))  周 \(percent(info?.limits?.week))")
+                }.tag(other.id).padding(.vertical, 5)
+            }.frame(height: 150)
+            Text("两个账号将可以访问彼此的本地会话。仅交换登录文件，名称、分组、备注、代理、项目和历史仍留在原实例。")
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("两个账号均获准访问对方的项目和历史", isOn: $accepted)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("确认互换") {
+                    guard let selected else { return }
+                    dismiss()
+                    workspace.swap(item, selected)
+                }.disabled(!accepted || selected == nil || !workspace.canSwap(item) || workspace.busy)
+            }
+        }.padding(24).frame(width: 550)
+        .onChange(of: choice) { accepted = false }
+        .onChange(of: workspace.accounts[item.id]?.binding) { accepted = false }
+        .onChange(of: workspace.accounts[choice ?? ""]?.binding) { accepted = false }
     }
 }
