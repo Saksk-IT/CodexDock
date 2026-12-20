@@ -1,6 +1,6 @@
 name: 功能建议
 description: 说明使用场景和希望解决的问题
-labels: ["enhancement", "状态/待开发"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:

@@ -1,18 +1,12 @@
 #requires -Version 7.2
 # Dot-source from a checkout. Never write GitHub credentials to the repository or command line.
-$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/local.ps1"
 $DockRepo = 'Saksk-IT/CodexDock'
-$DockRoot = Split-Path $PSScriptRoot -Parent
 $DockHeaders = $null
 
-function Invoke-DockGit {
-    $out = git -c core.quotePath=false @args
-    if ($LASTEXITCODE -ne 0) { throw "Git $($args[0]) 失败，请核对当前工作区与远端状态" }
-    $out
-}
-
 function Assert-DockOrigin {
-    foreach ($url in @((Invoke-DockGit remote get-url origin), (Invoke-DockGit remote get-url --push origin))) {
+    $urls = @(Invoke-DockGit remote get-url --all origin) + @(Invoke-DockGit remote get-url --push --all origin)
+    foreach ($url in $urls) {
         if ($url -notmatch '^(https://github\.com/|git@github\.com:)Saksk-IT/CodexDock(\.git)?$') {
             throw 'origin 必须指向 Saksk-IT/CodexDock，已停止远端操作'
         }
@@ -43,15 +37,15 @@ function Get-DockHeaders {
 
 function Invoke-DockApi([string]$Path, [string]$Method='GET', $Data=$null, [string]$File, [switch]$AllowMissing) {
     $uri = "https://api.github.com/repos/$DockRepo/$Path"
-    if ($Path -eq 'graphql') { $uri = 'https://api.github.com/graphql' }
     $opts = @{ Uri=$uri; Headers=(Get-DockHeaders); Method=$Method; MaximumRedirection=0
-        SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=120; ErrorAction='Stop'
+        SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=20; ErrorAction='Stop'
         DisableKeepAlive=$true }
     if ($File) {
         if ($Path -notmatch '^releases/\d+/assets$') { throw '无效的附件地址' }
         $name = [uri]::EscapeDataString([IO.Path]::GetFileName($File))
         $opts.Uri = "https://uploads.github.com/repos/$DockRepo/$Path" + "?name=$name"
         $opts.InFile = $File
+        $opts.TimeoutSec = 120
         $opts.ContentType = if ($name.EndsWith('.json')) { 'application/json' } else { 'application/octet-stream' }
     } elseif ($null -ne $Data) {
         $opts.ContentType = 'application/json; charset=utf-8'
@@ -65,7 +59,6 @@ function Invoke-DockApi([string]$Path, [string]$Method='GET', $Data=$null, [stri
         }
         if ($AllowMissing -and $code -eq 404) { return }
         if ($code -ge 200 -and $code -lt 300) {
-            if ($Path -eq 'graphql' -and $result.errors) { throw $result.errors[0].message }
             return $result
         }
         if ($Method -ne 'GET' -or $code -lt 500 -or $try -ge 3) {
@@ -79,20 +72,4 @@ function Get-DockRemoteHead([string]$Branch) {
     $ref = "refs/heads/$Branch"
     $line = Invoke-DockGit ls-remote --heads origin $ref
     if ($line) { return $line.Split()[0] }
-}
-
-function Assert-DockClean {
-    if (Invoke-DockGit status --porcelain --untracked-files=all) {
-        throw '有未提交或未跟踪文件，请先核对任务归属并完成同步'
-    }
-}
-
-function Set-DockStatus([int]$Issue, [string]$Status) {
-    $url = "issues/$Issue"
-    $task = Invoke-DockApi $url
-    if ($task.pull_request) { throw '需要 Issue 编号' }
-    $labels = @($task.labels | Where-Object { $_.name -notlike '状态/*' } | ForEach-Object name)
-    $labels += "状态/$Status"
-    $result = Invoke-DockApi "$url/labels" PUT @{labels=$labels}
-    if ("状态/$Status" -notin $result.name) { throw '任务状态回读失败' }
 }

@@ -9,6 +9,8 @@
 
 /.claude/worktrees/
 *.dpapi
+*.dockkey
+*.bundle
 auth.json
 .env
 .env.*

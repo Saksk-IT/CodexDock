@@ -1,19 +1,15 @@
 #requires -Version 7.2
-[CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$FromVersion)
-. "$PSScriptRoot/release-common.ps1"
+param([Parameter(Mandatory)][string]$Package)
+. "$PSScriptRoot/release-github.ps1"
 Set-Location -LiteralPath $DockRoot
 Assert-DockOrigin
-Assert-DockClean
-$version = Get-DockVersion
+$record = Read-DockReceipt $Package
+$version = $record.version
+$sha = $record.commit
 $tag = "v$version"
-$sha = Invoke-DockGit rev-parse HEAD
-if ((Get-DockTag $tag) -ne $sha) { throw '当前提交与远端版本标签不符' }
-if ([version]$FromVersion -ge [version]$version) { throw '需要从更早版本验证升级' }
-$local = Join-Path $env:LOCALAPPDATA 'CodexDock/releases'
-$expected = @(Get-DockAssets $local $version)
-Test-DockPackage $local
-$dir = Join-Path $DockRoot "target/verify-$tag"
+if ((Get-DockTag $tag) -ne $sha) { throw '提交与公开标签不符' }
+$expected = @(Get-DockAssets $Package $version)
+$dir = Join-Path $DockRoot "target/verify-$tag-$([guid]::NewGuid())"
 New-Item -Path $dir -ItemType Directory -Force | Out-Null
 if ((Get-Item -LiteralPath $dir).LinkType) { throw '请使用独立的本机验收目录' }
 $base = "https://github.com/$DockRepo/releases"
@@ -43,15 +39,42 @@ for ($try=1; ; $try++) {
         Start-Sleep -Seconds (5*$try)
     }
 }
-Test-DockPackage $dir
+Test-DockPackage $dir $version
+$record.verified = $true
+Save-DockReceipt $record $Package
+Write-Host "公开下载及验签通过  $base/tag/$tag"
+if ($record.upgraded) { return }
+if (!$IsWindows -or (Get-DockVersion) -ne $version) {
+    Write-Warning "旧版升级待验收。在 Windows 检出 $tag 后用 -Retry -Package 指定原包"
+    return
+}
+$fromVersion = $record.previous
+$prior = Join-Path (Get-DockReleaseRoot) "CodexDock-windows-x86_64-$fromVersion.exe"
+$name = Split-Path $prior -Leaf
+$priorDir = Join-Path $dir 'previous'
+New-Item -ItemType Directory -Path $priorDir | Out-Null
+$priorUrl = "$base/download/v$fromVersion"
+Invoke-WebRequest @web -Uri "$priorUrl/latest.json" -OutFile "$priorDir/latest.json"
+$manifest = Get-Content -Raw -LiteralPath "$priorDir/latest.json" | ConvertFrom-Json
+if ((Test-Path -LiteralPath $prior -PathType Leaf) -and (Get-FileHash -LiteralPath $prior).Hash -eq $manifest.sha256) {
+    Copy-Item -LiteralPath $prior -Destination "$priorDir/$name"
+} else {
+    Invoke-WebRequest @web -Uri "$priorUrl/$name" -OutFile "$priorDir/$name"
+}
+Test-DockPackage $priorDir $fromVersion
+$oldDir = $env:CODEXDOCK_TEST_FROM_DIR
 $old = $env:CODEXDOCK_TEST_FROM_VERSION
 try {
-    $env:CODEXDOCK_TEST_FROM_VERSION = $FromVersion
+    $env:CODEXDOCK_TEST_FROM_DIR = $priorDir
+    $env:CODEXDOCK_TEST_FROM_VERSION = $fromVersion
     $test = 'update::tests::github_release_upgrades_a_copy_and_keeps_the_original'
     $output = & "$DockRoot/dev.ps1" test --locked $test '--' --ignored --exact
     $output | Out-Host
     if ($LASTEXITCODE -or !($output -match 'test result: ok\. 1 passed')) { throw '真实升级验收未通过' }
 } finally {
+    $env:CODEXDOCK_TEST_FROM_DIR = $oldDir
     $env:CODEXDOCK_TEST_FROM_VERSION = $old
 }
+$record.upgraded = $true
+Save-DockReceipt $record $Package
 Write-Host "已验收 $sha  $base/tag/$tag"

@@ -143,7 +143,10 @@ fn github_release_upgrades_a_copy_and_keeps_the_original() {
     };
     assert_eq!(release.manifest.version, VERSION);
     let file = format!("{}-{version}.exe", manifest::TARGET);
-    let prior = fs::read(root.join("releases").join(file)).unwrap();
+    let source = std::env::var_os("CODEXDOCK_TEST_FROM_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("releases"));
+    let prior = fs::read(source.join(file)).unwrap();
     let sandbox = Sandbox::new();
     fs::create_dir_all(&sandbox.0).unwrap();
     let exe = sandbox.0.join("CodexDock.exe");

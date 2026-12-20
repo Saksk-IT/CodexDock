@@ -1,15 +1,10 @@
 #requires -Version 7.2
-. "$PSScriptRoot/github.ps1"
+. "$PSScriptRoot/local.ps1"
 
 function Get-DockVersion {
     $line = Select-String -LiteralPath 'Cargo.toml' -Pattern '^version = "(\d+\.\d+\.\d+)"$'
     if (@($line).Count -ne 1) { throw 'Cargo.toml 需要唯一的正式版本号' }
     $line.Matches[0].Groups[1].Value
-}
-
-function Invoke-DockCargo {
-    & "$DockRoot/dev.ps1" @args | Out-Host
-    if ($LASTEXITCODE) { throw "Cargo $($args[0]) 失败" }
 }
 
 function Invoke-DockReleaseBuild {
@@ -35,19 +30,6 @@ function Assert-DockBuildPaths([byte[]]$Bytes) {
     if ($text -match '[a-z]:[\\/]Users[\\/]') { throw '构建产物中发现个人目录，已停止签名' }
 }
 
-function Get-DockTag([string]$Tag) {
-    $line = Invoke-DockGit ls-remote --tags origin "refs/tags/$Tag"
-    if ($line) { $line.Split()[0] }
-}
-
-function Get-DockRelease([string]$Tag) {
-    # The authenticated list includes unpublished drafts.
-    $items = @(Invoke-DockApi 'releases?per_page=100' | Where-Object tag_name -eq $Tag)
-    if ($items.Count -gt 1) { throw "重复的 Release $Tag，请先核对草稿" }
-    if ($items.Count) { return $items[0] }
-    Invoke-DockApi "releases/tags/$Tag" -AllowMissing
-}
-
 function Get-DockAssets([string]$Directory, [string]$Version) {
     foreach ($name in @("CodexDock-windows-x86_64-$Version.exe",'latest.json')) {
         $item = Get-Item -LiteralPath (Join-Path $Directory $name)
@@ -60,42 +42,139 @@ function Get-DockAssets([string]$Directory, [string]$Version) {
     }
 }
 
-function Assert-DockAssets($Release, $Expected, [switch]$Partial) {
-    $seen = @{}
-    foreach ($asset in $Release.assets) {
-        $local = $Expected | Where-Object Name -CEQ $asset.name
-        if (!$local -or $seen[$asset.name] -or $asset.state -ne 'uploaded' -or
-            $asset.size -ne $local.Size -or $asset.digest -ne $local.Digest) {
-            throw "附件异常，保留原文件并停止发布 $($asset.name)"
-        }
-        $seen[$asset.name] = $true
-    }
-    if (!$Partial -and $seen.Count -ne $Expected.Count) { throw 'Release 附件不完整' }
+function Test-DockPackage([string]$Directory, [string]$Version, [string]$Commit) {
+    $params = @('run','--locked','--example','publish','--','verify',$Directory,$Version)
+    if ($Commit) { $params += $Commit }
+    Invoke-DockCargo @params
 }
 
-function Send-DockAssets($Release, $Expected) {
-    $path = "releases/$($Release.id)"
-    foreach ($file in $Expected) {
-        $current = Invoke-DockApi $path
-        Assert-DockAssets $current $Expected -Partial
-        if ($file.Name -cin $current.assets.name) { continue }
-        if (!$current.draft -or $current.tag_name -ne $Release.tag_name) { throw '草稿状态已改变' }
-        Write-Host "正在上传 $($file.Name)"
-        try {
-            Invoke-DockApi "$path/assets" POST -File $file.Path | Out-Null
-        } catch {
-            # A broken response does not mean the server discarded the upload.
-            $readback = Invoke-DockApi $path
-            if ($file.Name -cnotin $readback.assets.name) { throw }
-            Assert-DockAssets $readback $Expected -Partial
-        }
-    }
-    $complete = Invoke-DockApi $path
-    Assert-DockAssets $complete $Expected
-    if ($complete.tag_name -cne $Release.tag_name -or $complete.prerelease) { throw 'Release 目标异常' }
-    $complete
+function Get-DockReleaseRoot {
+    if (!$env:LOCALAPPDATA) { throw '在非 Windows 系统请用 -Retry -Package 指定签名包目录' }
+    Join-Path $env:LOCALAPPDATA 'CodexDock/releases'
 }
 
-function Test-DockPackage([string]$Directory) {
-    Invoke-DockCargo run --locked --example publish '--' verify $Directory
+function Get-DockLocalTag([string]$Version) {
+    Invoke-DockGit tag -l "v$Version"
+}
+
+function New-DockVersion([string]$Requested) {
+    $old = Get-DockVersion
+    $current = [version]$old
+    # A previous attempt may have stopped after preparing a version but before signing.
+    $prepared = (Invoke-DockGit log -1 --format=%s '-G^version = "' -- Cargo.toml) -ceq "chore: prepare v$old"
+    if (!$Requested -and $prepared -and !(Get-DockLocalTag $old)) { return }
+    if (!$Requested) { $Requested = "$($current.Major).$($current.Minor).$($current.Build + 1)" }
+    if ($Requested -cnotmatch '^\d+\.\d+\.\d+$' -or ([version]$Requested).ToString() -cne $Requested -or
+        ($Requested.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or
+        [version]$Requested -lt $current -or (Get-DockLocalTag $Requested)) {
+        throw "请使用未发布的更高版本，当前为 $old"
+    }
+    if ($Requested -eq $old -and !$prepared) { throw "请指定高于 $old 的版本" }
+    if ($Requested -eq $old) { return }
+    $dir = Get-DockReleaseRoot
+    if (Test-Path -LiteralPath "$dir/latest.json") {
+        $latest = Get-Content -Raw -LiteralPath "$dir/latest.json" | ConvertFrom-Json
+        if ([version]$latest.version -ge [version]$Requested) { throw '本机已有相同或更高版本，请检查 -Retry' }
+    }
+    $path = "docs/releases/$Requested.md"
+    $newFiles = @('Cargo.toml','Cargo.lock',$path)
+    $changes = @{}
+    foreach ($name in @('Cargo.toml','Cargo.lock')) {
+        $text = Get-Content -Raw -LiteralPath $name
+        $prefix = if ($name -eq 'Cargo.lock') { 'name = "codexdock"\r?\n' } else { '' }
+        $pattern = [regex]('(?m)^('+$prefix+'version = ")'+[regex]::Escape($old)+'"(?=\r?$)')
+        if ($pattern.Matches($text).Count -ne 1) { throw "$name 项目版本不唯一或不一致" }
+        $changes[$name] = $pattern.Replace($text,('$'+'{1}'+$Requested+'"'))
+    }
+    if (Test-Path -LiteralPath $path) {
+        $notes = Get-Content -Raw -LiteralPath $path
+        if (!$notes -or !$notes.Trim()) { throw '发布说明为空' }
+        Assert-DockPublic $notes
+    } else {
+        $range = if (Get-DockLocalTag $old) { "v$old..HEAD" } else { 'HEAD' }
+        $lines = @(Invoke-DockGit log --no-merges --format=%s -40 $range |
+            Where-Object { $_ -and $_ -notmatch '^chore: (prepare v|start task|resume task|[a-z]+ checkpoint)' } |
+            Select-Object -Unique | ForEach-Object { "- $_" })
+        if (!$lines.Count) { $lines = @("- 更新 Windows x64 免安装版至 $Requested。") }
+        $changes[$path] = (@("## CodexDock $Requested",'') + $lines + @(
+            '',"在设置中检查更新，或下载 CodexDock-windows-x86_64-$Requested.exe，退出旧版后替换。",'')) -join [char]10
+        Assert-DockPublic $changes[$path]
+    }
+    foreach ($name in $changes.Keys) { [IO.File]::WriteAllText((Join-Path $DockRoot $name),$changes[$name]) }
+    Invoke-DockGit add -- @newFiles
+    Invoke-DockGit diff --cached --check
+    Assert-DockPatch @('--cached')
+    Invoke-DockGit -c user.name=Codex -c user.email=codex@localhost commit -m "chore: prepare v$Requested" -- @newFiles | Out-Host
+}
+
+function Save-DockReceipt($Record,[string]$Directory) {
+    $file = Join-Path $Directory 'release.json'
+    $tmp = "$file.$([guid]::NewGuid()).tmp"
+    [IO.File]::WriteAllText($tmp,($Record | ConvertTo-Json))
+    [IO.File]::Move($tmp,$file,$true)
+}
+
+function Read-DockReceipt([string]$Directory) {
+    $record = Get-Content -Raw -LiteralPath "$Directory/release.json" | ConvertFrom-Json
+    if ($record.version -cnotmatch '^\d+\.\d+\.\d+$' -or $record.commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $record.previous -cnotmatch '^\d+\.\d+\.\d+$' -or [version]$record.previous -ge [version]$record.version) {
+        throw '无效的发布记录'
+    }
+    Invoke-DockGit merge-base --is-ancestor $record.commit refs/heads/main
+    if ((Get-DockLocalTag $record.version) -and
+        (Invoke-DockGit rev-parse "refs/tags/v$($record.version)") -ne $record.commit) { throw '本地标签指向其他提交' }
+    $toml = Invoke-DockGit show "$($record.commit):Cargo.toml"
+    if ($toml -cnotcontains ('version = "'+$record.version+'"')) { throw '发布记录与源码版本不同' }
+    Test-DockPackage $Directory $record.version $record.commit
+    return $record
+}
+
+function Publish-DockLocal([string]$Directory,$Record) {
+    $version = $Record.version
+    $sha = $Record.commit
+    $local = Get-DockReleaseRoot
+    if (!(Get-DockLocalTag $version)) {
+        Invoke-DockGit -c tag.gpgSign=false tag "v$version" $sha
+    }
+    if ((Invoke-DockGit rev-parse "refs/tags/v$version") -ne $sha) { throw '本地标签冲突' }
+    Invoke-DockCargo run --locked --example publish '--' promote $Directory $version $sha
+    Test-DockPackage $local $version
+    $Record.local = $true
+    Save-DockReceipt $Record $Directory
+    Write-Host "本机发布及签名校验通过 v$version  $sha  $Directory"
+}
+
+function Assert-DockBinary($Binary, [string]$Version) {
+    if ($Binary.VersionInfo.ProductName -ne 'CodexDock' -or $Binary.VersionInfo.ProductVersion -ne $Version) {
+        throw '构建产物与 Cargo.toml 不一致'
+    }
+    Assert-DockBuildPaths ([IO.File]::ReadAllBytes($Binary.FullName))
+}
+
+function New-DockPackage {
+    $sha = Invoke-DockGit rev-parse HEAD
+    Assert-DockMain $sha
+    $version = Get-DockVersion
+    $directory = Join-Path (Get-DockReleaseRoot) "versions/$version"
+    if (Test-Path -LiteralPath "$directory/release.json") { throw "已有 v$version 的记录，请用 -Retry" }
+    $bump = Invoke-DockGit log -1 --format=%H '-G^version = "' -- Cargo.toml
+    $prior = (Invoke-DockGit show "$bump^:Cargo.toml" | Select-String '^version = "(\d+\.\d+\.\d+)"$').Matches.Groups[1].Value
+    if (!$prior -or [version]$prior -ge [version]$version) { throw '无法确定上一版，请核对版本提交' }
+    $notes = Get-Content -Raw -LiteralPath "docs/releases/$version.md"
+    if (!$notes.Trim()) { throw '发布说明为空' }
+    Assert-DockPublic $notes
+    Invoke-DockReleaseBuild
+    $binary = Get-Item -LiteralPath 'target/release/codexdock.exe'
+    Assert-DockBinary $binary $version
+    Assert-DockMain $sha
+    Invoke-DockCargo run --locked --example publish '--' publish $directory $sha
+    $record = [pscustomobject]@{ version=$version; commit=$sha; previous=$prior; local=$false
+        pushed=$false; published=$false; verified=$false; upgraded=$false }
+    Test-DockPackage $directory $version $sha
+    $exe = Get-DockAssets $directory $version | Where-Object Name -like '*.exe'
+    if ($exe.Digest -ne "sha256:$((Get-FileHash -LiteralPath $binary.FullName).Hash)") { throw '已签名产物与构建不一致' }
+    Assert-DockMain $sha
+    Save-DockReceipt $record $directory
+    Publish-DockLocal $directory $record
+    return $directory
 }
