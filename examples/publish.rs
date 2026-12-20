@@ -1,24 +1,36 @@
 //! Offline release signer. The desktop binary contains only the public key.
+#[cfg(windows)]
 #[path = "../src/update/manifest.rs"]
 mod manifest;
+#[cfg(windows)]
 #[path = "../src/protected.rs"]
 mod protected;
 
+#[cfg(windows)]
 use anyhow::{bail, ensure, Context, Result};
+#[cfg(windows)]
 use base64::{engine::general_purpose::STANDARD, Engine};
+#[cfg(windows)]
 use ed25519_dalek::{Signer, SigningKey};
+#[cfg(windows)]
 use manifest::{Manifest, MAX_MANIFEST, TARGET};
+#[cfg(windows)]
 use protected::Protected;
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
 use std::{
     env, fs,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
 const PUBLIC: &str = "assets/update.pub";
 
+#[cfg(windows)]
 fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let f = fs::File::open(path)?;
     ensure!(f.metadata()?.is_file(), "发布文件无效");
@@ -28,6 +40,7 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(windows)]
 fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = fs::File::create_new(path)?;
     f.write_all(bytes)?;
@@ -35,6 +48,7 @@ fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn init(private: &Path) -> Result<()> {
     ensure!(
         !private.try_exists()? && !Path::new(PUBLIC).try_exists()?,
@@ -56,6 +70,7 @@ fn init(private: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn signed_manifest(signing: &SigningKey, version: &str, exe: &[u8]) -> Manifest {
     let mut m = Manifest {
         target: TARGET.into(),
@@ -68,6 +83,7 @@ fn signed_manifest(signing: &SigningKey, version: &str, exe: &[u8]) -> Manifest 
     m
 }
 
+#[cfg(windows)]
 fn publish(private: &Path, directory: &Path) -> Result<()> {
     let exe = fs::read("target/release/codexdock.exe")?;
     let m = {
@@ -85,6 +101,7 @@ fn publish(private: &Path, directory: &Path) -> Result<()> {
     deploy(directory, &m, &exe, &public)
 }
 
+#[cfg(windows)]
 fn verify(directory: &Path) -> Result<()> {
     let public = fs::read_to_string(PUBLIC)?;
     let m: Manifest =
@@ -103,6 +120,7 @@ fn verify(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn deploy(directory: &Path, m: &Manifest, exe: &[u8], public: &str) -> Result<()> {
     let version = m.verify(public)?;
     m.verify_exe(exe)?;
@@ -132,6 +150,7 @@ fn deploy(directory: &Path, m: &Manifest, exe: &[u8], public: &str) -> Result<()
     Ok(())
 }
 
+#[cfg(windows)]
 fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = path.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()));
     let result = save_new(&tmp, data).and_then(|_| Ok(fs::rename(&tmp, path)?));
@@ -141,6 +160,7 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     result
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     let root = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?);
     let key = root.join("CodexDockPublisher/signing-key.dpapi");
@@ -157,6 +177,7 @@ fn main() -> Result<()> {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn local_feed_advances_only_after_the_binary_verifies() -> Result<()> {
     let temp = env::temp_dir().join(format!("codexdock-publish-{}", uuid::Uuid::new_v4()));
@@ -180,4 +201,10 @@ fn local_feed_advances_only_after_the_binary_verifies() -> Result<()> {
     assert_eq!(fs::read(&staged)?, fs::read(local.join(b.file_name()))?);
     fs::remove_dir_all(temp)?;
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+    eprintln!("The Windows release signer requires Windows DPAPI.");
+    std::process::ExitCode::FAILURE
 }

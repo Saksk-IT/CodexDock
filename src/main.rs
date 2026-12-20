@@ -1,31 +1,66 @@
-#![cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+fn main() -> anyhow::Result<()> {
+    macos::run()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+compile_error!("CodexDock supports Windows and macOS.");
+
+#[cfg(windows)]
 #[macro_use]
 mod diagnostics;
+#[cfg(windows)]
 mod app;
+#[cfg(windows)]
 mod auth;
+#[cfg(windows)]
 mod codex;
 mod credits;
+#[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
 mod forms;
+#[cfg(windows)]
 mod frame;
+#[cfg(windows)]
 mod launch;
+#[cfg(windows)]
 mod model;
+#[cfg(windows)]
 mod paint;
+#[cfg(windows)]
 mod preview;
+#[cfg(windows)]
 mod protected;
+#[cfg(windows)]
 mod proxy;
+#[cfg(windows)]
 mod store;
+#[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
 mod tasks;
-#[cfg(test)]
+#[cfg(all(windows, test))]
 mod tests;
+#[cfg(windows)]
 mod transfer;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
 mod update;
 mod upstream;
+#[cfg(windows)]
 mod view;
+#[cfg(windows)]
 mod webview;
+#[cfg(windows)]
 use std::{cell::RefCell, path::PathBuf};
+#[cfg(windows)]
 use windows::{
     core::{w, HSTRING},
     Win32::{
@@ -35,13 +70,16 @@ use windows::{
         UI::{Controls::WM_MOUSELEAVE, HiDpi::*, WindowsAndMessaging::*},
     },
 };
+#[cfg(windows)]
 thread_local! {static APP:RefCell<Option<app::App>>= const {RefCell::new(None)};}
 
+#[cfg(windows)]
 fn size(hwnd: HWND) -> windows::core::Result<(u32, u32)> {
     let mut rect = RECT::default();
     unsafe { GetClientRect(hwnd, &mut rect)? }
     Ok((rect.right.max(1) as u32, rect.bottom.max(1) as u32))
 }
+#[cfg(windows)]
 unsafe fn show_window(hwnd: HWND) {
     let how = if IsIconic(hwnd).as_bool() {
         SW_RESTORE
@@ -53,6 +91,7 @@ unsafe fn show_window(hwnd: HWND) {
     let _ = InvalidateRect(hwnd, None, false);
 }
 
+#[cfg(windows)]
 unsafe fn close_main(hwnd: HWND, exit: bool) {
     enum Action {
         Hide,
@@ -95,6 +134,7 @@ unsafe fn close_main(hwnd: HWND, exit: bool) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(result) = frame::nonclient(hwnd, msg, wp, lp) {
         return result;
@@ -321,11 +361,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         DefWindowProcW(hwnd, msg, wp, lp)
     }
 }
+#[cfg(windows)]
 fn root() -> anyhow::Result<PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| anyhow::anyhow!("未找到本机应用数据目录"))?;
     Ok(PathBuf::from(dir).join("CodexDock"))
 }
+#[cfg(windows)]
 unsafe fn create_window() -> anyhow::Result<HWND> {
     let module = GetModuleHandleW(None)?;
     let class = w!("CodexDock.Native");
@@ -386,6 +428,7 @@ unsafe fn create_window() -> anyhow::Result<HWND> {
 }
 // Route keys from a native EDIT only to the window containing that control.
 // The WebView and unrelated top-level windows keep their own keyboard handling.
+#[cfg(windows)]
 unsafe fn route_form_key(main: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || !matches!(msg.wParam.0, 9 | 27) {
         return false;
@@ -406,6 +449,7 @@ unsafe fn route_form_key(main: HWND, msg: &MSG) -> bool {
     msg.wParam.0 == 9 && IsDialogMessageW(parent, msg).as_bool()
 }
 
+#[cfg(windows)]
 unsafe fn run() -> anyhow::Result<()> {
     let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -458,6 +502,7 @@ unsafe fn run() -> anyhow::Result<()> {
     }
     Ok(())
 }
+#[cfg(windows)]
 fn main() {
     diagnostics::init();
     std::panic::set_hook(Box::new(|info| {

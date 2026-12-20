@@ -1,0 +1,451 @@
+import AppKit
+import SwiftUI
+
+@main
+enum Entry {
+    @MainActor static func main() throws {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--smoke-test"]) {
+            // Exercise the same bundle-relative helper, decoder and view as a Finder launch.
+            _ = NSApplication.shared
+            let workspace = Workspace()
+            workspace.state = try Runtime.read()
+            workspace.selection = workspace.state?.instances.first?.id
+            let view = NSHostingView(rootView: Dashboard(workspace: workspace))
+            let settings = NSHostingView(rootView: ClientSettings(workspace: workspace))
+            let unsafeURL = Data(#"{"browser":"https://chatgpt.com.example.invalid/login"}"#.utf8)
+            let safeURL = Data(#"{"browser":"https://auth.openai.com/"}"#.utf8)
+            let feed = Data("""
+                [{"tag_name":"v20.0.0","prerelease":false,"draft":false,"assets":[{"name":"CodexDock.exe"}]},
+                 {"tag_name":"v19.0.0","prerelease":true,"draft":false,"assets":[]},
+                 {"tag_name":"v1.10.0","prerelease":false,"draft":false,"assets":[{"name":"CodexDock-macos-arm64-1.10.0.zip"},{"name":"CodexDock-macos-arm64-1.10.0.zip.sha256"}]}]
+                """.utf8)
+            let isolated = ReplyImage.document("<script>sample()</script><svg><circle/></svg>")
+            guard isolated?.contains("data:image/svg+xml;base64,") == true,
+                  isolated?.contains("sample()") == false, ReplyImage.document("<svg>") == nil,
+                  try Release.latest(feed)?.version == "1.10.0",
+                  Dashboard.columnWidth(300, available: 800) == 220,
+                  Dashboard.columnWidth(224.2, available: 940) == 224,
+                  Dashboard.columnWidth(130, available: 940) == 184,
+                  (try? Runtime.loginURL(unsafeURL)) == nil, (try? Runtime.loginURL(safeURL)) != nil,
+                  view.fittingSize.width > 0, settings.fittingSize.height > 0 else {
+                throw LaunchError(message: "工作台或客户端设置布局失败")
+            }
+            for page in Workspace.pages {
+                workspace.selection = page
+                let panel = NSHostingView(rootView: Dashboard(workspace: workspace))
+                panel.frame = NSRect(x: 0, y: 0, width: 800, height: 540)
+                panel.layoutSubtreeIfNeeded()
+                guard panel.fittingSize.height > 0 else { throw LaunchError(message: "页面布局失败") }
+            }
+            if let item = workspace.state?.instances.last {
+                let draft = try JSONEncoder().encode(Draft(item))
+                guard let fields = try JSONSerialization.jsonObject(with: draft) as? [String: Any],
+                      fields["id"] as? String == item.id else { throw LaunchError(message: "编辑实例编号不匹配") }
+                let row = NSHostingView(rootView: AccountView(workspace: workspace, item: item))
+                guard row.fittingSize.width > 0 else { throw LaunchError(message: "账号页布局失败") }
+            }
+            print("CodexDock UI OK (\(workspace.state?.instances.count ?? 0))")
+            return
+        }
+        DockApp.main()
+    }
+}
+
+struct DockApp: App {
+    @StateObject private var workspace = Workspace()
+    @AppStorage("showMenuBar") private var showMenuBar = true
+    var body: some Scene {
+        Window("CodexDock", id: "workspace") {
+            Dashboard(workspace: workspace)
+                #if LAYOUT_TEST
+                .preferredColorScheme(workspace.selection == "library" ? .dark : .light)
+                .task { await LayoutTest.run(workspace) }
+                #else
+                .onAppear { workspace.run() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    workspace.run()
+                }
+                #endif
+        }
+        .defaultSize(width: 1000, height: 700)
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandMenu("工作台") {
+                Button("账号库") { workspace.selection = "library" }.keyboardShortcut("1")
+                Button("代理管理") { workspace.selection = "routes" }.keyboardShortcut("2")
+                Button("任务记录") { workspace.selection = "activities" }.keyboardShortcut("3")
+                Divider()
+                Button("刷新全部额度") { workspace.enqueue(workspace.active) }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+            }
+        }
+        Settings { ClientSettings(workspace: workspace) }
+        MenuBarExtra(isInserted: $showMenuBar) {
+            DockMenu(workspace: workspace)
+        } label: {
+            MenuLabel(workspace: workspace)
+        }
+    }
+}
+
+struct Dashboard: View {
+    @ObservedObject var workspace: Workspace
+    @State private var editor: Draft?
+    @ObservedObject private var updates = Updates.shared
+
+    @AppStorage("showSidebar") private var showSidebar = true
+    @AppStorage("sidebarWidth") private var sidebarWidth = 220.0
+    @GestureState private var drag = 0.0
+
+    static func columnWidth(_ preferred: Double, available: Double) -> Double {
+        min(max(preferred.rounded(), 184), max(184, min(300, available - 580)))
+    }
+
+    private func separator(available: Double) -> some View {
+        Divider().overlay {
+            Color.clear.frame(width: 8).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($drag) { gesture, value, _ in value = gesture.translation.width }
+                    .onEnded { gesture in
+                        let width = Self.columnWidth(sidebarWidth, available: available)
+                        sidebarWidth = Self.columnWidth(width + gesture.translation.width, available: available)
+                    })
+                .onTapGesture(count: 2) { sidebarWidth = 220 }
+                .onHover { over in
+                    if over { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+        }.zIndex(1)
+    }
+
+    var body: some View {
+        // Only this divider draws the sidebar seam. Detail views cannot move
+        // it when their content or intrinsic widths change.
+        GeometryReader { geometry in
+            let available = geometry.size.width
+            let width = Self.columnWidth(sidebarWidth, available: available)
+            HStack(spacing: 0) {
+                if showSidebar {
+                    sidebar.frame(width: Self.columnWidth(width + drag, available: available))
+                    separator(available: available)
+                }
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 800, minHeight: 540)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let notice = workspace.notice {
+                HStack {
+                    Image(systemName: "info.circle")
+                    Text(notice)
+                    Spacer()
+                    Button("知道了") { workspace.notice = nil }.buttonStyle(.borderless)
+                }.padding(12).background(.bar)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button { showSidebar.toggle() } label: {
+                    Label("显示或隐藏侧栏", systemImage: "sidebar.left")
+                }.keyboardShortcut("s", modifiers: [.control, .command])
+            }
+            ToolbarItemGroup {
+                if !showSidebar {
+                    Menu {
+                        Button("账号库") { workspace.selection = "library" }
+                        Button("代理管理") { workspace.selection = "routes" }
+                        Button("任务记录") { workspace.selection = "activities" }
+                        Divider()
+                        ForEach(workspace.active) { item in
+                            Button(item.name) { workspace.selection = item.id }
+                        }
+                        Button("新建实例…") { editor = Draft() }
+                    } label: { Label("切换页面", systemImage: "rectangle.stack") }
+                }
+                if workspace.busy || !workspace.jobs.isEmpty { ProgressView().controlSize(.small) }
+                SettingsLink {
+                    Label(updates.tag == nil ? "设置" : "有新版本", systemImage: updates.tag == nil ? "gearshape" : "arrow.down.circle.fill")
+                }
+                Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r").disabled(workspace.busy)
+            }
+        }
+        .sheet(item: $editor) { draft in
+            InstanceEditor(draft: draft, existing: workspace.state?.instances ?? []) { arguments in
+                editor = nil
+                workspace.configure(arguments)
+            }
+        }
+        .sheet(item: $workspace.report) { event in ReplyView(event: event) }
+        .alert("操作未完成", isPresented: Binding(
+            get: { workspace.error != nil },
+            set: { if !$0 { workspace.error = nil } }
+        )) { Button("好", role: .cancel) {} } message: { Text(workspace.error ?? "") }
+    }
+
+    private func navigationItem(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).imageScale(.large).frame(width: 18)
+            Text(title)
+        }.padding(.vertical, 4)
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            List(selection: $workspace.selection) {
+                Section("工作台") {
+                    navigationItem("账号库", symbol: "person.2").tag("library")
+                    navigationItem("代理管理", symbol: "network").tag("routes")
+                    navigationItem("任务记录", symbol: "clock.arrow.circlepath").tag("activities")
+                        .badge(workspace.jobs.count + workspace.batch.count)
+                }
+                Section("我的实例") {
+                    ForEach(workspace.active) { item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.options.favorite ? "star.fill" : "rectangle.stack")
+                                .imageScale(.large).frame(width: 18)
+                            Text(item.name).lineLimit(1)
+                            Spacer()
+                            if item.pid != nil {
+                                Circle().fill(.green).frame(width: 7, height: 7)
+                                    .accessibilityLabel("桌面运行中")
+                            }
+                        }
+                        .padding(.vertical, 5).tag(item.id)
+                        .contextMenu {
+                            Button("编辑实例") { editor = Draft(item) }
+                            Button(item.options.favorite ? "取消置顶" : "置顶") {
+                                workspace.update(item) { $0.favorite.toggle() }
+                            }
+                            Button("刷新额度") { workspace.enqueue([item]) }
+                            Button("归档实例") { workspace.update(item) { $0.archived = true } }
+                                .disabled(item.pid != nil || workspace.jobs[item.id] != nil)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            Divider()
+            HStack {
+                Button { editor = Draft() } label: {
+                    navigationItem("新建实例", symbol: "plus.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).keyboardShortcut("n")
+                .padding(.horizontal, 16).padding(.vertical, 10).disabled(workspace.busy)
+            }
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+            if workspace.selection == "library" {
+                LibraryView(workspace: workspace) { editor = $0 }
+            } else if workspace.selection == "routes" {
+                RoutesView(workspace: workspace) { editor = Draft($0) }
+            } else if workspace.selection == "activities" {
+                ActivitiesView(workspace: workspace)
+            } else if let item = workspace.current, let state = workspace.state {
+                InstanceView(workspace: workspace, state: state, item: item) {
+                    editor = Draft(item)
+                }.id(item.id)
+            } else if workspace.busy {
+                ProgressView("正在读取实例…")
+            } else {
+                ContentUnavailableView {
+                    Label("创建第一个实例", systemImage: "rectangle.stack.badge.plus")
+                } description: {
+                    Text("每个实例使用独立的 Codex 目录。首次启动后，在对应窗口登录。")
+                } actions: {
+                    Button("新建实例") { editor = Draft() }.buttonStyle(.borderedProminent)
+                }
+            }
+    }
+}
+
+private struct InstanceView: View {
+    @ObservedObject var workspace: Workspace
+    let state: Snapshot
+    let item: Instance
+    let edit: () -> Void
+    @State private var closing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
+                if item.pid != nil {
+                    Label("桌面运行中", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                Spacer()
+                Button("编辑实例", action: edit)
+                if item.pid != nil {
+                    Button("退出桌面版") { closing = true }
+                        .confirmationDialog("请求退出此实例的桌面版？", isPresented: $closing) {
+                            Button("退出") { workspace.openDesktop(item, close: true) }
+                        } message: { Text("请先保存工作，此操作只会请求退出已核对的窗口进程。") }
+                }
+            }
+            HStack(spacing: 10) {
+                Button { workspace.openDesktop(item) } label: {
+                    Label(item.pid == nil ? "启动桌面版" : "显示窗口", systemImage: "macwindow")
+                }.buttonStyle(.borderedProminent).disabled(state.desktop == nil)
+                Button { workspace.run(["terminal", item.id]) } label: {
+                    Label("启动 CLI", systemImage: "terminal")
+                }.disabled(state.cli == nil)
+                Button("恢复会话") { workspace.detailTab = 1 }.disabled(state.cli == nil)
+            }.controlSize(.large)
+            Picker("实例详情", selection: $workspace.detailTab) {
+                Text("账号与额度").tag(0)
+                Text("会话").tag(1)
+                Text("目录与客户端").tag(2)
+            }.pickerStyle(.segmented).labelsHidden()
+            if workspace.detailTab == 1 {
+                SessionView(workspace: workspace, item: item)
+            } else {
+                ScrollView {
+                    if workspace.detailTab == 0 {
+                        AccountView(workspace: workspace, item: item)
+                    } else {
+                        paths
+                    }
+                }
+            }
+        }
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .disabled(workspace.busy)
+    }
+
+    private var paths: some View {
+        VStack(alignment: .leading, spacing: 20) {
+                GroupBox {
+                    VStack(spacing: 12) {
+                        PathRow(title: "项目目录", path: item.workdir)
+                        Divider()
+                        PathRow(title: "实例目录", path: item.home)
+                    }.padding(10)
+                } label: { Label("本机目录", systemImage: "folder") }
+                GroupBox {
+                    VStack(spacing: 12) {
+                        PathRow(title: "桌面版", path: state.desktop, error: state.desktopError)
+                        Divider()
+                        PathRow(title: "Codex CLI", path: state.cli, error: state.cliError)
+                    }.padding(10)
+                } label: { Label("客户端", systemImage: "app.dashed") }
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("使用 Skydive").font(.headline)
+                        Text("在此实例的 ChatGPT 侧栏底部打开 Skydive。切换实例前先退出原窗口的 Skydive。需要 macOS 26 或更高版本及可用账号。")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Link("查看 OpenAI 使用说明", destination: URL(string: "https://help.openai.com/en/articles/20001745")!)
+                    }
+                }
+        }
+    }
+}
+
+private struct PathRow: View {
+    let title: String
+    let path: String?
+    var error: String? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title).frame(width: 72, alignment: .leading).fixedSize()
+            if let path {
+                Text((path as NSString).abbreviatingWithTildeInPath)
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    .textSelection(.enabled).help(path)
+                Spacer(minLength: 0)
+                let available = FileManager.default.fileExists(atPath: path)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                } label: { Image(systemName: "arrow.up.forward.square").frame(width: 22, height: 22).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).disabled(!available)
+                    .accessibilityLabel("在访达中显示\(title)")
+                    .help(available ? "在访达中显示" : "首次启动时创建目录")
+            } else {
+                Text(error ?? "未找到").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+        }
+    }
+}
+
+struct Draft: Identifiable, Encodable {
+    var id: String { original ?? "new" }
+    enum CodingKeys: String, CodingKey {
+        case original = "id", name, project, options
+    }
+    var options: Options
+    var original: String?
+    var name: String
+    var project: String?
+
+    init(_ item: Instance? = nil) {
+        options = item?.options ?? Options()
+        original = item?.id
+        name = item?.name ?? ""
+        project = item?.project
+    }
+}
+
+private struct InstanceEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: Draft
+    let existing: [Instance]
+    let save: (Draft) -> Void
+
+    private var name: String { draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var duplicate: Bool { existing.contains { $0.id != draft.original && $0.name == name } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(draft.original == nil ? "新建实例" : "编辑实例").font(.title2.bold())
+            TextField("实例名称", text: $draft.name)
+            if duplicate { Text("此名称已被使用").foregroundStyle(.red) }
+            HStack {
+                Text(draft.project ?? "使用独立工作目录").truncationMode(.middle).lineLimit(1)
+                Spacer()
+                if draft.project != nil { Button("还原默认") { draft.project = nil } }
+                Button("选择项目…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK { draft.project = panel.url?.path }
+                }
+            }
+            Divider()
+            TextField("分组（可选）", text: $draft.options.group)
+            TextField("备注（可选）", text: $draft.options.note, axis: .vertical).lineLimit(2...4)
+            HStack {
+                Toggle("置顶", isOn: $draft.options.favorite)
+                Toggle("标记降智", isOn: $draft.options.flagged)
+            }
+            Picker("网络", selection: Binding(
+                get: { draft.options.proxy.isEmpty ? 0 : (draft.options.proxy == "direct" ? 1 : 2) },
+                set: { draft.options.proxy = ["", "direct", "127.0.0.1:7890"][$0] }
+            )) {
+                Text("跟随系统").tag(0)
+                Text("直连").tag(1)
+                Text("HTTP 代理").tag(2)
+            }.pickerStyle(.segmented)
+            if !draft.options.proxy.isEmpty && draft.options.proxy != "direct" {
+                TextField("IP:端口 或 localhost:端口", text: $draft.options.proxy)
+            }
+            Text("桌面版与 CLI 共用此实例的登录和会话。更换项目会保留资料，代理更改在下次启动客户端时生效。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    draft.name = name
+                    draft.options.proxy = draft.options.proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    save(draft)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.isEmpty || name.unicodeScalars.count > 64 || duplicate || draft.options.group.count > 48 || draft.options.note.count > 500)
+            }
+        }.padding(24).frame(width: 460)
+    }
+}
