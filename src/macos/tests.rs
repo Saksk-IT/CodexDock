@@ -283,7 +283,9 @@ fn pending_accounts_export_without_login_and_private_aliases_are_preserved() -> 
         Some("JBSWY3DPEHPK3PXP")
     );
 
-    let mut other = Store::open(&root.0.join("other"))?;
+    let other_root = root.0.join("other");
+    fs::create_dir(&other_root)?;
+    let mut other = Store::open(&other_root)?;
     transfer::import(&mut other, &[output])?;
     assert_eq!(other.accounts.len(), 1);
     assert_eq!(
