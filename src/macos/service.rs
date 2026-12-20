@@ -434,8 +434,14 @@ pub(super) fn run(
     let _idle = (action == "continue-turn")
         .then(|| super::switch::idle(home))
         .transpose()?;
-    let _guard = !matches!(action, "thread" | "continue-turn");
-    let _guard = _guard.then(|| super::switch::job_lock(home)).transpose()?;
+    // Session queries take a shared client lease in the caller before the
+    // catalog lock is released. They do not modify the login or send a turn.
+    let _guard = (!matches!(
+        action,
+        "thread" | "threads" | "turns" | "inspect" | "continue-turn"
+    ))
+    .then(|| super::switch::job_lock(home))
+    .transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

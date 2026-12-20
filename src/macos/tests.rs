@@ -363,6 +363,44 @@ fn mixed_contact_and_file_import_validates_every_row_before_creating_homes() -> 
 }
 
 #[test]
+fn removal_is_scoped_to_inactive_archived_homes_and_keeps_projects() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let a = store.save(None, "A", None)?;
+    let b = store.save(None, "B", Some(tmp.0.clone()))?;
+    let (home, work) = store.prepare(store.get(a)?)?;
+    fs::write(work.join("keep"), "project")?;
+    fs::write(home.join("history"), "session")?;
+    assert!(store.remove_archived(a, "A").is_err());
+    let archive = settings::Change {
+        ids: vec![a, b],
+        action: settings::Action::Archive,
+        value: String::new(),
+    };
+    store.change(&archive, &archive.targets()?)?;
+    let reader = switch::cli_lock(&home)?;
+    let job = switch::job_lock(&home)?;
+    assert!(store.remove_archived(a, "A").is_err());
+    drop(job);
+    assert!(store.remove_archived(a, "A").is_err());
+    drop(reader);
+    assert!(store.remove_archived(a, "stale").is_err());
+    fs::write(home.join("auth.json"), "unknown")?;
+    assert!(store.remove_archived(a, "A").is_err());
+    fs::remove_file(home.join("auth.json"))?;
+    let removed = store.remove_archived(a, "A")?;
+    assert!(!home.exists());
+    assert_eq!(fs::read_to_string(removed.join("history"))?, "session");
+    assert_eq!(fs::read_to_string(work.join("keep"))?, "project");
+    assert!(store.home(b).exists());
+    store.remove_archived(b, "B")?;
+    drop(store);
+    assert!(Store::open(&tmp.0)?.instances.is_empty());
+    assert!(work.join("keep").exists());
+    Ok(())
+}
+
+#[test]
 fn batch_changes_are_atomic_and_archive_checks_client_locks() -> Result<()> {
     let tmp = Sandbox::new();
     let mut store = Store::open(&tmp.0)?;

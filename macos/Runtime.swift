@@ -314,6 +314,7 @@ final class Workspace: ObservableObject {
     @Published var layoutDark = false
     #endif
     @Published var state: Snapshot?
+    @Published var initialLoadFailed = false
     @Published var detailTab = 0
     @Published var recoveryID: String?
     @Published var showTests = false
@@ -553,6 +554,7 @@ final class Workspace: ObservableObject {
             }
             return
         }
+        if state == nil { initialLoadFailed = false }
         busy = true
         Task {
             defer { finishOperation() }
@@ -585,6 +587,24 @@ final class Workspace: ObservableObject {
                 for row in snapshot.library {
                     if let owner = row.ownerId, let info = accounts[row.id] ?? accounts[owner], info.binding == row.binding {
                         setInfo(info, for: row)
+                    }
+                }
+                if arguments.first == "remove-instance" {
+                    let id = arguments[1]
+                    let removed = try JSONDecoder().decode([String: String].self, from: result)
+                    guard let path = removed["removed"], !snapshot.instances.contains(where: { $0.id == id }) else {
+                        throw LaunchError(message: "未能确认实例已移除，请刷新。")
+                    }
+                    RecoveryPlan.remove(id)
+                    recoveryStatus[id] = nil
+                    menuCounts[id] = nil
+                    resetLoginCache([id])
+                    selection = "overview"
+                    do {
+                        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                        notice = "实例已删除，数据已移到废纸篓，项目文件夹已保留。"
+                    } catch {
+                        notice = "实例已移除，无法移到废纸篓。原数据保留在 \(path)"
                     }
                 }
                 if arguments.first == "save-account" {
@@ -669,6 +689,7 @@ final class Workspace: ObservableObject {
                 }
                 completion?(nil)
             } catch {
+                if state == nil { initialLoadFailed = true }
                 if let event = Activity.terminal(arguments, in: state, failure: "终端操作未完成，请检查客户端和项目目录。") {
                     record(event)
                 }
@@ -756,6 +777,16 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func removeArchived(_ item: Instance) {
+        guard item.options.archived, !occupied(item), item.pid == nil,
+              !item.hasLogin, item.accountId == nil else {
+            error = "请先退出客户端、完成任务并解绑账号。"
+            return
+        }
+        do { run(["remove-instance", item.id], input: try JSONEncoder().encode(["name": item.name])) }
+        catch { self.error = error.localizedDescription }
+    }
+
     func change(_ items: [Instance], action: String, value: String = "", completion: ((String?) -> Void)? = nil) {
         do {
             if action == "archive", items.contains(where: { item in
@@ -790,14 +821,15 @@ final class Workspace: ObservableObject {
         var scheduled = Set(batch.map(\.id)).union(jobs.keys)
         var additions: [QueuedTask] = []
         for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) && !launching.contains(item.id) {
-            if let linked = item.linkedID, jobs[linked] != nil || scheduled.contains(linked) { continue }
+            if let linked = item.linkedID, scheduled.contains(linked) || launching.contains(linked) { continue }
             if action == "account" && !item.hasLogin && accounts[item.id] == nil && !pendingLogins.contains(item.id) { continue }
-            scheduled.insert(item.id)
             var fields = parameters
             if action != "account" {
                 guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
                 fields.merge(info.identity) { _, current in current }
             }
+            scheduled.insert(item.id)
+            if let linked = item.linkedID { scheduled.insert(linked) }
             additions.append(QueuedTask(id: item.id, action: action, parameters: fields, automatic: automatic,
                                         runID: runID, ordinal: additions.count, label: item.name))
         }
@@ -833,10 +865,13 @@ final class Workspace: ObservableObject {
     // Reserve each slot synchronously on the main actor. A second submission
     // cannot overtake a running job or use the same linked profile twice.
     private func drain() {
-        while let next = batch.first {
-            guard executing.isEmpty || (next.action == "test" && executing.count < 3 &&
-                executing.values.allSatisfy({ $0.runID == next.runID })) else { return }
-            batch.removeFirst()
+        // A slow test must not hold up quota checks (or vice versa). Skip
+        // saturated lanes rather than leaving runnable work behind the head.
+        while let index = batch.firstIndex(where: { task in
+            let limit = ["account", "test"].contains(task.action) ? 3 : 1
+            return executing.values.filter { $0.action == task.action }.count < limit
+        }) {
+            let next = batch.remove(at: index)
             guard let item = records.first(where: { $0.id == next.id }),
                   jobs[item.id] == nil, item.linkedID.flatMap({ jobs[$0] }) == nil,
                   next.action == "account" || !item.options.archived else {

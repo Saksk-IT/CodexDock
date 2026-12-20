@@ -52,16 +52,15 @@ extension Workspace {
         }
         guard menuReader == nil, force || Date() >= nextMenuRead else { return }
         let items = active.filter { $0.pid != nil && !$0.options.archived }
-        let candidates = items.filter { !occupied($0) }
-        if candidates.isEmpty {
-            if items.isEmpty { menuCounts.removeAll() }
+        if items.isEmpty {
+            menuCounts.removeAll()
             return
         }
         nextMenuRead = Date().addingTimeInterval(60)
         Task {
-            for item in candidates {
+            for item in items {
                 guard menuTracking, menuReader == nil else { return }
-                guard let pid = item.pid, !occupied(item),
+                guard let pid = item.pid,
                       active.contains(where: { $0.id == item.id && $0.pid == pid }) else { continue }
                 let reader = JobControl()
                 menuReader = reader

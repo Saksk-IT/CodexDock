@@ -240,26 +240,32 @@ enum LayoutTest {
 
     static func verifyQueue(_ info: Account) async throws {
         let runner = Workspace()
-        let items = (1...4).map { n in
+        let items = (1...8).map { n in
             Instance(id: "fake-\(n)", name: "测试 \(n)", project: nil, home: "/example",
                      workdir: "/example", pid: nil, options: Options(), hasLogin: true, isAccount: true)
         }
         runner.state = Snapshot(instances: [], desktop: nil, desktopError: nil, cli: "/example",
                                 cliError: nil, models: [], efforts: [], library: items)
         for item in items { runner.accounts[item.id] = info }
-        runner.enqueue(items, action: "test")
-        runner.enqueue(items, action: "test")
-        let pending = Array(runner.executing.values) + runner.batch
+        let tests = Array(items.prefix(4)), refresh = Array(items.suffix(4))
+        runner.enqueue(tests, action: "test")
+        runner.enqueue(tests, action: "test")
+        runner.enqueue(refresh)
+        let pending = (Array(runner.executing.values) + runner.batch).filter { $0.action == "test" }
+        guard runner.executing.values.filter({ $0.action == "account" }).count == 3,
+              runner.batch.count == 2, runner.refreshSummary?.total == 4 else {
+            throw LaunchError(message: "刷新与测智未独立调度")
+        }
         // Cancel on the same actor before yielding. This must never call the client.
         runner.cancelQueue()
         for item in items { runner.cancel(item.id) }
-        guard runner.executing.count == 3, pending.count == 4, Set(pending.map(\.runID)).count == 1,
+        guard runner.executing.count == 6, pending.count == 4, Set(pending.map(\.runID)).count == 1,
               Set(pending.map(\.ordinal)) == Set(0..<4) else {
             throw LaunchError(message: "批次并发上限或去重异常")
         }
         for _ in 0..<50 where !runner.executing.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         let groups = TestRun.collect(runner.activities, pending: [])
-        guard runner.jobs.isEmpty, runner.batch.isEmpty, groups.count == 1,
+        guard runner.jobs.isEmpty, runner.batch.isEmpty, runner.refreshSummary?.finished == true, groups.count == 1,
               groups.first?.cancelled == 4, groups.first?.total == 4 else {
             throw LaunchError(message: "批次取消记录不完整")
         }

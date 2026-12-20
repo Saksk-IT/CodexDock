@@ -455,6 +455,45 @@ impl Store {
         Ok(saved)
     }
 
+    // Move only the UUID's managed home. Project directories (including the
+    // default workspace) are user data and must survive removal of the profile.
+    pub fn remove_archived(&mut self, id: Uuid, expected_name: &str) -> Result<PathBuf> {
+        let item = self.get(id)?;
+        ensure!(
+            item.options.archived && item.name == expected_name,
+            "实例已恢复或名称已更改，请刷新后重试"
+        );
+        let home = self.prepare_home(id)?;
+        let _leases = super::switch::idle(&home)?;
+        ensure!(
+            self.bound(id).is_none() && !home.join("auth.json").try_exists()?,
+            "请先恢复此实例并解绑账号，再归档删除"
+        );
+        let real = home.canonicalize()?;
+        for project in self.instances.iter().filter_map(|row| row.project.as_ref()) {
+            ensure!(
+                !project.starts_with(&home)
+                    && !project
+                        .canonicalize()
+                        .is_ok_and(|dir| dir.starts_with(&real)),
+                "实例目录中仍有项目，请先移出项目再删除"
+            );
+        }
+        let removed = self.root.join("removed-instances");
+        private_dir(&removed)?;
+        let destination = removed.join(format!("{id}-{}", Uuid::new_v4()));
+        fs::rename(&home, &destination).context("无法移出实例目录，已保留实例")?;
+        let index = self.instances.iter().position(|row| row.id == id).unwrap();
+        let row = self.instances.remove(index);
+        if let Err(error) = self.commit() {
+            self.instances.insert(index, row);
+            fs::rename(&destination, &home)
+                .context("清单保存失败，原目录保留在 removed-instances")?;
+            return Err(error);
+        }
+        Ok(destination)
+    }
+
     pub fn change(
         &mut self,
         change: &super::settings::Change,

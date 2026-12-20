@@ -135,6 +135,7 @@ struct Dashboard: View {
     @ObservedObject var workspace: Workspace
     @State private var editor: Draft?
     @State private var organizing: Instance?
+    @State private var removing: Instance?
     @State private var binding: Instance?
     @ObservedObject private var updates = Updates.shared
 
@@ -231,6 +232,12 @@ struct Dashboard: View {
         .sheet(item: $organizing) { item in ClassifySheet(workspace: workspace, item: item) }
         .sheet(item: $binding) { item in BindingSheet(workspace: workspace, unit: item) }
         .sheet(item: $workspace.report) { event in ReplyView(event: event) }
+        .alert(item: $removing) { item in
+            Alert(title: Text("删除已归档实例「\(item.name)」？"),
+                  message: Text("实例会从清单移除，续跑规则会清除，会话、配置和桌面数据将移到废纸篓。保留项目文件夹、账号库和钥匙串。删除后不能从归档菜单恢复。"),
+                  primaryButton: .destructive(Text("删除实例")) { workspace.removeArchived(item) },
+                  secondaryButton: .cancel(Text("取消")))
+        }
         .alert(item: $workspace.forcedExit) { request in
             Alert(title: Text("强制退出「\(request.item.name)」\(request.restart ? "并重启" : "")？"),
                   message: Text("窗口尚未正常退出。此实例的未保存工作及正在运行的任务可能丢失。确认保存后，将结束此实例仍在运行的桌面版和关联的 Skydive。"),
@@ -342,7 +349,14 @@ struct Dashboard: View {
             if let archived = workspace.state?.instances.filter({ $0.options.archived }), !archived.isEmpty {
                 Menu("已归档实例（\(archived.count)）") {
                     ForEach(archived) { item in
-                        Button("恢复 · " + item.name) { workspace.change([item], action: "restore") }
+                        Menu(item.name) {
+                            Button("恢复") { workspace.change([item], action: "restore") }
+                            Button("删除实例…", role: .destructive) {
+                                if item.hasLogin || item.accountId != nil {
+                                    workspace.error = "请先恢复此实例并解绑账号，再归档删除。"
+                                } else { removing = item }
+                            }.disabled(workspace.busy || workspace.occupied(item) || item.pid != nil)
+                        }
                     }
                 }.padding(.horizontal, 12).padding(.top, 8)
             }
@@ -358,7 +372,17 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private var detail: some View {
-            if workspace.selection == "overview" {
+            if workspace.state == nil {
+                if workspace.initialLoadFailed {
+                    ContentUnavailableView {
+                        Label("未能读取实例", systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("重试") { workspace.run() }
+                    }
+                } else {
+                    ProgressView("正在读取实例和账号…")
+                }
+            } else if workspace.selection == "overview" {
                 InstanceOverview(workspace: workspace) { editor = Draft() }
             } else if workspace.selection == "recovery" {
                 RecoveryHub(workspace: workspace)

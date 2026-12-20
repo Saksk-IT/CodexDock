@@ -51,7 +51,7 @@ struct SessionsOverview: View {
                     #if LAYOUT_TEST
                     .background(LayoutProbe(name: "sessions-title"))
                     #endif
-                Text("\(visible.count)").foregroundStyle(.secondary)
+                if request == nil { Text("\(visible.count)").foregroundStyle(.secondary) }
                 Spacer()
                 Toggle("隐藏标题和项目", isOn: $hidden).toggleStyle(.checkbox)
             }
@@ -91,7 +91,9 @@ struct SessionsOverview: View {
                 Text("有 \(failures.count) 个实例正在忙或无法读取，请稍后重试。")
                     .foregroundStyle(.orange).help(failures.joined(separator: "、"))
             }
-            if visible.isEmpty {
+            if request != nil && visible.isEmpty {
+                ProgressView("正在读取会话…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if visible.isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: "bubble.left.and.bubble.right")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -176,8 +178,7 @@ struct SessionsOverview: View {
         for item in items {
             guard request == token, !Task.isCancelled else { return }
             let id = item.id
-            guard workspace.jobs[id] == nil, !workspace.batch.contains(where: { $0.id == id }),
-                  workspace.active.contains(where: { $0.id == id && !$0.options.archived }) else {
+            guard workspace.active.contains(where: { $0.id == id && !$0.options.archived }) else {
                 failures.append(item.name)
                 completed += 1
                 continue

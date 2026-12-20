@@ -73,7 +73,7 @@ struct SessionView: View {
             }
             if let error, hasRows { Text(error).foregroundStyle(.orange) }
             if matching.isEmpty {
-                if loading {
+                if loading || (page == nil && error == nil) {
                     ProgressView("正在读取会话…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error, !hasRows {
                     ContentUnavailableView("无法读取会话", systemImage: "exclamationmark.bubble", description: Text(error))
@@ -182,6 +182,7 @@ struct TranscriptView: View {
     let session: Session
     @Environment(\.dismiss) private var dismiss
     @State private var turns: [Transcript.Turn] = []
+    @State private var loaded = false
     @State private var cursor: String?
     @State private var error: String?
     @State private var loading = false
@@ -200,11 +201,14 @@ struct TranscriptView: View {
                         section(turns[i])
                         Divider()
                     }
-                    if !loading && turns.isEmpty && error == nil { Text("暂无文字记录").foregroundStyle(.secondary) }
+                    if turns.isEmpty && error == nil {
+                        if !loaded || loading { ProgressView("正在读取会话记录…").frame(maxWidth: .infinity) }
+                        else { Text("暂无文字记录").foregroundStyle(.secondary) }
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                if loading { ProgressView().controlSize(.small) }
+                if loading && !turns.isEmpty { ProgressView().controlSize(.small) }
                 if cursor != nil || error != nil {
                     Button(error == nil ? "更早记录" : "重试") { Task { await load() } }.disabled(loading)
                 }
@@ -243,6 +247,7 @@ struct TranscriptView: View {
             let result = try await Task.detached {
                 try JSONDecoder().decode(Transcript.self, from: Runtime.call(["turns", id], input: input, control: job))
             }.value
+            loaded = true
             turns += result.turns
             cursor = result.cursor
         } catch { self.error = error.localizedDescription }

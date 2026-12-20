@@ -252,6 +252,19 @@ pub(super) fn run() -> Result<()> {
                 store.configure(draft.id, &draft.name, draft.project, draft.options)?
             );
         }
+        "remove-instance" if args.len() == 2 => {
+            let target = id(&args[1])?;
+            let request = input()?;
+            if let Ok(app) = search.desktop() {
+                ensure!(
+                    clients::inspect(&app, &store.home(target))?.idle(),
+                    "请先退出此实例的桌面版和 Skydive"
+                );
+            }
+            let removed = store
+                .remove_archived(target, request["name"].as_str().context("请确认实例名称")?)?;
+            println!("{}", json!({ "removed": removed }));
+        }
         "batch" if args.len() == 1 => {
             let change: settings::Change = serde_json::from_value(input()?)?;
             let ids = change.targets()?;
@@ -414,6 +427,9 @@ pub(super) fn run() -> Result<()> {
                 options.task_proxy.clear();
             }
             let project = store.workdir(item);
+            let _reader = matches!(action, "threads" | "turns" | "inspect")
+                .then(|| switch::cli_lock(&home))
+                .transpose()?;
             drop(store);
             let live = env::var_os("CODEXDOCK_JOB").is_some();
             ensure!(action != "authorize" || live, "请从工作台授权");

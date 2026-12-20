@@ -18,7 +18,7 @@ final class Journal: @unchecked Sendable {
     static let capacity = 2000
     private static let operations: Set<String> = [
         "list","node-run","node-probe","node-import","node-config","route","configure","edit","create",
-        "binding-status","bind","classify","save-account","batch","import","contacts","export","swap",
+        "binding-status","remove-instance","bind","classify","save-account","batch","import","contacts","export","swap",
         "check-proxy","proxy-ip","web-login","authorize","redeem","test","wake","account","threads",
         "turns","inspect","watch-turn","continue-turn","desktop","terminal","terminal-login","terminal-logout",
         "terminal-resume","terminal-resume-here","overview","library","routes","activities","sessions",
