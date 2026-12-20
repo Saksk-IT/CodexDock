@@ -198,8 +198,10 @@ impl Client {
             .as_str()
             .filter(|s| !s.is_empty())
             .context("无法核对登录账号")?;
-        Ok(json!({"email":email, "plan":account["planType"].as_str(),
-            "workspace":account["workspaceName"].as_str()}))
+        Ok(
+            json!({"email":email, "userId":who["userId"].as_str(), "plan":account["planType"].as_str(),
+            "workspace":account["workspaceName"].as_str()}),
+        )
     }
 }
 
@@ -211,11 +213,24 @@ fn format_limits(raw: &Value) -> Result<Value> {
     let q = upstream::quota_from_protocol(r)?;
     let (credits, expiry) = credits::parse_reset_credits_snapshot(&raw["rateLimitResetCredits"]);
     Ok(json!({
+        "accountId":raw["accountId"].as_str(),
         "short":q.hourly_window_present.unwrap_or(false).then_some(q.fractional_remaining[0].unwrap_or(q.hourly_percentage as f64)),
         "week":q.weekly_window_present.unwrap_or(false).then_some(q.fractional_remaining[1].unwrap_or(q.weekly_percentage as f64)),
         "shortReset":q.hourly_reset_time,"weekReset":q.weekly_reset_time,
         "allowed":raw["ordinaryUsageAllowed"].as_bool(),"credits":credits,"expiry":expiry
     }))
+}
+
+fn verify_identity(input: &Value, current: &Value) -> Result<()> {
+    ensure!(
+        input["email"].is_string()
+            && input["email"] == current["email"]
+            && input["workspace"] == current["workspace"]
+            && input["userId"] == current["userId"]
+            && input["accountId"] == current["limits"]["accountId"],
+        "登录身份或工作区发生变化，请重新刷新并确认"
+    );
+    Ok(())
 }
 
 fn may_wake(limits: &Value, flagged: bool) -> Result<()> {
@@ -367,12 +382,13 @@ pub(super) fn run(
             if action == "authorize" {
                 account["message"] = json!("已完成 ChatGPT 授权");
             }
+            match client.limits().await {
+                Ok(limits) => account["limits"] = limits,
+                Err(e) if matches!(action, "redeem" | "wake" | "test") => return Err(e),
+                Err(_) => account["warning"] = json!("额度暂不可用，请稍后刷新"),
+            }
             if matches!(action, "redeem" | "test" | "wake") {
-                ensure!(
-                    input["email"] == account["email"]
-                        && input["workspace"] == account["workspace"],
-                    "登录身份发生变化，请重新刷新并确认"
-                );
+                verify_identity(&input, &account)?;
             }
             if action == "redeem" {
                 let key = Uuid::parse_str(input["key"].as_str().context("缺少操作编号")?)?;
@@ -390,11 +406,6 @@ pub(super) fn run(
                     _ => bail!("未确认重置结果，请先刷新后核对"),
                 });
             }
-            match client.limits().await {
-                Ok(limits) => account["limits"] = limits,
-                Err(e) if matches!(action, "wake" | "test") => return Err(e),
-                Err(_) => account["warning"] = json!("额度暂不可用，请稍后刷新"),
-            }
             Ok(account)
         })
         .await
@@ -410,11 +421,17 @@ pub(super) fn run(
                 None
             };
             result["reply"] = json!(prompt(command(cli, home, &options)?, test, &input).await?);
-            result["limits"] = timeout(limit, client.limits())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
+        }
+        if matches!(action, "redeem" | "test" | "wake") {
+            match timeout(limit, client.limits()).await {
+                Ok(Ok(limits)) if limits["accountId"] == result["limits"]["accountId"] => {
+                    result["limits"] = limits;
+                }
+                _ => {
+                    result["limits"] = Value::Null;
+                    result["warning"] = json!("任务已完成，请重新刷新额度");
+                }
+            }
         }
         if let Ok(Ok(usage)) = timeout(
             Duration::from_secs(7),
@@ -430,6 +447,9 @@ pub(super) fn run(
             if result["email"]
                 .as_str()
                 .is_some_and(|s| s.to_lowercase() == proof.identity.0)
+                && result["limits"]["accountId"]
+                    .as_str()
+                    .is_none_or(|id| id == proof.identity.1)
             {
                 result["binding"] = json!(proof.stamp);
             }
@@ -458,6 +478,18 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_matching_display_name_alone_cannot_authorize_a_task() {
+        let current = json!({"email":"demo@example.invalid","userId":"one","workspace":"Work","limits":{"accountId":"a"}});
+        let mut expected = json!({"email":"demo@example.invalid","userId":"one","workspace":"Work","accountId":"a"});
+        assert!(verify_identity(&expected, &current).is_ok());
+        expected["accountId"] = json!("b");
+        assert!(verify_identity(&expected, &current).is_err());
+        expected["accountId"] = json!("a");
+        expected["userId"] = Value::Null;
+        assert!(verify_identity(&expected, &current).is_err());
+    }
+
     #[test]
     fn custom_prompts_have_a_short_limit_and_cannot_be_empty() -> Result<()> {
         assert_eq!(task_text(&json!({"prompt":"你好"}), true)?, ("你好", 180));

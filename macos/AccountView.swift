@@ -153,9 +153,8 @@ struct AccountView: View {
 
     private func request(_ verb: String) {
         action = verb
-        identity = ["key": UUID().uuidString]
-        identity["email"] = account?.email
-        identity["workspace"] = account?.workspace
+        identity = account?.identity ?? [:]
+        identity["key"] = UUID().uuidString
         confirming = true
     }
 

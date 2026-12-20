@@ -47,6 +47,7 @@ struct Limits: Decodable {
     let allowed: Bool?
     let credits: Int?
     let expiry: Double?
+    var accountId: String?
 }
 
 struct UsageDay: Decodable {
@@ -62,6 +63,15 @@ struct Account: Decodable {
     let warning, message, reply: String?
     let daily: [UsageDay]?
     var binding: String?
+    var userId: String?
+
+    var identity: [String: String] {
+        var fields = ["email": email]
+        fields["workspace"] = workspace
+        fields["userId"] = userId
+        fields["accountId"] = limits?.accountId
+        return fields
+    }
 }
 
 struct Session: Identifiable, Decodable {
@@ -87,6 +97,7 @@ struct Activity: Identifiable {
     let name, title, message: String
     var failed = false
     var reply: String?
+    var details: String?
 }
 
 struct LaunchError: LocalizedError {
@@ -326,8 +337,7 @@ final class Workspace: ObservableObject {
             var fields = parameters
             if action != "account" {
                 guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
-                fields["email"] = info.email
-                fields["workspace"] = info.workspace
+                fields.merge(info.identity) { _, current in current }
             }
             batch.append(QueuedTask(id: item.id, action: action, parameters: fields))
         }
@@ -364,7 +374,11 @@ final class Workspace: ObservableObject {
             checkLowQuota(item, info: info)
             if action == "authorize" { run() }
             issues[id] = info.warning
-            let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成", reply: info.reply)
+            let details = action == "test" ? [parameters["model"], parameters["effort"],
+                parameters["prompt"] == nil ? "鹈鹕测试" : "自定义测智"].compactMap { $0 }.joined(separator: " · ") : nil
+            let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成",
+                                 failed: info.warning != nil && info.message == nil && info.reply == nil,
+                                 reply: info.reply, details: details)
             record(event)
             if action != "account" && !queued {
                 if info.reply != nil { report = event }

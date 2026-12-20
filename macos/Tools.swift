@@ -173,6 +173,17 @@ struct ActivitiesView: View {
                 Button("取消排队的 \(workspace.batch.count) 个任务") { workspace.batch.removeAll() }
             }
             List {
+                ForEach(workspace.batch) { task in
+                    HStack {
+                        Image(systemName: "clock")
+                        Text(workspace.state?.instances.first(where: { $0.id == task.id })?.name ?? "")
+                            .lineLimit(1)
+                        Spacer()
+                        Text(["account": "等待刷新", "test": "等待测智", "wake": "等待唤醒"][task.action] ?? "排队中")
+                            .foregroundStyle(.secondary)
+                        Button("取消") { workspace.cancel(task.id) }
+                    }.padding(.vertical, 5)
+                }
                 ForEach(workspace.active.filter { workspace.jobs[$0.id] != nil }) { item in
                     HStack {
                         ProgressView().controlSize(.small)
@@ -193,7 +204,7 @@ struct ActivitiesView: View {
                             Text(event.message).textSelection(.enabled).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(event.date.formatted(date: .omitted, time: .standard)).foregroundStyle(.secondary)
+                        Text(event.date.formatted(date: .omitted, time: .standard)).foregroundStyle(.secondary).monospacedDigit()
                         if event.reply != nil { Button("查看回复") { workspace.report = event } }
                     }.padding(.vertical, 5)
                 }
@@ -220,28 +231,6 @@ struct ActivitiesView: View {
     }
 }
 
-struct ReplyView: View {
-    let event: Activity
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("\(event.name) · \(event.title)").font(.title2.bold())
-            ScrollView {
-                Text(event.reply ?? event.message).font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack {
-                Spacer()
-                Button("复制回复") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(event.reply ?? event.message, forType: .string)
-                }
-                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(24).frame(width: 700, height: 470)
-    }
-}
-
 struct MenuLabel: View {
     @ObservedObject var workspace: Workspace
     var body: some View {
@@ -260,7 +249,7 @@ struct DockMenu: View {
 
     var body: some View {
         Button("显示工作台") { show() }
-        Button("刷新全部额度") { workspace.enqueue(workspace.active.filter(\.hasLogin)) }
+        Button("刷新全部额度") { workspace.enqueue(workspace.active) }
         Divider()
         ForEach(workspace.active) { item in
             let limits = workspace.accounts[item.id]?.limits

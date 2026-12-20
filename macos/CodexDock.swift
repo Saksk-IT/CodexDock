@@ -19,7 +19,10 @@ enum Entry {
                  {"tag_name":"v19.0.0","prerelease":true,"draft":false,"assets":[]},
                  {"tag_name":"v1.10.0","prerelease":false,"draft":false,"assets":[{"name":"CodexDock-macos-arm64-1.10.0.zip"},{"name":"CodexDock-macos-arm64-1.10.0.zip.sha256"}]}]
                 """.utf8)
-            guard try Release.latest(feed)?.version == "1.10.0",
+            let isolated = ReplyImage.document("<script>sample()</script><svg><circle/></svg>")
+            guard isolated?.contains("data:image/svg+xml;base64,") == true,
+                  isolated?.contains("sample()") == false, ReplyImage.document("<svg>") == nil,
+                  try Release.latest(feed)?.version == "1.10.0",
                   Dashboard.columnWidth(300, available: 800) == 220,
                   Dashboard.columnWidth(224.2, available: 940) == 224,
                   Dashboard.columnWidth(130, available: 940) == 184,
