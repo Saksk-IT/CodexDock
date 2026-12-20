@@ -296,7 +296,19 @@ with subprocess.Popen([exe, "web-login", profile], env=dict(os.environ, CODEXDOC
     job.stdin.flush()
     assert job.wait(timeout=12) != 0 and "该账号已在账号库" in job.stderr.read()
     assert not auth.exists() and not list(home.glob(".login-*"))
-assign({"account":pool["id"],"second":pool["binding"]},True)
+def check_switch(action, data, valid):
+    p = subprocess.run([exe,action,profile], input=json.dumps(data), text=True, capture_output=True, timeout=10)
+    assert (p.returncode == 0) == valid and "fixture-access" not in p.stdout+p.stderr
+    return p
+data = {"account":pool["id"],"second":pool["binding"]}
+scope = json.loads(subprocess.check_output([exe, "desktop-clients", profile]))
+assert scope == {"desktop":None, "skydive":[]}
+check_switch("switch-plan",dict(data,second="stale"),False)
+assert json.loads(check_switch("switch-plan",data,True).stdout) == scope
+assert not auth.exists() and (pathlib.Path(pool["home"])/"auth.json").read_bytes()==login
+assign(data,True)
+assert "绑定已变更" in check_switch("desktop-bound",dict(data,second="stale"),False).stderr
+assert "CODEXDOCK_DESKTOP" in check_switch("desktop-bound",data,False).stderr
 assert auth.read_bytes()==login and watch()["sent"]
 assert len(state()["instances"])==2
 PY

@@ -373,6 +373,14 @@ mod tests {
             processes[&homes[0].join("desktop")].0,
             processes[&homes[1].join("desktop")].0
         );
+        for home in &homes {
+            let scope = crate::macos::clients::inspect(&app, home)?;
+            let (pid, started) = processes[&home.join("desktop")];
+            let result = serde_json::to_value(scope)?;
+            assert_eq!(result["desktop"]["pid"], pid);
+            assert_eq!(result["desktop"]["started"], started);
+            assert_eq!(result["skydive"], serde_json::json!([]));
+        }
         assert!(open_desktop(&app, &homes[0], &tmp.0, false, "").is_err());
         for home in homes {
             fs::write(home.join("done"), "")?;

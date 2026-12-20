@@ -352,6 +352,42 @@ enum LayoutTest {
         try capture(content, page: page)
     }
 
+    static func verifyWindows() async throws {
+        let fixture = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("WindowTest.app")
+        guard let identifier = Bundle(url: fixture)?.bundleIdentifier,
+              identifier.hasPrefix("io.github.saksk-it.CodexDock.windowtest.") else {
+            throw LaunchError(message: "找不到窗口测试应用")
+        }
+        var apps = [NSRunningApplication]()
+        defer { for app in apps where !app.isTerminated { _ = app.forceTerminate() } }
+        for args in [["--minimize", "--refuse-quit"], []] {
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.arguments = args
+            let app = try await NSWorkspace.shared.openApplication(at: fixture, configuration: config)
+            guard app.bundleIdentifier == identifier, app.bundleURL?.standardizedFileURL == fixture.standardizedFileURL,
+                  !apps.contains(app) else { throw LaunchError(message: "未收到独立测试进程") }
+            apps.append(app)
+            try await Task.sleep(for: .milliseconds(800))
+        }
+        let first = apps[0], second = apps[1]
+        guard !InstanceWindow.visible(first.processIdentifier), InstanceWindow.visible(second.processIdentifier) else {
+            throw LaunchError(message: "测试窗口最小化状态异常")
+        }
+        NSApp.activate()
+        try await Task.sleep(for: .milliseconds(250))
+        try await InstanceWindow.locate(first)
+        guard first.isActive, !second.isActive, InstanceWindow.visible(first.processIdentifier) else {
+            throw LaunchError(message: "定位到了另一个实例")
+        }
+        try await DesktopClients.stop([first], id: "window-test", force: true)
+        guard first.isTerminated, !second.isTerminated, InstanceWindow.visible(second.processIdentifier) else {
+            throw LaunchError(message: "超时退出影响了另一个实例")
+        }
+        try await DesktopClients.stop([second], id: "window-test", force: false)
+        print("Verified minimized window, forced quit, peer isolation and graceful quit")
+    }
+
     static func verifySwitcher(_ workspace: Workspace, live: Instance, idle: Instance, linked: Instance, spare: Instance) async throws {
         let previous = workspace.state, accounts = workspace.accounts
         defer { workspace.state = previous; workspace.accounts = accounts }
@@ -564,6 +600,7 @@ enum LayoutTest {
             let example = Session(id: "first", title: "继续处理项目文档", cwd: "/example", status: "idle", updated: now)
             try await panel(RecoverySettings(workspace: workspace, item: a, selected: [example]), page: "recovery",
                             size: NSSize(width: 570, height: 620))
+            try await verifyWindows()
             exit(0)
         } catch {
             print(error.localizedDescription)
