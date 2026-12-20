@@ -73,20 +73,20 @@ disk="CodexDock-macos-arm64-$version.dmg"
 mkdir "$stage/volume"
 ditto "$app" "$stage/volume/CodexDock.app"
 ln -s /Applications "$stage/volume/Applications"
-# DiskImages occasionally returns success with an unreadable image. Rebuild
-# from the same signed bundle into a fresh directory before any notarization.
-for attempt in 1 2 3; do
-    candidate="$stage/image-$attempt/$disk"
-    mkdir "$stage/image-$attempt"
-    if hdiutil create -quiet -volname CodexDock -srcfolder "$stage/volume" -fs HFS+ -format UDZO "$candidate" &&
+# Use an explicit filesystem size and convert a completed volume. On macOS 15
+# one-step compression with automatic sizing can produce an unreadable DMG.
+hdiutil create -volname CodexDock -srcfolder "$stage/volume" -fs HFS+ -size 48m \
+    -format UDRW "$stage/writable.dmg"
+for format in UDZO UDRO; do
+    candidate="$stage/$format.dmg"
+    if hdiutil convert "$stage/writable.dmg" -format "$format" -o "$candidate" &&
         hdiutil verify "$candidate"; then
         mv "$candidate" "$stage/$disk"
         break
     fi
-    echo "Disk image attempt $attempt failed verification" >&2
-    if [[ $attempt == 3 ]]; then exit 1; fi
-    sleep "$attempt"
+    echo "Disk image $format failed verification" >&2
 done
+[[ -s "$stage/$disk" ]]
 if $distribution; then
     codesign --force --sign "$MACOS_SIGN_IDENTITY" --timestamp "$stage/$disk"
     codesign --verify --strict "$stage/$disk"
