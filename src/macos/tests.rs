@@ -158,11 +158,11 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     let b =
         json!({"account_name":"demo","tokens":{"id_token":"example","access_token":"fixture-two"}});
     fs::write(&import, format!("{a}\n{{}}"))?;
-    assert!(transfer::import(&mut store, &import).is_err());
+    assert!(transfer::import(&mut store, std::slice::from_ref(&import)).is_err());
     assert!(store.instances.is_empty());
     fs::write(&import, format!("{a}\n{b}"))?;
-    transfer::import(&mut store, &import)?;
-    transfer::import(&mut store, &import)?;
+    transfer::import(&mut store, std::slice::from_ref(&import))?;
+    transfer::import(&mut store, std::slice::from_ref(&import))?;
     assert_eq!(store.instances.len(), 2);
     assert!(store.instances[0].options.flagged);
     assert_eq!(store.instances[0].options.group, "开发");
@@ -174,7 +174,7 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     assert_eq!(export.metadata()?.permissions().mode() & 0o777, 0o600);
     assert!(transfer::export(&store, &ids, &export).is_err());
     let mut other = Store::open(&tmp.0.join("Library"))?;
-    transfer::import(&mut other, &export)?;
+    transfer::import(&mut other, &[export])?;
     assert_eq!(other.instances.len(), 2);
     assert_eq!(
         fs::read(path)?,
@@ -218,5 +218,32 @@ fn login_exchange_preserves_history_and_refuses_stale_or_busy_profiles() -> Resu
     assert_eq!(fs::read_to_string(store.home(a).join("history"))?, "one");
     assert_eq!(fs::read_to_string(store.home(b).join("history"))?, "two");
     assert!(switch::swap(&store, a, b, pair).is_err());
+    Ok(())
+}
+
+#[test]
+fn mixed_contact_and_file_import_validates_every_row_before_creating_homes() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    assert!(transfer::contacts(&mut store, "one@example.invalid\nbad line").is_err());
+    assert!(transfer::contacts(&mut store, "one@example.invalid----value").is_err());
+    let first = tmp.0.join("first.json");
+    let second = tmp.0.join("second.json");
+    fs::write(&first, r#"{"email":"one@example.invalid"}"#)?;
+    fs::write(&second, "{")?;
+    let paths = [first, second];
+    assert!(transfer::import(&mut store, &paths).is_err());
+    assert!(store.instances.is_empty());
+    fs::write(
+        &paths[1],
+        r#"{"accounts":[{"email":"two@example.invalid","group":"新项目"}]}"#,
+    )?;
+    transfer::import(&mut store, &paths)?;
+    transfer::contacts(&mut store, "ONE@example.invalid\nthree@example.invalid")?;
+    assert_eq!(store.instances.len(), 3);
+    assert_eq!(store.instances[1].options.group, "新项目");
+    for item in &store.instances {
+        assert!(!store.home(item.id).join("auth.json").exists());
+    }
     Ok(())
 }

@@ -3,6 +3,10 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(all(test, windows))]
+#[path = "macos/records.rs"]
+mod macos_records;
+
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
     macos::run()

@@ -104,4 +104,41 @@ for identity in ["demo", "different"]:
     }), capture_output=True, text=True, timeout=10)
     assert (result.returncode == 0) == (identity == "demo")
 PY
+python3 - "$runtime" "$sandbox" <<'PY'
+import json, pathlib, stat, subprocess, sys
+exe, sandbox = sys.argv[1], pathlib.Path(sys.argv[2])
+def call(action, *, ok=True, **fields):
+    result = subprocess.run([exe, action], input=json.dumps(fields), capture_output=True,
+                            text=True, timeout=15)
+    assert (result.returncode == 0) == ok, action
+    assert "fixture-access" not in result.stdout + result.stderr
+    return json.loads(result.stdout) if ok else result.stderr
+
+before = call("list")["instances"]
+assert len(before) == 2
+one, two = sandbox / "账号 A.json", sandbox / "账号 B.jsonl"
+paths = [str(one), str(two)]
+one.write_text('{"email":"first@example.invalid","group":"A"}', encoding="utf8")
+two.write_text("{", encoding="utf8")
+call("import", paths=paths, ok=False)
+assert "broken" not in call("contacts", text="second@example.invalid\nbroken", ok=False)
+assert call("list")["instances"] == before
+two.write_text('{"email":"second@example.invalid"}\n'
+               '{"account_name":"third","access_token":"fixture-access","id_token":"fixture-id"}',
+               encoding="utf8")
+call("import", paths=paths)
+call("import", path=str(two))
+call("contacts", text="FIRST@example.invalid\r\n\nfourth@example.invalid")
+rows = call("list")["instances"]
+assert rows[:2] == before and len(rows) == 6
+new = {item["name"]: item for item in rows[2:]}
+assert new["first@example.invalid"]["options"]["group"] == "A"
+assert all(item["hasLogin"] == (name == "third") for name, item in new.items())
+out = sandbox / "迁移 文件.json"
+call("export", path=str(out), ids=[new["fourth@example.invalid"]["id"]], ok=False)
+assert not out.exists()
+call("export", path=str(out), ids=[new["third"]["id"]])
+assert stat.S_IMODE(out.stat().st_mode) == 0o600
+assert json.loads(out.read_text(encoding="utf8"))[0]["access_token"] == "fixture-access"
+PY
 echo 'Apple Silicon bundle checks passed'

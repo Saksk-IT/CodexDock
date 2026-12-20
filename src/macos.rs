@@ -4,6 +4,7 @@ mod apps;
 mod launch;
 #[path = "launch/profile.rs"]
 mod profile;
+mod records;
 mod service;
 #[path = "launch/skydive.rs"]
 mod skydive;
@@ -56,8 +57,9 @@ fn list(store: &Store, search: &Search) {
 
 fn input() -> Result<Value> {
     let mut buf = Vec::new();
-    io::stdin().lock().take(65536).read_until(b'\n', &mut buf)?;
-    ensure!(buf.len() < 65536, "参数过长");
+    const LIMIT: u64 = 256 * 1024;
+    io::stdin().lock().take(LIMIT).read_until(b'\n', &mut buf)?;
+    ensure!((buf.len() as u64) < LIMIT, "参数过长，请分批导入");
     if buf.is_empty() {
         return Ok(json!({}));
     }
@@ -76,7 +78,7 @@ fn verified_cli(search: &Search) -> Result<PathBuf> {
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID | terminal UUID | terminal-resume UUID [THREAD] | terminal-login UUID | terminal-logout UUID | configure | account UUID | threads UUID | check-proxy UUID | import | export", env!("CARGO_PKG_VERSION"));
+        println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID | terminal UUID | terminal-resume UUID [THREAD] | terminal-login UUID | terminal-logout UUID | configure | account UUID | threads UUID | check-proxy UUID | import | contacts | export", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let user = env::home_dir().context("找不到 macOS 用户主目录")?;
@@ -110,12 +112,19 @@ pub(super) fn run() -> Result<()> {
                 store.configure(draft.id, &draft.name, draft.project, draft.options)?
             );
         }
-        "import" | "export" if args.len() == 1 => {
+        "import" | "contacts" | "export" if args.len() == 1 => {
             let req = input()?;
-            let file = Path::new(req["path"].as_str().context("请选择文件")?);
-            let result = if args[0] == "import" {
-                transfer::import(&mut store, file)?
+            let result = if args[0] == "contacts" {
+                transfer::contacts(&mut store, req["text"].as_str().context("请填写邮箱")?)?
+            } else if args[0] == "import" {
+                let paths: Vec<PathBuf> = if let Some(file) = req["path"].as_str() {
+                    vec![PathBuf::from(file)]
+                } else {
+                    serde_json::from_value(req["paths"].clone())?
+                };
+                transfer::import(&mut store, &paths)?
             } else {
+                let file = Path::new(req["path"].as_str().context("请选择文件")?);
                 let ids: Vec<Uuid> = serde_json::from_value(req["ids"].clone())?;
                 transfer::export(&store, &ids, file)?
             };
