@@ -133,6 +133,20 @@ fn archives_only_identifiable_previous_executables_without_clobbering() -> Resul
 }
 
 #[test]
+#[ignore = "requires a downloaded public release package"]
+fn cloud_legacy_manifest() -> Result<()> {
+    let dir = PathBuf::from(std::env::var_os("DOCK_TEST_PACKAGE").context("missing package")?);
+    let Check::Available(release) = offline(&dir, KEY, "0.0.0")? else {
+        bail!("expected a signed public package");
+    };
+    assert_eq!(
+        release.manifest.version,
+        std::env::var("DOCK_TEST_VERSION")?
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a disposable CI package signed with a temporary key"]
 fn cloud_candidate_rehearsal() -> Result<()> {
     let dir = PathBuf::from(std::env::var_os("DOCK_TEST_PACKAGE").context("missing package")?);

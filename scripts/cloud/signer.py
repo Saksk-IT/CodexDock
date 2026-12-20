@@ -1,4 +1,5 @@
 """Only invoked from the pinned, main-only reusable workflow. Never run build code here."""
+import base64
 import json
 import os
 import re
@@ -82,16 +83,41 @@ def plan():
     output(state=state, run=run, issue=issue)
 
 
+def identity_token(audience):
+    oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+    require(re.fullmatch(r"https://[a-zA-Z0-9.-]+\.actions\.githubusercontent\.com/.*", oidc_url),
+            "Unexpected identity endpoint")
+    sep = "&" if "?" in oidc_url else "?"
+    return json.loads(request(oidc_url + sep + "audience=" + audience,
+                              token=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]))["value"]
+
+
+def check_identity():
+    # Test the real GitHub-issued claims with a NON-STS audience. Never log or persist the JWT.
+    # AWS independently verifies the signature, issuer, audience and role conditions at sign time.
+    audience = "codexdock-rehearsal"
+    token = identity_token(audience)
+    claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==="))
+    revision = os.environ["DOCK_SIGNER_SHA"]
+    require(re.fullmatch("[0-9a-f]{40}", revision), "Invalid signer SHA")
+    ref = f"{REPO}/.github/workflows/sign.yml@{revision}"
+    require(os.environ["DOCK_SIGNER_REF"] == ref, "Unpinned signer")
+    expected = dict(iss="https://token.actions.githubusercontent.com", aud=audience,
+                    sub=f"repo:Saksk-IT@{OWNER_ID}/CodexDock@{REPO_ID}:environment:codexdock-signing",
+                    repository_id=REPO_ID, repository_owner_id=OWNER_ID, actor_id=OWNER_ID,
+                    ref="refs/heads/main", environment="codexdock-signing", job_workflow_ref=ref,
+                    job_workflow_sha=revision, workflow_ref=WORKFLOW)
+    for name, value in expected.items():
+        require(claims.get(name) == value, f"Unexpected GitHub OIDC claim: {name}")
+    print("GitHub identity, subject, caller, pinned workflow and environment matched. No AWS access.")
+
+
 def kms_sign(message):
     role, key = os.environ["DOCK_ROLE"], os.environ["DOCK_KEY"]
     match = re.fullmatch(r"arn:aws:kms:([a-z0-9-]+):([0-9]{12}):key/[a-f0-9-]{36}", key)
     require(match and role == f"arn:aws:iam::{match[2]}:role/CodexDockRelease",
             "Missing or invalid KMS configuration")
-    oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-    require(re.fullmatch(r"https://[a-zA-Z0-9.-]+\.actions\.githubusercontent\.com/.*", oidc_url),
-            "Unexpected identity endpoint")
-    token = json.loads(request(oidc_url + "&audience=sts.amazonaws.com",
-                               token=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]))["value"]
+    token = identity_token("sts.amazonaws.com")
     with tempfile.TemporaryDirectory() as tmp:
         jwt = Path(tmp, "identity")
         jwt.write_text(token, encoding="ascii")
@@ -115,6 +141,9 @@ def kms_sign(message):
 
 def sign():
     mode, sha, v, previous, issue = context()
+    if mode == "rehearse":
+        check_identity()
+        return
     require(os.environ["DOCK_KMS_MODE"] in ("probe", "enabled"), "KMS migration is not active")
     check_source(sha, v)
     check_issue(issue, sha)

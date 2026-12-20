@@ -16,13 +16,16 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.repository_id == '1503649874' && github.actor_id == '243641538' &&
-      (github.event.inputs.mode == 'publish' || github.event.inputs.mode == 'probe')
+      (github.event.inputs.mode == 'publish' || github.event.inputs.mode == 'probe' ||
+       github.event.inputs.mode == 'rehearse')
     runs-on: ubuntu-latest
     environment: codexdock-signing
     timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+      issues: read
+      pull-requests: read
       id-token: write
     outputs:
       signature: ${{ steps.kms.outputs.signature }}
@@ -38,6 +41,8 @@ jobs:
           persist-credentials: false
       - id: kms
         env:
+          DOCK_SIGNER_REF: ${{ job.workflow_ref }}
+          DOCK_SIGNER_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ github.token }}
           DOCK_ROLE: ${{ vars.DOCK_SIGN_ROLE_ARN }}
           DOCK_KEY: ${{ vars.DOCK_KMS_KEY_ARN }}
