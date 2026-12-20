@@ -1,0 +1,215 @@
+import SwiftUI
+
+extension Workspace {
+    func quotaInfo(_ item: Instance) -> Account? {
+        accounts[item.id] ?? item.linkedID.flatMap { accounts[$0] }
+    }
+
+    func quotaStatus(_ item: Instance) -> String {
+        let ids = [item.id, item.linkedID].compactMap { $0 }
+        if let job = ids.compactMap({ jobs[$0] }).first { return job }
+        if batch.contains(where: { ids.contains($0.id) }) { return "排队中" }
+        if ids.contains(where: { issues[$0] != nil }) { return "刷新异常" }
+        if item.options.archived { return "已归档" }
+        if !item.hasLogin { return item.isAccount == true ? "待授权" : "未绑定" }
+        if quotaInfo(item)?.limits == nil { return "待刷新" }
+        return ""
+    }
+
+    var menuInstances: [Instance] {
+        active.filter { $0.hasLogin && !$0.options.archived }
+    }
+
+    func menuText(_ item: Instance, week: Bool) -> String {
+        let limits = quotaInfo(item)?.limits
+        let label = limits == nil ? quotaStatus(item) :
+            (week ? "5h \(percent(limits?.short)) · 周 \(percent(limits?.week))" : "5h \(percent(limits?.short))")
+        return item.name + "  " + label
+    }
+}
+
+struct QuotaPair: View {
+    let limits: Limits
+
+    var body: some View {
+        HStack(spacing: 14) {
+            column("5 小时剩余", value: limits.short, reset: limits.shortReset)
+            column("本周剩余", value: limits.week, reset: limits.weekReset)
+        }
+    }
+
+    private func column(_ title: String, value: Double?, reset: Double?) -> some View {
+        let low = (value ?? 100) <= 10
+        let color = low ? Color.orange : Color.accentColor
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(title).font(.callout)
+                Spacer(minLength: 0)
+                if low { Text("偏低").font(.caption.bold()).foregroundStyle(.orange) }
+            }
+            HStack(spacing: 7) {
+                Text(percent(value)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                    .fixedSize()
+                GeometryReader { rect in
+                    Capsule().fill(.secondary.opacity(0.19))
+                    Capsule().fill(color).frame(width: rect.size.width * CGFloat(min(100, max(0, value ?? 0))) / 100)
+                }.frame(height: 6).accessibilityHidden(true)
+            }
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                let time = countdown(reset, now: tick.date)
+                Text(time.isEmpty ? "重置时间未知" : (time == "待刷新" ? time : time + "后"))
+                    .font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+            }
+        }
+        .frame(width: 108, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .help(reset.map { "重置于 " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .standard) } ?? "未提供重置时间")
+    }
+}
+
+struct InstanceOverview: View {
+    @ObservedObject var workspace: Workspace
+    let create: () -> Void
+    @State private var search = ""
+    @State private var filter = 0
+    @State private var binding: Instance?
+
+    var body: some View {
+        let all = workspace.active
+        let bound = all.filter { $0.accountId != nil }
+        let visible = all.filter { item in
+            let name = workspace.related(item)?.name ?? ""
+            let mail = workspace.quotaInfo(item)?.email ?? workspace.related(item)?.email ?? ""
+            guard search.isEmpty || [item.name, name, mail].contains(where: { $0.localizedCaseInsensitiveContains(search) })
+                else { return false }
+            switch filter {
+            case 1: return item.pid != nil
+            case 2: return item.accountId == nil
+            case 3: return workspace.quotaInfo(item)?.limits?.low == true
+            default: return true
+            }
+        }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("实例总览").font(.largeTitle.bold())
+                Text("\(all.count)").foregroundStyle(.secondary)
+                Spacer()
+                Button("刷新额度", systemImage: "arrow.clockwise") {
+                    workspace.enqueue(all.filter { $0.hasLogin && !$0.options.archived })
+                }.disabled(workspace.state?.cli == nil || !all.contains(where: \.hasLogin))
+                Button("新建实例…", action: create).buttonStyle(.borderedProminent)
+            }
+            if all.isEmpty {
+                ContentUnavailableView("还没有实例", systemImage: "rectangle.stack",
+                    description: Text("新建项目环境后，可以从账号库绑定账号。"))
+            } else {
+                HStack(spacing: 16) {
+                    Label("运行中 \(all.filter { $0.pid != nil }.count)", systemImage: "macwindow")
+                    Label("已绑定 \(bound.count)", systemImage: "link")
+                    let low = all.filter { workspace.quotaInfo($0)?.limits?.low == true }.count
+                    Label("额度偏低 \(low)", systemImage: "gauge.with.dots.needle.0percent")
+                        .foregroundStyle(low > 0 ? Color.orange : .secondary)
+                }.font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    TextField("搜索实例或绑定的账号", text: $search).textFieldStyle(.roundedBorder)
+                    Picker("筛选实例", selection: $filter) {
+                        Text("全部").tag(0)
+                        Text("运行中").tag(1)
+                        Text("未绑定").tag(2)
+                        Text("低额度").tag(3)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                RefreshSummary(workspace: workspace)
+                if visible.isEmpty {
+                    ContentUnavailableView("没有匹配的实例", systemImage: "magnifyingglass")
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(visible) { item in row(item) }
+                        }
+                    }
+                }
+            }
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .sheet(item: $binding) { BindingSheet(workspace: workspace, unit: $0) }
+    }
+
+    private func row(_ item: Instance) -> some View {
+        let info = workspace.quotaInfo(item)
+        let linked = workspace.related(item)
+        let status = workspace.quotaStatus(item)
+        return GroupBox {
+            HStack(spacing: 14) {
+                Button { workspace.selection = item.id } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Text(info?.email ?? linked?.email ?? linked?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
+                            .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                            .help(info?.email ?? linked?.name ?? "")
+                        HStack(spacing: 5) {
+                            Circle().fill(item.pid == nil ? Color.secondary : Color.green).frame(width: 7, height: 7)
+                            Text(item.pid == nil ? "已停止" : "运行中")
+                            if !status.isEmpty && status != "未绑定" { Text("· " + status).lineLimit(1) }
+                        }.font(.callout)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看实例详情")
+                if let limits = info?.limits { QuotaPair(limits: limits) }
+                VStack(spacing: 8) {
+                    Button(item.pid == nil ? "启动桌面版" : "显示窗口") { workspace.openDesktop(item) }
+                        .disabled(workspace.state?.desktop == nil || workspace.busy || workspace.launching.contains(item.id))
+                    if !item.hasLogin {
+                        Button("绑定账号…") { binding = item }.disabled(item.pid != nil || workspace.occupied(item))
+                    } else {
+                        Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
+                    }
+                }.fixedSize()
+            }.padding(8)
+        }
+    }
+}
+
+extension Limits {
+    var low: Bool { (short ?? 100) <= 10 || (week ?? 100) <= 10 || allowed == false }
+}
+
+struct RecoveryHub: View {
+    @ObservedObject var workspace: Workspace
+    var body: some View {
+        let choices = workspace.active.filter { !$0.options.archived }
+        let item = choices.first { $0.id == workspace.recoveryID } ?? choices.first { $0.hasLogin } ?? choices.first
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("会话恢复").font(.largeTitle.bold())
+                Spacer()
+                if let item {
+                    Picker("实例", selection: Binding(get: { item.id }, set: { workspace.recoveryID = $0 })) {
+                        ForEach(choices) { row in Text(row.name).tag(row.id) }
+                    }.frame(maxWidth: 244)
+                }
+            }
+            if let item {
+                HStack {
+                    Text(workspace.related(item)?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if let limits = workspace.quotaInfo(item)?.limits {
+                        Text("5 小时剩余 \(percent(limits.short)) · 本周剩余 \(percent(limits.week))").monospacedDigit()
+                    }
+                    Button("查看实例") { workspace.selection = item.id }
+                }
+                if workspace.state?.cli == nil {
+                    ContentUnavailableView("未找到 Codex CLI", systemImage: "terminal",
+                        description: Text("在设置的常规页选择桌面版或独立 CLI。"))
+                } else {
+                    Text("勾选会话可按原项目批量恢复。自动换号续跑仅处理额度不足的中断，需要已授权的未绑定备用账号。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                    SessionView(workspace: workspace, item: item).id(item.id)
+                }
+            } else {
+                ContentUnavailableView("没有可恢复的实例", systemImage: "bubble.left.and.bubble.right",
+                    description: Text("请先新建实例或从侧栏恢复已归档的实例。"))
+            }
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}

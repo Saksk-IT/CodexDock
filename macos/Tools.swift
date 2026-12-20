@@ -257,7 +257,7 @@ struct ActivitiesView: View {
     @State private var clearing = false
 
     private var matching: [Activity] {
-        workspace.activities.filter { $0.matches(search, filter: filter) }
+        workspace.activities.filter { !$0.isTest && $0.matches(search, filter: filter) }
     }
 
     var body: some View {
@@ -286,79 +286,85 @@ struct ActivitiesView: View {
                 Button("会话总览") { workspace.selection = "sessions" }.buttonStyle(.link)
             }
             HStack {
-                TextField("搜索账号、实例、任务或回复", text: $search).textFieldStyle(.roundedBorder)
+                Picker("任务分区", selection: $workspace.showTests) {
+                    Text("测智批次").tag(true)
+                    Text("其他记录").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                TextField("搜索账号、任务或回复", text: $search).textFieldStyle(.roundedBorder)
                 Picker("记录类型", selection: $filter) {
                     Text("全部记录").tag(0)
                     Text("有回复").tag(1)
                     Text("失败").tag(2)
                 }.labelsHidden().frame(width: 116)
             }
-            if !workspace.batch.isEmpty {
-                Button("取消排队的 \(workspace.batch.count) 个任务") { workspace.cancelQueue() }
+            let queue = workspace.batch.filter { ($0.action == "test") == workspace.showTests }
+            if !queue.isEmpty {
+                Button("取消此页排队的 \(queue.count) 个任务") { for task in queue { workspace.cancel(task.id) } }
             }
-            List {
-                ForEach(workspace.batch) { task in
-                    HStack {
-                        Image(systemName: "clock")
-                        Text(workspace.records.first(where: { $0.id == task.id })?.name ?? "")
-                            .lineLimit(1)
-                        Spacer()
-                        Text(["account": "等待刷新", "test": "等待测智", "wake": "等待唤醒"][task.action] ?? "排队中")
-                            .foregroundStyle(.secondary)
-                        Button("取消") { workspace.cancel(task.id) }
-                    }.padding(.vertical, 5)
+            if workspace.showTests {
+                let tasks = Array(workspace.executing.values) + workspace.batch
+                let runs = TestRun.collect(workspace.activities, pending: tasks).filter { run in
+                    run.events.contains { $0.matches(search, filter: filter) } ||
+                    (filter == 0 && run.pending.contains { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) })
                 }
-                ForEach(workspace.records.filter { workspace.jobs[$0.id] != nil }) { item in
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(item.name)
-                        Spacer()
-                        Text(workspace.jobs[item.id] ?? "")
-                        if workspace.jobs[item.id] != "使用重置卡" {
-                            Button("取消") { workspace.cancel(item.id) }
-                        }
+                if runs.isEmpty { empty }
+                else {
+                    List(runs) { run in
+                        RunSummary(workspace: workspace, run: run, search: search, filter: filter)
+                    }.listStyle(.inset).scrollContentBackground(.hidden)
+                }
+            } else {
+                let working = workspace.records.filter { workspace.jobs[$0.id] != nil && workspace.executing[$0.id]?.action != "test" }
+                RefreshSummary(workspace: workspace)
+                List {
+                    ForEach(queue) { task in
+                        HStack {
+                            Image(systemName: "clock")
+                            Text(task.label).lineLimit(1)
+                            Spacer()
+                            Text(task.action == "account" ? "等待刷新" : "等待唤醒").foregroundStyle(.secondary)
+                            Button("取消") { workspace.cancel(task.id) }
+                        }.padding(.vertical, 5)
                     }
-                }
-                ForEach(matching) { event in
-                    HStack {
-                        Image(systemName: event.failed ? "exclamationmark.circle" : "checkmark.circle")
-                            .foregroundStyle(event.failed ? Color.orange : Color.green)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(event.name) · \(event.title)").font(.headline).lineLimit(1).truncationMode(.middle)
-                            Text(event.message).textSelection(.enabled).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(event.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        if event.reply != nil { Button("查看回复") { workspace.report = event } }
-                    }.padding(.vertical, 5)
-                }
-            }.listStyle(.inset).scrollContentBackground(.hidden)
-                .overlay {
-                    if matching.isEmpty && workspace.batch.isEmpty && workspace.jobs.isEmpty {
-                        if workspace.activities.isEmpty {
-                            ContentUnavailableView("还没有任务记录", systemImage: "clock.arrow.circlepath",
-                                description: Text("启动客户端、恢复会话或执行账号任务后，操作结果会显示在这里。"))
-                        } else {
-                            ContentUnavailableView {
-                                Label("没有匹配的记录", systemImage: "magnifyingglass")
-                            } actions: {
-                                Button("清除筛选") { search = ""; filter = 0 }
+                    ForEach(working) { item in
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(item.name)
+                            Spacer()
+                            Text(workspace.jobs[item.id] ?? "")
+                            if workspace.jobs[item.id] != "使用重置卡" {
+                                Button("取消") { workspace.cancel(item.id) }
                             }
                         }
                     }
-                }
+                    ForEach(matching) { event in TaskResultRow(workspace: workspace, event: event) }
+                }.listStyle(.inset).scrollContentBackground(.hidden)
+                    .overlay { if matching.isEmpty && working.isEmpty && queue.isEmpty { empty } }
+            }
         }.padding(24)
+        .onChange(of: workspace.showTests) { search = ""; filter = 0 }
         .confirmationDialog("清空任务记录和本机存档？", isPresented: $clearing, titleVisibility: .visible) {
             Button("清空记录", role: .destructive) { workspace.clearHistory() }
         }
     }
 
+    @ViewBuilder private var empty: some View {
+        if !search.isEmpty || filter != 0 {
+            ContentUnavailableView { Label("没有匹配的记录", systemImage: "magnifyingglass") } actions: { Button("清除筛选") { search = ""; filter = 0 } }
+        } else {
+            ContentUnavailableView(workspace.showTests ? "还没有测智批次" : "还没有操作记录",
+                systemImage: workspace.showTests ? "chart.bar.doc.horizontal" : "clock.arrow.circlepath",
+                description: Text(workspace.showTests ? "在账号库勾选账号，打开批量任务并选择测智。" : "启动客户端、恢复会话或执行账号任务后，操作结果会显示在这里。"))
+        }
+    }
+
     private func diagnostics() {
         let panel = NSSavePanel()
+        panel.message = "包含最近 2,000 条操作的时间、状态、耗时和错误类别。已排除账号名称、路径、凭据及会话正文。"
         panel.nameFieldStringValue = "CodexDock-diagnostics.json"
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let report: [String: Any] = [
+        var report: [String: Any] = [
             "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
             "system": ProcessInfo.processInfo.operatingSystemVersionString,
             "instances": workspace.active.count,
@@ -366,9 +372,14 @@ struct ActivitiesView: View {
             "running": workspace.active.filter { $0.pid != nil }.count,
             "desktopFound": workspace.state?.desktop != nil,
             "cliFound": workspace.state?.cli != nil,
-            "tasks": workspace.activities.map { ["action": ["刷新额度", "账号测智", "唤醒", "使用重置卡", "浏览器授权"].contains($0.title) ? $0.title : "其他", "outcome": $0.failed ? "failed" : "completed"] }
+            "tasks": workspace.activities.map { ["action": Journal.operation($0.title),
+                "outcome": $0.failed ? "failed" : ($0.wasCancelled == true ? "cancelled" : "completed")] }
         ]
-        do { try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic) }
+        do {
+            report["events"] = try Journal.shared.snapshot()
+            try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
+            Journal.shared.add("diagnostics")
+        }
         catch { workspace.error = error.localizedDescription }
     }
 }
@@ -376,10 +387,20 @@ struct ActivitiesView: View {
 struct MenuLabel: View {
     @ObservedObject var workspace: Workspace
     @AppStorage("menuWeek") private var menuWeek = false
+    @AppStorage("menuAllInstances") private var menuAll = true
     var body: some View {
         let id = workspace.current?.id ?? workspace.active.first(where: { $0.pid != nil })?.id ?? workspace.active.first?.id ?? ""
         let totals = workspace.sessionBadge
-        if let limits = workspace.accounts[id]?.limits {
+        let bound = workspace.menuInstances
+        if menuAll && !bound.isEmpty {
+            let names = bound.prefix(3).map { item in
+                let label = String(item.name.prefix(8))
+                let limits = workspace.quotaInfo(item)?.limits
+                return label + " " + percent(limits?.short) + (menuWeek ? "/" + percent(limits?.week) : "")
+            }
+            let extra = bound.count > 3 ? "  +\(bound.count - 3)" : ""
+            Text(names.joined(separator: "  ·  ") + extra + (totals.isEmpty ? "" : " · " + totals))
+        } else if let limits = workspace.accounts[id]?.limits {
             let quota = menuWeek ? "5h \(percent(limits.short)) · 周 \(percent(limits.week))" : "5h \(percent(limits.short))"
             Text(totals.isEmpty ? quota : quota + " · " + totals)
         } else if !totals.isEmpty {
@@ -396,7 +417,9 @@ struct DockMenu: View {
 
     var body: some View {
         Button("显示工作台") { show() }
+        Button("实例总览") { workspace.selection = "overview"; show() }
         Button("账号库") { workspace.selection = "library"; show() }
+        Button("会话恢复") { workspace.selection = "recovery"; show() }
         Button("会话总览") { workspace.selection = "sessions"; show() }
         if workspace.menuTracking {
             Button("刷新会话状态") { workspace.refreshMenuSessions(force: true) }
@@ -406,9 +429,8 @@ struct DockMenu: View {
             .disabled(workspace.refreshTargets.isEmpty || workspace.state?.cli == nil)
         Divider()
         ForEach(workspace.active) { item in
-            let limits = workspace.accounts[item.id]?.limits
-            let status = item.hasLogin ? "5h \(percent(limits?.short))    周 \(percent(limits?.week))" : "未绑定"
-            Menu("\(item.name)    \(status)") {
+            Menu(workspace.menuText(item, week: true)) {
+                if let bound = workspace.related(item) { Text("已绑定 · " + bound.name) }
                 if let counts = workspace.counts(for: item) {
                     Text("待处理 \(counts.waiting)    进行中 \(counts.running)    \(counts.date.formatted(date: .omitted, time: .shortened))")
                 }

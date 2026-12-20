@@ -87,7 +87,7 @@ struct LibraryScope: Equatable {
         switch status {
         case 1: return item.pid != nil
         case 2: return item.pid == nil && item.ownerId == nil && info?.limits != nil
-        case 3: return (info?.limits?.short ?? 100) <= 10 || (info?.limits?.week ?? 100) <= 10 || info?.limits?.allowed == false
+        case 3: return info?.limits?.low == true
         case 5: return !item.hasLogin && info == nil
         case 6: return failed
         case 7: return options.favorite
@@ -107,11 +107,6 @@ struct LibraryFilters: View {
         let groups = Dictionary(grouping: available, by: { $0.options.group })
         let tags = Dictionary(grouping: available.flatMap { $0.options.tags }, by: { $0 })
         HStack(spacing: 10) {
-            Picker("账号标记", selection: $scope.quality) {
-                Text("不限标记").tag(0)
-                Text("已标记降智").tag(1)
-                Text("未标记降智").tag(2)
-            }.frame(width: 112)
             Picker("分组", selection: $scope.group) {
                 Text("全部分组").tag(String?.none)
                 ForEach(groups.keys.sorted(), id: \.self) { key in

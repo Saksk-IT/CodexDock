@@ -147,6 +147,59 @@ enum LayoutTest {
         guard try archive.read().isEmpty else { throw LaunchError(message: "未清除临时存档") }
     }
 
+    static func verifyRegression(_ workspace: Workspace, _ a: Instance, _ b: Instance) throws {
+        let run = UUID()
+        let rows = (0..<12).map { index in
+            Activity(name: "测试 \(index + 1)", title: "账号测智", message: "完成",
+                     failed: index == 1, reply: index == 1 ? nil : "回复",
+                     runID: run, ordinal: index, total: 12)
+        }
+        let legacy = Activity(name: "旧记录", title: "账号测智", message: "完成")
+        let grouped = TestRun.collect(rows + [legacy, Activity(name: "旧记录二", title: "账号测智", message: "完成")], pending: [])
+        var progress = RefreshProgress(total: 3)
+        progress.finish()
+        progress.finish(failed: true)
+        progress.finish(cancelled: true)
+        progress.finish()
+        var scope = LibraryScope()
+        scope.quality = 1
+        guard grouped.count == 3, grouped[0].total == 12, grouped[0].replies == 11, grouped[0].failed == 1,
+              progress.finished, progress.failed == 1, progress.cancelled == 1,
+              scope.matches(b, info: nil, failed: false), !scope.matches(a, info: nil, failed: false),
+              workspace.menuInstances.map(\.id) == [a.id], workspace.menuText(a, week: true).contains("48%"),
+              workspace.menuText(b, week: true).contains("未绑定")
+        else { throw LaunchError(message: "测智分组、刷新进度或实例菜单异常") }
+        scope.quality = 2
+        guard scope.matches(a, info: nil, failed: false), !scope.matches(b, info: nil, failed: false)
+        else { throw LaunchError(message: "正常标记筛选异常") }
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = Journal(folder: folder)
+        log.add("binding-status", "failed", error: "桌面锁 PID 100 /sensitive/dir private@example.invalid",
+                profile: UUID().uuidString)
+        log.add("private@example.invalid", "ok")
+        let output = try log.snapshot()
+        let stored = try Journal(folder: folder).snapshot()
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: stored), as: UTF8.self)
+        guard output.count == 2, stored.count == 2, text.contains("desktop_pid_alive"),
+              !text.contains("sensitive"), !text.contains("example.invalid") else {
+            throw LaunchError(message: "诊断隐私检查未通过")
+        }
+        try log.clear()
+        guard try log.snapshot().isEmpty else { throw LaunchError(message: "日志清空失败") }
+        let xml = """
+        <rss xmlns:sparkle="urn:example"><channel>
+          <item><sparkle:shortVersionString>25.9.7</sparkle:shortVersionString></item>
+          <item><sparkle:shortVersionString>26.2.5</sparkle:shortVersionString><sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion></item>
+          <item><sparkle:shortVersionString>25.10.1</sparkle:shortVersionString><sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements></item>
+          <item><sparkle:shortVersionString>29.1.0</sparkle:shortVersionString><sparkle:channel>beta</sparkle:channel></item>
+        </channel></rss>
+        """
+        guard try DesktopUpdate.latest(Data(xml.utf8), system: .init(majorVersion: 15, minorVersion: 0, patchVersion: 0)) == "25.10.1"
+        else { throw LaunchError(message: "桌面版更新源筛选不正确") }
+    }
+
     static func verifyPaths() throws {
         let buttons = ["项目目录", "实例目录", "桌面版", "Codex CLI"].compactMap { frames[$0] }
         guard buttons.count == 4, let first = buttons.first, let divider = frames["divider"],
@@ -247,6 +300,7 @@ enum LayoutTest {
             workspace.accounts[linked.id] = workspace.accounts[a.id]
             workspace.accounts[spare.id] = Account(email: spare.name, plan: "Plus", workspace: nil, updated: now,
                 limits: limits, warning: nil, message: nil, reply: nil, daily: nil, binding: "proof")
+            try verifyRegression(workspace, a, b)
             workspace.selection = a.id
             try await Task.sleep(for: .milliseconds(650))
             guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
@@ -269,9 +323,12 @@ enum LayoutTest {
             workspace.desktopProgress[a.id] = nil
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
                                                ("unbound", 0, 940, 620), ("empty-threads", 1, 800, 540),
+                                               ("overview", 0, 800, 540), ("recovery-hub", 0, 800, 540),
                                                ("activities", 0, 940, 620), ("library-wide", 0, 940, 620),
                                                ("library", 0, 800, 540), ("routes", 0, 940, 620), ("sessions", 0, 800, 540)] {
+                workspace.refreshSummary = page == "library-wide" ? RefreshProgress(total: 8, completed: 5, failed: 1) : nil
                 switch page {
+                case "recovery-hub": workspace.selection = "recovery"
                 case "unbound", "empty-threads": workspace.selection = b.id
                 case "library-wide": workspace.selection = "library"
                 default: workspace.selection = tab == 2 || page == "account" ? a.id : page
@@ -301,6 +358,15 @@ enum LayoutTest {
             workspace.selection = "activities"
             try await Task.sleep(for: .milliseconds(350))
             try capture(content, page: "activities-filled")
+            let run = UUID()
+            for index in 1...12 {
+                workspace.record(Activity(name: "测试 \(index)", title: "账号测智", message: "已完成",
+                    reply: "示例回复", details: "示例模型 · 自定义测智", runID: run, ordinal: index, total: 12))
+            }
+            workspace.showTests = true
+            try await Task.sleep(for: .milliseconds(350))
+            try capture(content, page: "test-runs")
+            try await panel(AccessGuide(), page: "permissions", size: NSSize(width: 510, height: 510))
             try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
             try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 500, height: 474))

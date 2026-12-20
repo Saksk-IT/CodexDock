@@ -121,6 +121,10 @@ struct QueuedTask: Identifiable {
     let action: String
     let parameters: [String: String]
     var automatic = false
+    var runID = UUID()
+    var ordinal = 0
+    var total = 1
+    var label = ""
 }
 
 struct Activity: Identifiable, Codable {
@@ -130,6 +134,11 @@ struct Activity: Identifiable, Codable {
     var failed = false
     var reply: String?
     var details: String?
+    var runID: UUID?
+    var ordinal: Int?
+    var total: Int?
+    var wasCancelled: Bool?
+    var isTest: Bool { title == "账号测智" }
 
     func matches(_ search: String, filter: Int) -> Bool {
         if filter == 1 && reply == nil { return false }
@@ -201,6 +210,13 @@ enum Runtime {
     // Pass account identities, file selections and notes over stdin, never in argv.
     static func call(_ arguments: [String], input: Data? = nil, control: JobControl? = nil,
                      onLogin: ((URL, String) throws -> Void)? = nil) throws -> Data {
+        try Journal.shared.measure(arguments.first ?? "task", profile: arguments.dropFirst().first) {
+            try invoke(arguments, input: input, control: control, onLogin: onLogin)
+        }
+    }
+
+    private static func invoke(_ arguments: [String], input: Data?, control: JobControl?,
+                               onLogin: ((URL, String) throws -> Void)?) throws -> Data {
         guard (input?.count ?? 0) + (control == nil ? 0 : 1) < 256 * 1024 else {
             throw LaunchError(message: "操作内容过长，请分批提交。")
         }
@@ -273,14 +289,28 @@ final class Workspace: ObservableObject {
     #endif
     @Published var state: Snapshot?
     @Published var detailTab = 0
-    @Published var selection: String? {
-        didSet { if oldValue != selection { detailTab = 0; notice = nil } }
+    @Published var recoveryID: String?
+    @Published var showTests = false
+    @Published var refreshSummary: RefreshProgress?
+    @Published var executing = [String: QueuedTask]()
+    @Published var selection: String? = "overview" {
+        didSet {
+            if oldValue != selection {
+                detailTab = 0
+                notice = nil
+                if let selection {
+                    Journal.shared.add(Self.pages.contains(selection) ? selection : "instance", "open", profile: selection)
+                }
+            }
+        }
     }
     @Published var busy = false
     @Published var desktopProgress = [String: DesktopPhase]()
     var launching: Set<String> { Set(desktopProgress.keys) }
     private var reloadPending = false
-    @Published var error: String?
+    @Published var error: String? {
+        didSet { if let error { Journal.shared.add("ui", "failed", error: error) } }
+    }
     @Published var notice: String?
     @Published var unbinding: Instance?
     func requestUnbind(_ item: Instance) {
@@ -322,25 +352,24 @@ final class Workspace: ObservableObject {
             }
     }
 
-    private var draining = false
     private var controls: [String: JobControl] = [:]
 
     func cancelQueue() {
-        for task in batch where task.automatic { refresh.postpone(task.id) }
+        for task in batch { cancelQueued(task) }
         batch.removeAll()
     }
 
     func cancel(_ id: String) {
         if recoveryTasks[id] != nil { disableRecovery(id); return }
         if let panel = loginWindows[id] { panel.close(); return }
-        if batch.contains(where: { $0.id == id && $0.automatic }) { refresh.postpone(id) }
+        if let task = batch.first(where: { $0.id == id }) { cancelQueued(task) }
         batch.removeAll { $0.id == id }
-        if controls[id] != nil { cancelled.insert(id) }
+        if controls[id] != nil || executing[id] != nil { cancelled.insert(id) }
         controls[id]?.cancel()
     }
     private var pendingLogins = Set<String>()
 
-    static let pages = ["library", "routes", "activities", "sessions"]
+    static let pages = ["overview", "library", "routes", "activities", "sessions", "recovery"]
 
     var current: Instance? { state?.instances.first { $0.id == selection } }
     var library: [Instance] { state?.library ?? [] }
@@ -395,6 +424,8 @@ final class Workspace: ObservableObject {
     }
 
     func record(_ event: Activity) {
+        Journal.shared.add(event.title, event.failed ? "failed" : (event.wasCancelled == true ? "cancelled" : "ok"),
+                           error: event.failed ? event.message : nil, batch: event.runID)
         if event.failed && event.title == "刷新额度" {
             activities.removeAll { $0.failed && $0.title == event.title && $0.name == event.name &&
                 $0.message == event.message && event.date.timeIntervalSince($0.date) < 300 }
@@ -510,7 +541,7 @@ final class Workspace: ObservableObject {
                     }
                 }
                 if !Self.pages.contains(selection ?? "") && !active.contains(where: { $0.id == selection }) {
-                    selection = active.first?.id ?? (snapshot.records.isEmpty ? nil : "library")
+                    selection = "overview"
                 }
                 for item in snapshot.records {
                     if item.hasLogin && accounts[item.id] == nil && prior[item.id]?.hasLogin == false {
@@ -644,9 +675,10 @@ final class Workspace: ObservableObject {
 
     func enqueue(_ items: [Instance], action: String = "account", parameters: [String: String] = [:], automatic: Bool = false) {
         guard state?.cli != nil else { error = "请先在设置中选择 Codex CLI。"; return }
-        let requested = Set(items.map(\.id))
+        let runID = UUID()
+        let requested = Set(items.flatMap { [$0.id, $0.linkedID].compactMap { $0 } })
         if !automatic { batch.removeAll { $0.automatic && requested.contains($0.id) } }
-        var scheduled = Set(batch.map(\.id))
+        var scheduled = Set(batch.map(\.id)).union(jobs.keys)
         var additions: [QueuedTask] = []
         for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) {
             if let linked = item.linkedID, jobs[linked] != nil || scheduled.contains(linked) { continue }
@@ -657,41 +689,88 @@ final class Workspace: ObservableObject {
                 guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
                 fields.merge(info.identity) { _, current in current }
             }
-            additions.append(QueuedTask(id: item.id, action: action, parameters: fields, automatic: automatic))
+            additions.append(QueuedTask(id: item.id, action: action, parameters: fields, automatic: automatic,
+                                        runID: runID, ordinal: additions.count, label: item.name))
         }
+        guard !additions.isEmpty else { return }
+        let size = additions.count
+        for index in additions.indices { additions[index].total = size }
+        if action == "account" && !automatic {
+            if refreshSummary?.finished != false { refreshSummary = RefreshProgress() }
+            refreshSummary?.total += size
+        }
+        if action == "test" { showTests = true }
+        if action == "wake" { showTests = false }
         let index = automatic ? batch.endIndex : (batch.firstIndex(where: { $0.automatic }) ?? batch.endIndex)
+        for task in additions {
+            Journal.shared.add(task.action, "queued", profile: task.id, batch: task.runID)
+        }
         batch.insert(contentsOf: additions, at: index)
-        guard !draining else { return }
-        draining = true
-        Task {
-            defer {
-                draining = false
-                if automatic { refreshMenuSessions() }
+        drain()
+    }
+
+    private func cancelQueued(_ task: QueuedTask) {
+        if task.automatic { refresh.postpone(task.id); return }
+        if task.action == "account" { refreshSummary?.finish(cancelled: true) }
+        record(Activity(name: task.label, title: Self.taskTitle(task.action), message: "已取消",
+                        runID: task.runID, ordinal: task.ordinal, total: task.total, wasCancelled: true))
+    }
+
+    static func taskTitle(_ action: String) -> String {
+        ["authorize": "浏览器授权", "account": "刷新额度", "redeem": "使用重置卡",
+         "wake": "唤醒", "test": "账号测智"][action] ?? action
+    }
+
+    // Reserve each slot synchronously on the main actor. A second submission
+    // cannot overtake a running job or use the same linked profile twice.
+    private func drain() {
+        while let next = batch.first {
+            guard executing.isEmpty || (next.action == "test" && executing.count < 3 &&
+                executing.values.allSatisfy({ $0.runID == next.runID })) else { return }
+            batch.removeFirst()
+            guard let item = records.first(where: { $0.id == next.id }),
+                  jobs[item.id] == nil, item.linkedID.flatMap({ jobs[$0] }) == nil,
+                  next.action == "account" || !item.options.archived else {
+                cancelQueued(next)
+                continue
             }
-            while let next = batch.first {
-                batch.removeFirst()
-                guard let item = records.first(where: { $0.id == next.id }) else { continue }
-                if let linked = item.linkedID, jobs[linked] != nil { continue }
-                if next.automatic && (!refresh.due(item) || (!item.hasLogin && accounts[item.id] == nil)) { continue }
-                if next.action != "account" && item.options.archived { continue }
-                await execute(next.action, item: item, parameters: next.parameters, queued: true)
+            if next.automatic && (!refresh.due(item) || (!item.hasLogin && accounts[item.id] == nil)) { continue }
+            executing[next.id] = next
+            jobs[next.id] = Self.taskTitle(next.action)
+            Task {
+                await execute(next.action, item: item, parameters: next.parameters, ticket: next)
+                executing[next.id] = nil
+                drain()
+                if next.automatic && batch.isEmpty { refreshMenuSessions() }
             }
         }
     }
 
-    func execute(_ action: String, item: Instance, parameters: [String: String] = [:], queued: Bool = false) async {
+    func execute(_ action: String, item: Instance, parameters: [String: String] = [:], ticket: QueuedTask? = nil) async {
         let id = item.id
-        guard jobs[id] == nil, !batch.contains(where: { $0.id == id }) else { return }
-        let title = ["authorize": "浏览器授权", "account": "刷新额度", "redeem": "使用重置卡", "wake": "唤醒", "test": "账号测智"][action] ?? action
+        if ticket == nil && occupied(item) { error = "此账号正在执行其他任务。"; return }
+        let title = Self.taskTitle(action)
         jobs[id] = title
         let control = JobControl()
         controls[id] = control
+        func finish(_ event: Activity) {
+            var event = event
+            event.runID = ticket?.runID
+            event.ordinal = ticket?.ordinal
+            event.total = ticket?.total
+            if let ticket, action == "account" && !ticket.automatic {
+                refreshSummary?.finish(failed: event.failed, cancelled: event.wasCancelled == true)
+            }
+            if action != "account" || event.failed || ticket == nil { record(event) }
+            else { Journal.shared.add(title, profile: id, batch: ticket?.runID) }
+        }
         defer {
             cancelled.remove(id)
             controls[id] = nil
             jobs[id] = nil
         }
         do {
+            if cancelled.contains(id) { throw CancellationError() }
             let input = try JSONEncoder().encode(parameters)
             let info = try await Task.detached {
                 try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input, control: control))
@@ -705,17 +784,17 @@ final class Workspace: ObservableObject {
             let details = action == "test" ? [parameters["model"], parameters["effort"],
                 parameters["prompt"] == nil ? "鹈鹕测试" : "自定义测智"].compactMap { $0 }.joined(separator: " · ") : nil
             let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成",
-                                 failed: info.warning != nil && info.message == nil && info.reply == nil,
+                                 failed: (action == "account" && info.limits == nil) || (info.warning != nil && info.message == nil && info.reply == nil),
                                  reply: info.reply, details: details)
-            if action != "account" || event.failed || !queued { record(event) }
-            if action != "account" && !queued {
+            finish(event)
+            if action != "account" && ticket == nil {
                 if info.reply != nil { report = event }
                 else { notice = event.message }
             }
         } catch {
             if cancelled.contains(id) {
                 if action == "account" { refresh.finish(id) }
-                record(Activity(name: item.name, title: title, message: "已取消"))
+                finish(Activity(name: item.name, title: title, message: "已取消", wasCancelled: true))
                 return
             }
             issues[id] = error.localizedDescription
@@ -725,8 +804,8 @@ final class Workspace: ObservableObject {
                     error.localizedDescription.contains("无法核对登录账号")
                 refresh.finish(id, failed: true, loginRequired: login)
             }
-            record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
-            if action != "account" && !queued { self.error = error.localizedDescription }
+            finish(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
+            if action != "account" && ticket == nil { self.error = error.localizedDescription }
         }
     }
 
@@ -749,6 +828,13 @@ final class Workspace: ObservableObject {
     }
 
     enum DesktopAction { case show, quit, restart }
+    struct ForceRequest: Identifiable {
+        let id = UUID()
+        let item: Instance
+        let app: NSRunningApplication
+        let restart: Bool
+    }
+    @Published var forcedExit: ForceRequest?
 
     func launchDesktop(_ item: Instance, restarting: Bool = false) {
         let id = item.id
@@ -774,7 +860,7 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func openDesktop(_ item: Instance, action: DesktopAction = .show) {
+    func openDesktop(_ item: Instance, action: DesktopAction = .show, confirmed: ForceRequest? = nil) {
         guard !busy, !launching.contains(item.id) else { return }
         guard let pid = item.pid else {
             if action == .show { launchDesktop(item) }
@@ -800,10 +886,20 @@ final class Workspace: ObservableObject {
                     throw LaunchError(message: "窗口已退出或发生变化，请重新选择实例。")
                 }
                 if action != .show {
-                    guard app.terminate() else { throw LaunchError(message: "请先在桌面版中保存工作并退出。") }
+                    if let confirmed {
+                        guard confirmed.item.id == item.id, confirmed.app == app, !confirmed.app.isTerminated,
+                              confirmed.app.processIdentifier == pid, confirmed.app.forceTerminate() else {
+                            throw LaunchError(message: "无法核实原进程或结束窗口，请手动检查。")
+                        }
+                    } else {
+                        guard app.terminate() else { throw LaunchError(message: "请先在桌面版中保存工作并退出。") }
+                    }
                     for _ in 0..<20 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
                     state = try await Task.detached { try Runtime.read() }.value
                     guard app.isTerminated else {
+                        if confirmed == nil && UserDefaults.standard.bool(forKey: "offerForceQuit") {
+                            forcedExit = ForceRequest(item: item, app: app, restart: action == .restart)
+                        }
                         let message = "尚未确认退出。请查看桌面版是否需要确认，退出后可手动启动。"
                         notice = message
                         record(Activity(name: item.name, title: title, message: message, failed: true))

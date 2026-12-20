@@ -26,14 +26,16 @@ mod native {
     use anyhow::{ensure, Context, Result};
     use std::{fs, io, path::PathBuf};
 
-    const BUSY: &str =
-        "桌面版或 Skydive 仍可能在使用此实例。请保存工作，完整退出对应客户端后重新检查。";
+    const BUSY: &str = "无法核对桌面锁。请正常退出该实例的桌面版和 Skydive，保留原目录后重试。";
 
     fn marker(path: PathBuf) -> Result<Option<PathBuf>> {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Ok(m) if m.is_symlink() => Ok(Some(fs::read_link(path).context(BUSY)?)),
-            _ => anyhow::bail!(BUSY),
+            Ok(_) => anyhow::bail!(
+                "桌面占用标记格式异常，无法确认实例空闲。请正常打开并退出该实例后重新检查。"
+            ),
+            Err(_) => anyhow::bail!("无法读取桌面占用标记，请检查实例目录权限。"),
         }
     }
 
@@ -52,16 +54,20 @@ mod native {
         let owner = marker(desktop.join("SingletonLock"))?;
         let socket = marker(desktop.join("SingletonSocket"))?;
         let Some(link) = owner else {
-            ensure!(socket.is_none(), BUSY);
+            ensure!(socket.is_none(), "仍有桌面通信标记，缺少对应进程信息。请完整退出 Skydive，正常打开并退出此实例的桌面版后重试。");
             return Ok(());
         };
-        let pid = local_pid(&link, &host_name()?).context(BUSY)?;
+        let pid = local_pid(&link, &host_name()?).context(
+            "桌面锁来自其他主机或格式不明。请核对实例目录，完整退出原设备上的客户端后重试。",
+        )?;
         // SAFETY: signal 0 only probes the positive PID. Permission errors,
         // PID reuse and unrecognised markers must all block the operation.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            anyhow::bail!("桌面锁关联的进程 PID {pid} 仍在运行。请在活动监视器核对，保存工作并退出相关客户端后重试。");
+        }
         ensure!(
-            unsafe { libc::kill(pid, 0) } == -1
-                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
-            BUSY
+            io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
+            "无权确认桌面锁关联进程是否已退出，请检查本机用户和实例目录。"
         );
         if let Some(path) = socket {
             let temp = std::env::temp_dir();
@@ -71,11 +77,11 @@ mod native {
                         || temp
                             .canonicalize()
                             .is_ok_and(|root| temporary_socket(&path, &root))),
-                BUSY
+                "原桌面进程已退出，但通信路径无法核实。请重新打开并正常退出此实例后重试。"
             );
             ensure!(
                 fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
-                BUSY
+                "原桌面进程已退出，但通信端点仍存在或无法读取。请退出相关 Skydive 和客户端后重新检查。"
             );
         }
         Ok(())
@@ -97,7 +103,8 @@ mod native {
             format!("{host}-{}", process::id()),
         ] {
             symlink(name, &lock)?;
-            assert!(check(&dir.0).is_err());
+            let reason = check(&dir.0).unwrap_err().to_string();
+            assert!(reason.contains("PID") || reason.contains("主机"));
             fs::remove_file(&lock)?;
         }
         let mut child = process::Command::new("/usr/bin/true").spawn()?;

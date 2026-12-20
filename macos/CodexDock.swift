@@ -63,6 +63,8 @@ enum Entry {
 
 struct DockApp: App {
     @StateObject private var workspace = Workspace()
+    @State private var accessGuide = false
+    @AppStorage("seenAccessGuide") private var seenAccessGuide = false
     @AppStorage("showMenuBar") private var showMenuBar = true
     var body: some Scene {
         Window("CodexDock", id: "workspace") {
@@ -71,7 +73,13 @@ struct DockApp: App {
                 .preferredColorScheme(workspace.layoutDark ? .dark : .light)
                 .task { await LayoutTest.run(workspace) }
                 #else
-                .onAppear { workspace.restoreHistory(); workspace.run() }
+                .onAppear {
+                    Journal.shared.add("startup")
+                    workspace.restoreHistory()
+                    workspace.run()
+                    if !seenAccessGuide { accessGuide = true }
+                }
+                .sheet(isPresented: $accessGuide, onDismiss: { seenAccessGuide = true }) { AccessGuide() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     ProxyEngine.shared.stop()
                 }
@@ -85,10 +93,12 @@ struct DockApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandMenu("工作台") {
+                Button("实例总览") { workspace.selection = "overview" }.keyboardShortcut("0")
                 Button("账号库") { workspace.selection = "library" }.keyboardShortcut("1")
                 Button("代理管理") { workspace.selection = "routes" }.keyboardShortcut("2")
                 Button("任务记录") { workspace.selection = "activities" }.keyboardShortcut("3")
                 Button("会话总览") { workspace.selection = "sessions" }.keyboardShortcut("4")
+                Button("会话恢复") { workspace.selection = "recovery" }.keyboardShortcut("5")
                 Divider()
                 Button("刷新全部额度") { workspace.enqueue(workspace.refreshTargets) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -175,10 +185,12 @@ struct Dashboard: View {
             ToolbarItemGroup {
                 if !showSidebar {
                     Menu {
+                        Button("实例总览") { workspace.selection = "overview" }
                         Button("账号库") { workspace.selection = "library" }
                         Button("代理管理") { workspace.selection = "routes" }
                         Button("任务记录") { workspace.selection = "activities" }
                         Button("会话总览") { workspace.selection = "sessions" }
+                        Button("会话恢复") { workspace.selection = "recovery" }
                         Divider()
                         ForEach(workspace.active) { item in
                             Button(item.name) { workspace.selection = item.id }
@@ -201,6 +213,13 @@ struct Dashboard: View {
         .sheet(item: $organizing) { item in ClassifySheet(workspace: workspace, item: item) }
         .sheet(item: $binding) { item in BindingSheet(workspace: workspace, unit: item) }
         .sheet(item: $workspace.report) { event in ReplyView(event: event) }
+        .alert(item: $workspace.forcedExit) { request in
+            Alert(title: Text("强制退出「\(request.item.name)」\(request.restart ? "并重启" : "")？"),
+                  message: Text("窗口尚未正常退出。此实例的未保存工作及正在运行的任务可能丢失。确认已保存并退出 Skydive 后再继续。"),
+                  primaryButton: .destructive(Text(request.restart ? "强制退出并重启" : "强制退出")) {
+                    workspace.openDesktop(request.item, action: request.restart ? .restart : .quit, confirmed: request)
+                  }, secondaryButton: .cancel(Text("继续等待")))
+        }
         .alert(item: $workspace.unbinding) { target in
             Alert(title: Text("解除「\(target.name)」的账号绑定？"),
                   message: Text("最新登录将保存在账号库，项目、会话和配置留在原实例。"),
@@ -254,11 +273,13 @@ struct Dashboard: View {
         VStack(spacing: 0) {
             List(selection: $workspace.selection) {
                 Section("工作台") {
+                    destination("overview", "实例总览", "square.grid.2x2")
                     destination("library", "账号库", "person.2")
                     destination("routes", "代理管理", "network")
                     destination("activities", "任务记录", "clock.arrow.circlepath",
                                 count: workspace.jobs.count + workspace.batch.count)
                     destination("sessions", "会话总览", "bubble.left.and.bubble.right")
+                    destination("recovery", "会话恢复", "arrow.counterclockwise.circle")
                 }
                 Section("我的实例") {
                     ForEach(workspace.active) { item in
@@ -316,7 +337,11 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private var detail: some View {
-            if workspace.selection == "library" {
+            if workspace.selection == "overview" {
+                InstanceOverview(workspace: workspace) { editor = Draft() }
+            } else if workspace.selection == "recovery" {
+                RecoveryHub(workspace: workspace)
+            } else if workspace.selection == "library" {
                 LibraryView(workspace: workspace) { editor = $0 }
             } else if workspace.selection == "routes" {
                 RoutesView(workspace: workspace) { editor = Draft($0) }

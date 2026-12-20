@@ -57,10 +57,10 @@ struct LibraryView: View {
                 if !selected.isEmpty { Button("导出…") { exporting = true }.disabled(!selected.allSatisfy(\.hasLogin)) }
                 Button("添加账号") { edit(.account()) }.buttonStyle(.borderedProminent)
             }
-            HStack {
+            HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索账号、标签或实例", text: $search).textFieldStyle(.plain)
+                    TextField("搜索账号或实例", text: $search).textFieldStyle(.plain)
                     if !search.isEmpty {
                         Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                             .foregroundStyle(.secondary).help("清除搜索")
@@ -68,6 +68,13 @@ struct LibraryView: View {
                 }.padding(.horizontal, 8).padding(.vertical, 5)
                     .background(.background, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+                    .frame(minWidth: 92, maxWidth: 240)
+                Picker("账号标记", selection: $scope.quality) {
+                    Text("全部").tag(0)
+                    Text("降智").tag(1)
+                    Text("正常").tag(2)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 138).help("正常表示未标记降智")
+                Spacer(minLength: 0)
                 Picker("状态", selection: $scope.status) {
                     Text("全部账号").tag(0)
                     Text("已绑定").tag(8)
@@ -79,26 +86,26 @@ struct LibraryView: View {
                     Text("刷新异常").tag(6)
                     Text("已置顶").tag(7)
                     Text("已归档").tag(4)
-                }.labelsHidden().frame(width: 120)
+                }.labelsHidden().frame(width: 104)
                 Picker("排序", selection: $sort) {
                     Text("默认排序").tag(0)
                     Text("最快重置").tag(1)
                     Text("最晚重置").tag(2)
                     Text("5 小时剩余").tag(3)
                     Text("周额度剩余").tag(4)
-                }.labelsHidden().frame(width: 114)
+                }.labelsHidden().frame(width: 102)
                 Button { filters.toggle() } label: {
-                    Image(systemName: filters || scope.group != nil || scope.tag != nil || scope.quality != 0
+                    Image(systemName: filters || scope.group != nil || scope.tag != nil
                         ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .foregroundStyle(filters ? Color.accentColor : .secondary)
-                }.help("筛选标记、分组和标签").accessibilityLabel("更多筛选")
+                }.help("筛选分组和标签").accessibilityLabel("更多筛选")
             }
             if filters { LibraryFilters(scope: $scope, items: workspace.library) }
-            else if scope.group != nil || scope.tag != nil || scope.quality != 0 {
+            else if scope.group != nil || scope.tag != nil {
                 HStack {
-                    Text([scope.group.map { $0.isEmpty ? "未分组" : $0 }, scope.tag, scope.quality == 0 ? nil : (scope.quality == 1 ? "未标记" : "降智")]
+                    Text([scope.group.map { $0.isEmpty ? "未分组" : $0 }, scope.tag]
                         .compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
-                    Button("清除") { scope.group = nil; scope.tag = nil; scope.quality = 0 }.buttonStyle(.link)
+                    Button("清除") { scope.group = nil; scope.tag = nil }.buttonStyle(.link)
                 }.font(.callout)
             }
             HStack {
@@ -119,6 +126,7 @@ struct LibraryView: View {
                     workspace.enqueue(targets)
                 }.disabled(targets.isEmpty || workspace.state?.cli == nil)
             }
+            RefreshSummary(workspace: workspace)
             Divider()
             if visible.isEmpty {
                 ContentUnavailableView(workspace.library.isEmpty ? "还没有账号" : "没有匹配的账号", systemImage: "person.2",
@@ -273,12 +281,9 @@ private struct LibraryRow: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name + "\n" + subtitle + "\n查看账号详情")
                 if let quota = info?.limits {
-                    HStack(spacing: 10) {
-                        meter("5 小时", value: quota.short, reset: quota.shortReset)
-                        meter("本周", value: quota.week, reset: quota.weekReset)
-                    }
+                    QuotaPair(limits: quota)
                 } else if item.hasLogin {
-                    Text("待刷新").font(.callout).foregroundStyle(.secondary)
+                    Text(workspace.quotaStatus(item)).font(.callout).foregroundStyle(.secondary)
                 }
                 Group {
                 if item.options.archived {
@@ -331,27 +336,11 @@ private struct LibraryRow: View {
         }
     }
 
-    private func meter(_ label: String, value: Double?, reset: Double?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text(label).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                Text(percent(value)).monospacedDigit()
-            }.font(.caption)
-            if let value {
-                ProgressView(value: min(100, max(0, value)), total: 100).controlSize(.small)
-                    .tint(value <= 10 ? .orange : Color.accentColor)
-            }
-            TimelineView(.periodic(from: .now, by: 60)) { tick in
-                Text(countdown(reset, now: tick.date)).font(.caption2).foregroundStyle(.secondary)
-                    .lineLimit(1).monospacedDigit()
-            }
-        }.frame(width: 86)
-        .help(reset.map { "重置于 " + Date(timeIntervalSince1970: $0).formatted() } ?? "未提供重置时间")
-    }
-
     private var subtitle: String {
         if let activity = workspace.jobs[item.id] ?? workspace.issues[item.id] { return activity }
+        if item.hasLogin, workspace.quotaInfo(item)?.limits != nil, !workspace.quotaStatus(item).isEmpty {
+            return workspace.quotaStatus(item)
+        }
         let status = workspace.related(item).map { "已绑定 · " + $0.name } ??
             (item.hasLogin ? (item.binding == nil ? "需核验登录" : "未绑定") : "待授权")
         let mail = workspace.accounts[item.id]?.email ?? item.email

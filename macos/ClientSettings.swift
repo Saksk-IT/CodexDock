@@ -12,10 +12,15 @@ struct ClientSettings: View {
     @AppStorage("poolSeconds") private var poolSeconds = 0
     @AppStorage("retryQuota") private var retryQuota = false
     @AppStorage("verifyImported") private var verifyImported = false
+    @AppStorage("menuAllInstances") private var menuAll = true
     @AppStorage("menuWeek") private var menuWeek = false
     @AppStorage("menuSessions") private var menuSessions = false
     @AppStorage("lowQuotaThreshold") private var threshold = 0
     @State private var denied = false
+    @State private var permissions = false
+    @State private var confirmClear = false
+    @State private var clearError = false
+    @AppStorage("offerForceQuit") private var offerForceQuit = false
 
     var body: some View {
         TabView {
@@ -23,6 +28,13 @@ struct ClientSettings: View {
             refreshSettings.tabItem { Label("额度与提醒", systemImage: "gauge.with.dots.needle.50percent") }
             UpdateSettings().tabItem { Label("关于与更新", systemImage: "info.circle") }
         }.frame(width: 550, height: 535)
+        .sheet(isPresented: $permissions) { AccessGuide() }
+        .confirmationDialog("清除此 Mac 上的诊断日志？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清除日志", role: .destructive) {
+                do { try Journal.shared.clear() } catch { clearError = true }
+            }
+        }
+        .alert("无法清除诊断日志，请检查目录权限。", isPresented: $clearError) { Button("好") {} }
     }
 
     private var refreshSettings: some View {
@@ -73,6 +85,11 @@ struct ClientSettings: View {
         Form {
             Section("常规") {
                 Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
+                Toggle("分实例显示剩余额度", isOn: $menuAll).disabled(!showMenuBar)
+                if showMenuBar && menuAll {
+                    Text("菜单栏最多并排显示 3 个实例。数值依次为 5 小时和可选的本周剩余，点按可查看全部。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Toggle("同时显示本周剩余", isOn: $menuWeek).disabled(!showMenuBar)
                 Toggle("显示待处理和进行中的会话数", isOn: $menuSessions).disabled(!showMenuBar)
                 if showMenuBar && menuSessions {
@@ -83,11 +100,20 @@ struct ClientSettings: View {
             Section("桌面版") {
                 picker($desktop, bundle: true)
                 if let path = workspace.state?.desktop, let version = Bundle(path: path)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                    Text("\(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)  \(version)")
-                        .textSelection(.enabled)
+                    ClientUpdateRow(path: path, version: version).id(path + version)
                 }
                 Text("选择含 Codex 的 ChatGPT.app 或 Codex.app。启动时会验证 OpenAI 签名。")
                     .foregroundStyle(.secondary)
+            }
+            Section("权限与诊断") {
+                HStack {
+                    Button("权限引导…") { permissions = true }
+                    Spacer()
+                    Button("清除诊断日志…") { confirmClear = true }
+                }
+                Toggle("手动退出或重启超时后，询问是否强制退出", isOn: $offerForceQuit)
+                Text("强制退出可能丢失未保存的工作。自动换号始终只尝试正常退出。")
+                    .foregroundStyle(.secondary).font(.callout)
             }
             Section("Codex CLI") {
                 picker($cli, bundle: false)
