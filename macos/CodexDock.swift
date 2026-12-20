@@ -61,7 +61,7 @@ struct DockApp: App {
                 .preferredColorScheme(workspace.selection == "library" ? .dark : .light)
                 .task { await LayoutTest.run(workspace) }
                 #else
-                .onAppear { workspace.run() }
+                .onAppear { workspace.restoreHistory(); workspace.run() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     guard NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                     workspace.run()

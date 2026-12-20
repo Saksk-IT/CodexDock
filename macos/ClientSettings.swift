@@ -8,28 +8,30 @@ struct ClientSettings: View {
     @AppStorage("CODEXDOCK_CLI") private var cli = ""
 
     @AppStorage("showMenuBar") private var showMenuBar = true
-    @AppStorage("refreshMinutes") private var refreshMinutes = 0
+    @AppStorage("liveSeconds") private var liveSeconds = 0
+    @AppStorage("poolSeconds") private var poolSeconds = 0
+    @AppStorage("retryQuota") private var retryQuota = false
+    @AppStorage("menuWeek") private var menuWeek = false
     @AppStorage("lowQuotaThreshold") private var threshold = 0
     @State private var denied = false
 
     var body: some View {
         TabView {
             preferences.tabItem { Label("常规", systemImage: "gearshape") }
+            refreshSettings.tabItem { Label("额度与提醒", systemImage: "gauge.with.dots.needle.50percent") }
             UpdateSettings().tabItem { Label("关于与更新", systemImage: "info.circle") }
         }.frame(width: 550, height: 535)
     }
 
-    private var preferences: some View {
+    private var refreshSettings: some View {
         Form {
-            Section("常规") {
-                Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
-                Picker("后台刷新已登录的实例", selection: $refreshMinutes) {
-                    Text("手动").tag(0)
-                    Text("每 5 分钟").tag(5)
-                    Text("每 15 分钟").tag(15)
-                    Text("每 30 分钟").tag(30)
-                    Text("每小时").tag(60)
-                }
+            Section("后台刷新") {
+                interval("桌面运行中", $liveSeconds)
+                interval("其他已登录实例", $poolSeconds)
+                Toggle("临时失败时自动重试", isOn: $retryQuota)
+                Text("运行中的实例优先。临时失败后依次等待 1、5、15、30 分钟再试。选择手动会停止对应组的定时刷新与重试。").foregroundStyle(.secondary)
+            }
+            Section("通知") {
                 Picker("低额度提醒", selection: $threshold) {
                     Text("关闭").tag(0)
                     Text("剩余 5%").tag(5)
@@ -45,11 +47,37 @@ struct ClientSettings: View {
                     }
                 }
                 if denied { Text("系统通知不可用，仅在工作台内提醒。").foregroundStyle(.orange) }
-                Text("开启后，工作台运行时会依次查询未归档账号。刷新不会发送模型消息。")
+                Text("定时刷新会依次查询已登录且未归档的账号，包含新导入的登录文件。刷新不会发送模型消息。")
                     .foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
+        .onChange(of: liveSeconds) { workspace.refreshIfDue() }
+        .onChange(of: poolSeconds) { workspace.refreshIfDue() }
+        .onChange(of: retryQuota) { workspace.refreshIfDue() }
+    }
+
+    private func interval(_ title: String, _ seconds: Binding<Int>) -> some View {
+        Picker(title, selection: seconds) {
+            Text("手动").tag(0)
+            Text("每 30 秒").tag(30)
+            ForEach([1, 2, 5, 15, 30, 60], id: \.self) { minutes in
+                Text("每 \(minutes) 分钟").tag(minutes * 60)
+            }
+        }
+    }
+
+    private var preferences: some View {
+        Form {
+            Section("常规") {
+                Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
+                Toggle("同时显示本周剩余", isOn: $menuWeek).disabled(!showMenuBar)
             }
             Section("桌面版") {
                 picker($desktop, bundle: true)
+                if let path = workspace.state?.desktop, let version = Bundle(path: path)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("\(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)  \(version)")
+                        .textSelection(.enabled)
+                }
                 Text("选择含 Codex 的 ChatGPT.app 或 Codex.app。启动时会验证 OpenAI 签名。")
                     .foregroundStyle(.secondary)
             }
@@ -62,7 +90,6 @@ struct ClientSettings: View {
         .formStyle(.grouped)
         .onChange(of: desktop) { workspace.run() }
         .onChange(of: cli) { workspace.run() }
-        .onChange(of: refreshMinutes) { workspace.refreshIfDue() }
         .disabled(workspace.busy)
     }
 

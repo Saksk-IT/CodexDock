@@ -16,6 +16,48 @@ struct LayoutProbe: View {
 enum LayoutTest {
     static var frames = [String: CGRect]()
 
+    static func verifyManagement(live: Instance, idle: Instance) throws {
+        let name = "io.github.saksk-it.CodexDock.check." + UUID().uuidString
+        guard let prefs = UserDefaults(suiteName: name) else { throw LaunchError(message: "无法创建临时设置") }
+        defer { prefs.removePersistentDomain(forName: name) }
+        prefs.set(5, forKey: "refreshMinutes")
+        var plan = RefreshPlan(preferences: prefs)
+        guard plan.interval(live) == 300, plan.interval(idle) == 300 else { throw LaunchError(message: "刷新设置未迁移") }
+        prefs.set(30, forKey: "liveSeconds")
+        prefs.set(0, forKey: "poolSeconds")
+        prefs.set(true, forKey: "retryQuota")
+        let now = Date()
+        plan.finish(live.id, failed: true, now: now)
+        guard !plan.due(live, now: now.addingTimeInterval(59)), !plan.due(idle),
+              plan.due(live, now: now.addingTimeInterval(61)) else { throw LaunchError(message: "重试间隔异常") }
+        plan = RefreshPlan(preferences: prefs)
+        plan.finish(live.id, failed: true, now: now)
+        guard !plan.due(live, now: now.addingTimeInterval(299)) else { throw LaunchError(message: "重启后失败次数丢失") }
+        plan.finish(live.id, failed: true, loginRequired: true, now: now)
+        guard !plan.due(live, now: .distantFuture) else { throw LaunchError(message: "需要登录时不应自动重试") }
+        plan.finish(live.id, now: now)
+        guard plan.due(live, now: now.addingTimeInterval(31)) else { throw LaunchError(message: "运行中实例未恢复刷新") }
+        var scope = LibraryScope()
+        scope.group = "开发"
+        scope.tag = "工作"
+        scope.quality = 2
+        guard scope.matches(live, info: nil, failed: false), !scope.matches(idle, info: nil, failed: false)
+        else { throw LaunchError(message: "组合筛选不正确") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let archive = ReplyArchive(directory: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let reply = Activity(name: "示例", title: "测试", message: "完成", reply: "只读示例")
+        let other = Activity(name: "示例", title: "刷新", message: "忽略")
+        try archive.save([other, reply])
+        try archive.save([other, reply])
+        let events = try archive.read()
+        guard events.count == 1, events.first?.id == reply.id, events.first?.reply == reply.reply else {
+            throw LaunchError(message: "任务记录读取错误")
+        }
+        try archive.clear()
+        guard try archive.read().isEmpty else { throw LaunchError(message: "未清除临时存档") }
+    }
+
     static func verifyPaths() throws {
         let buttons = ["项目目录", "实例目录", "桌面版", "Codex CLI"].compactMap { frames[$0] }
         guard buttons.count == 4, let first = buttons.first, let divider = frames["divider"],
@@ -61,9 +103,10 @@ enum LayoutTest {
             let base = "/Library/Application Support/CodexDock/instances/"
             let app = "/Applications/ChatGPT.app"
             let a = Instance(id: "a", name: "codex", project: nil, home: base + "47a67bc0-cc00-4000-8000-bc30f7000000",
-                workdir: "/Applications", pid: 1234, options: Options(group: "开发"), hasLogin: true)
+                workdir: "/Applications", pid: 1234, options: Options(group: "开发", tags: ["工作"]), hasLogin: true)
             let b = Instance(id: "b", name: "文档项目", project: nil, home: base + "b",
                 workdir: "/Applications", pid: nil, options: Options(flagged: true), hasLogin: false)
+            try verifyManagement(live: a, idle: b)
             workspace.state = Snapshot(instances: [a, b], desktop: app, desktopError: nil,
                 cli: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                 cliError: nil, models: [], efforts: ["medium"])
@@ -94,6 +137,8 @@ enum LayoutTest {
             try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",
                             size: NSSize(width: 470, height: 365))
+            try await panel(BatchEditor(workspace: workspace, items: [a, b], saved: {}), page: "batch",
+                            size: NSSize(width: 460, height: 250))
             exit(0)
         } catch {
             print(error.localizedDescription)

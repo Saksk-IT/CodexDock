@@ -158,6 +158,19 @@ private struct TranscriptView: View {
 
 struct ActivitiesView: View {
     @ObservedObject var workspace: Workspace
+    @State private var search = ""
+    @State private var filter = 0
+    @State private var saving = false
+    @State private var clearing = false
+
+    private var matching: [Activity] {
+        workspace.activities.filter { item in
+            if filter == 1 && item.reply == nil { return false }
+            if filter == 2 && !item.failed { return false }
+            return search.isEmpty || [item.name, item.title, item.details ?? "", item.message, item.reply ?? ""]
+                .contains(where: { $0.localizedCaseInsensitiveContains(search) })
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -165,10 +178,26 @@ struct ActivitiesView: View {
                 Text("任务记录").font(.largeTitle.bold())
                 Spacer()
                 Button("导出诊断…", action: diagnostics)
-                Button("清空记录") { workspace.activities.removeAll() }.disabled(workspace.activities.isEmpty)
+                Button("清空记录…") { clearing = true }
             }
-            Text("仅在本次运行期间保留最近 100 条记录。导出的诊断不含路径、账号、回复或代理信息。")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("在这台 Mac 上保留最近的任务回复", isOn: Binding(
+                get: { workspace.rememberReplies }, set: { _ in saving = true }
+            )).confirmationDialog(workspace.rememberReplies ? "关闭保存并删除已存档的回复？" : "在本机保存任务回复？",
+                                  isPresented: $saving, titleVisibility: .visible) {
+                Button(workspace.rememberReplies ? "关闭并删除" : "允许保存") {
+                    workspace.setHistory(!workspace.rememberReplies)
+                }
+            } message: {
+                Text("实例名称、时间、模型和回复将以明文保存在本机应用目录，最多 100 条、4 MB。关闭后仅保留当前运行中的记录。")
+            }
+            HStack {
+                TextField("搜索实例、任务、模型或回复", text: $search).textFieldStyle(.roundedBorder)
+                Picker("记录类型", selection: $filter) {
+                    Text("全部记录").tag(0)
+                    Text("有回复").tag(1)
+                    Text("失败").tag(2)
+                }.labelsHidden().frame(width: 116)
+            }
             if !workspace.batch.isEmpty {
                 Button("取消排队的 \(workspace.batch.count) 个任务") { workspace.batch.removeAll() }
             }
@@ -195,7 +224,7 @@ struct ActivitiesView: View {
                         }
                     }
                 }
-                ForEach(workspace.activities) { event in
+                ForEach(matching) { event in
                     HStack {
                         Image(systemName: event.failed ? "exclamationmark.circle" : "checkmark.circle")
                             .foregroundStyle(event.failed ? Color.orange : Color.green)
@@ -204,12 +233,15 @@ struct ActivitiesView: View {
                             Text(event.message).textSelection(.enabled).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(event.date.formatted(date: .omitted, time: .standard)).foregroundStyle(.secondary).monospacedDigit()
+                        Text(event.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         if event.reply != nil { Button("查看回复") { workspace.report = event } }
                     }.padding(.vertical, 5)
                 }
             }.listStyle(.inset)
         }.padding(24)
+        .confirmationDialog("清空任务记录和本机存档？", isPresented: $clearing, titleVisibility: .visible) {
+            Button("清空记录", role: .destructive) { workspace.clearHistory() }
+        }
     }
 
     private func diagnostics() {
@@ -224,7 +256,7 @@ struct ActivitiesView: View {
             "running": workspace.active.filter { $0.pid != nil }.count,
             "desktopFound": workspace.state?.desktop != nil,
             "cliFound": workspace.state?.cli != nil,
-            "tasks": workspace.activities.map { ["action": $0.title, "outcome": $0.failed ? "failed" : "completed"] }
+            "tasks": workspace.activities.map { ["action": ["刷新额度", "账号测智", "唤醒", "使用重置卡", "浏览器授权"].contains($0.title) ? $0.title : "其他", "outcome": $0.failed ? "failed" : "completed"] }
         ]
         do { try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic) }
         catch { workspace.error = error.localizedDescription }
@@ -233,10 +265,11 @@ struct ActivitiesView: View {
 
 struct MenuLabel: View {
     @ObservedObject var workspace: Workspace
+    @AppStorage("menuWeek") private var menuWeek = false
     var body: some View {
-        let id = workspace.current?.id ?? workspace.active.first?.id ?? ""
-        if let value = workspace.accounts[id]?.limits?.short {
-            Text("5h \(percent(value))")
+        let id = workspace.current?.id ?? workspace.active.first(where: { $0.pid != nil })?.id ?? workspace.active.first?.id ?? ""
+        if let limits = workspace.accounts[id]?.limits {
+            Text(menuWeek ? "5h \(percent(limits.short)) · 周 \(percent(limits.week))" : "5h \(percent(limits.short))")
         } else {
             Image(systemName: "rectangle.stack").accessibilityLabel("CodexDock")
         }
@@ -253,9 +286,15 @@ struct DockMenu: View {
         Divider()
         ForEach(workspace.active) { item in
             let limits = workspace.accounts[item.id]?.limits
-            Button("\(item.name)    5h \(percent(limits?.short))    周 \(percent(limits?.week))") {
-                workspace.selection = item.id
-                show()
+            Menu("\(item.name)    5h \(percent(limits?.short))    周 \(percent(limits?.week))") {
+                Button("查看账号与额度") { workspace.selection = item.id; workspace.detailTab = 0; show() }
+                Button("查看会话") { workspace.selection = item.id; workspace.detailTab = 1; show() }
+                Button(item.pid == nil ? "启动桌面版" : "显示桌面窗口") {
+                    workspace.openDesktop(item)
+                }.disabled(workspace.state?.desktop == nil || workspace.busy)
+                Button("打开 CLI") { workspace.run(["terminal", item.id]) }
+                    .disabled(workspace.state?.cli == nil || workspace.busy)
+                Button("刷新额度") { workspace.enqueue([item]) }.disabled(workspace.jobs[item.id] != nil)
             }
         }
         Divider()

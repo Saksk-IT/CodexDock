@@ -211,11 +211,22 @@ fn format_limits(raw: &Value) -> Result<Value> {
         r = &raw["rateLimits"];
     }
     let q = upstream::quota_from_protocol(r)?;
+    let week = q
+        .weekly_window_present
+        .unwrap_or(false)
+        .then_some(q.fractional_remaining[1].unwrap_or(q.weekly_percentage as f64));
+    let short = q
+        .hourly_window_present
+        .unwrap_or(false)
+        .then_some(if week == Some(0.0) {
+            0.0
+        } else {
+            q.fractional_remaining[0].unwrap_or(q.hourly_percentage as f64)
+        });
     let (credits, expiry) = credits::parse_reset_credits_snapshot(&raw["rateLimitResetCredits"]);
     Ok(json!({
         "accountId":raw["accountId"].as_str(),
-        "short":q.hourly_window_present.unwrap_or(false).then_some(q.fractional_remaining[0].unwrap_or(q.hourly_percentage as f64)),
-        "week":q.weekly_window_present.unwrap_or(false).then_some(q.fractional_remaining[1].unwrap_or(q.weekly_percentage as f64)),
+        "short":short,"week":week,
         "shortReset":q.hourly_reset_time,"weekReset":q.weekly_reset_time,
         "allowed":raw["ordinaryUsageAllowed"].as_bool(),"credits":credits,"expiry":expiry
     }))
@@ -506,6 +517,12 @@ mod tests {
         )?;
         assert_eq!(limits["week"], 0.5);
         assert!(limits["short"].is_null());
+        let empty = format_limits(&json!({"rateLimits":{
+            "primary":{"windowDurationMins":300,"usedPercent":20},
+            "secondary":{"windowDurationMins":10080,"usedPercent":100}
+        }}))?;
+        assert_eq!(empty["short"], 0.0);
+        assert_eq!(empty["week"], 0.0);
         assert!(may_wake(&limits, false).is_err());
         let mut full = json!({"short":100.0,"week":52.0});
         assert!(may_wake(&full, false).is_ok());

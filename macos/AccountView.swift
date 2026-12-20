@@ -88,6 +88,17 @@ struct AccountView: View {
                         Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if let failure = workspace.refresh.failures[item.id] {
+                        HStack {
+                            if let retry = failure.retry {
+                                if workspace.refresh.interval(item) > 0 && UserDefaults.standard.bool(forKey: "retryQuota") {
+                                    Text("下次重试 \(retry.formatted(date: .omitted, time: .standard))")
+                                } else { Text("等待下次刷新") }
+                            } else { Text("请重新登录后再刷新") }
+                            Spacer()
+                            Button("立即重试") { workspace.enqueue([item]) }.disabled(offline || job != nil)
+                        }.font(.callout)
+                    }
                     Divider()
                     HStack(spacing: 18) {
                         QuotaMeter(label: "5 小时剩余", value: account?.limits?.short, reset: account?.limits?.shortReset)

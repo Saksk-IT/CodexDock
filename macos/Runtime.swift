@@ -99,11 +99,12 @@ struct QueuedTask: Identifiable {
     let id: String
     let action: String
     let parameters: [String: String]
+    var automatic = false
 }
 
-struct Activity: Identifiable {
-    let id = UUID()
-    let date = Date()
+struct Activity: Identifiable, Codable {
+    var id = UUID()
+    var date = Date()
     let name, title, message: String
     var failed = false
     var reply: String?
@@ -219,22 +220,34 @@ final class Workspace: ObservableObject {
     @Published var issues: [String: String] = [:]
     @Published var jobs: [String: String] = [:]
     @Published var activities: [Activity] = []
+    @Published private(set) var rememberReplies = false
+    private var historyLoaded = false
+    private let archive = ReplyArchive()
     @Published var batch: [QueuedTask] = []
     private var low = Set<String>()
     @Published var report: Activity?
     private var timer: AnyCancellable?
+    @Published var refresh = RefreshPlan()
+    private var cancelled = Set<String>()
 
     init() {
-        timer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
-            .sink { [weak self] _ in self?.refreshIfDue() }
+        timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.refresh.enabled {
+                    self.run()
+                } else {
+                    Updates.shared.check(automatic: true)
+                }
+            }
     }
 
-    private var lastRefresh = Date.distantPast
     private var draining = false
     private var controls: [String: JobControl] = [:]
 
     func cancel(_ id: String) {
         batch.removeAll { $0.id == id }
+        if controls[id] != nil { cancelled.insert(id) }
         controls[id]?.cancel()
     }
     private var pendingLogins = Set<String>()
@@ -247,9 +260,43 @@ final class Workspace: ObservableObject {
             .sorted { $0.options.favorite && !$1.options.favorite }
     }
 
+    func restoreHistory() {
+        guard !historyLoaded else { return }
+        historyLoaded = true
+        guard UserDefaults.standard.bool(forKey: "rememberReplies") else { return }
+        do {
+            activities = try archive.read()
+            rememberReplies = true
+        } catch {
+            self.error = "无法读取本机任务回复，已保留原文件并暂停保存。"
+        }
+    }
+
+    func setHistory(_ enabled: Bool) {
+        do {
+            if enabled { try archive.save(activities) } else { try archive.clear() }
+            rememberReplies = enabled
+            UserDefaults.standard.set(enabled, forKey: "rememberReplies")
+        } catch { self.error = "无法更改本机回复存档，请检查文件权限和可用空间。" }
+    }
+
+    func clearHistory() {
+        do {
+            try archive.clear()
+            activities.removeAll()
+        } catch { self.error = "无法清除本机回复存档，已保留记录。" }
+    }
+
     func record(_ event: Activity) {
         activities.insert(event, at: 0)
-        if activities.count > 100 { activities.removeLast() }
+        // Keep up to 100 replies independently of the last 100 status events.
+        let sameKind: (Activity) -> Bool = { ($0.reply == nil) == (event.reply == nil) }
+        if activities.count > 100, activities.filter(sameKind).count > 100,
+           let index = activities.lastIndex(where: sameKind) { activities.remove(at: index) }
+        if rememberReplies && event.reply != nil {
+            do { try archive.save(activities) }
+            catch { self.error = "本次回复只保存在内存中，本机存档写入失败。" }
+        }
     }
 
     func run(_ arguments: [String] = [], input: Data? = nil, completion: ((String?) -> Void)? = nil) {
@@ -283,6 +330,8 @@ final class Workspace: ObservableObject {
                     for id in ids {
                         accounts[id] = nil
                         issues[id] = nil
+                        refresh.finish(id)
+                        low.remove(id)
                     }
                     notice = "已互换本机登录。正在核对两边的账号和额度。"
                     enqueue(snapshot.instances.filter { ids.contains($0.id) })
@@ -291,6 +340,8 @@ final class Workspace: ObservableObject {
                     let id = arguments[1]
                     accounts[id] = nil
                     issues[id] = nil
+                    low.remove(id)
+                    refresh.finish(id)
                     if action == "terminal-login" {
                         pendingLogins.insert(id)
                         notice = "请在终端完成授权，然后回到工作台刷新额度。"
@@ -300,6 +351,9 @@ final class Workspace: ObservableObject {
                     selection = active.first?.id ?? (snapshot.instances.isEmpty ? nil : "library")
                 }
                 for item in snapshot.instances {
+                    if item.hasLogin && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == false {
+                        refresh.finish(item.id, now: .distantPast)
+                    }
                     if !item.hasLogin && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == true {
                         accounts[item.id] = nil
                     }
@@ -360,22 +414,28 @@ final class Workspace: ObservableObject {
 
     func refreshIfDue() {
         Updates.shared.check(automatic: true)
-        let minutes = UserDefaults.standard.integer(forKey: "refreshMinutes")
-        guard (1...1440).contains(minutes), state?.cli != nil, Date().timeIntervalSince(lastRefresh) >= Double(minutes * 60) else { return }
-        lastRefresh = Date()
-        enqueue(active.filter { $0.hasLogin || accounts[$0.id] != nil })
+        batch.removeAll { $0.automatic }
+        guard refresh.enabled, state?.cli != nil else { return }
+        let due = active.filter { ($0.hasLogin || accounts[$0.id] != nil) && refresh.due($0) }
+        enqueue(due.sorted { $0.pid != nil && $1.pid == nil }, automatic: true)
     }
 
-    func enqueue(_ items: [Instance], action: String = "account", parameters: [String: String] = [:]) {
+    func enqueue(_ items: [Instance], action: String = "account", parameters: [String: String] = [:], automatic: Bool = false) {
         guard state?.cli != nil else { error = "请先在设置中选择 Codex CLI。"; return }
-        for item in items where jobs[item.id] == nil && !batch.contains(where: { $0.id == item.id }) {
+        let requested = Set(items.map(\.id))
+        if !automatic { batch.removeAll { $0.automatic && requested.contains($0.id) } }
+        var scheduled = Set(batch.map(\.id))
+        var additions: [QueuedTask] = []
+        for item in items where jobs[item.id] == nil && scheduled.insert(item.id).inserted {
             var fields = parameters
             if action != "account" {
                 guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
                 fields.merge(info.identity) { _, current in current }
             }
-            batch.append(QueuedTask(id: item.id, action: action, parameters: fields))
+            additions.append(QueuedTask(id: item.id, action: action, parameters: fields, automatic: automatic))
         }
+        let index = automatic ? batch.endIndex : (batch.firstIndex(where: { $0.automatic }) ?? batch.endIndex)
+        batch.insert(contentsOf: additions, at: index)
         guard !draining else { return }
         draining = true
         Task {
@@ -383,6 +443,7 @@ final class Workspace: ObservableObject {
             while let next = batch.first {
                 batch.removeFirst()
                 guard let item = state?.instances.first(where: { $0.id == next.id }) else { continue }
+                if next.automatic && (!refresh.due(item) || (!item.hasLogin && accounts[item.id] == nil)) { continue }
                 if next.action != "account" && item.options.archived { continue }
                 await execute(next.action, item: item, parameters: next.parameters, queued: true)
             }
@@ -397,6 +458,7 @@ final class Workspace: ObservableObject {
         let control = JobControl()
         controls[id] = control
         defer {
+            cancelled.remove(id)
             controls[id] = nil
             jobs[id] = nil
         }
@@ -406,6 +468,7 @@ final class Workspace: ObservableObject {
                 try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input, control: control))
             }.value
             accounts[id] = info
+            refresh.finish(id, failed: info.limits == nil)
             checkLowQuota(item, info: info)
             if action == "authorize" { run() }
             issues[id] = info.warning
@@ -414,14 +477,24 @@ final class Workspace: ObservableObject {
             let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成",
                                  failed: info.warning != nil && info.message == nil && info.reply == nil,
                                  reply: info.reply, details: details)
-            record(event)
+            if action != "account" || event.failed || !queued { record(event) }
             if action != "account" && !queued {
                 if info.reply != nil { report = event }
                 else { notice = event.message }
             }
         } catch {
+            if cancelled.contains(id) {
+                if action == "account" { refresh.finish(id) }
+                record(Activity(name: item.name, title: title, message: "已取消"))
+                return
+            }
             issues[id] = error.localizedDescription
-            if action == "account" { accounts[id] = nil }
+            if action == "account" {
+                accounts[id] = nil
+                let login = error.localizedDescription.contains("请先在此实例登录") ||
+                    error.localizedDescription.contains("无法核对登录账号")
+                refresh.finish(id, failed: true, loginRequired: login)
+            }
             record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
             if action != "account" && !queued { self.error = error.localizedDescription }
         }
