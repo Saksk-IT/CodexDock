@@ -88,6 +88,17 @@ struct Session: Identifiable, Decodable {
     let id, title: String
     let cwd, status: String?
     let updated: Double?
+    var waiting: Bool?
+
+    var stateLabel: String {
+        switch status {
+        case "active": return waiting == true ? "待处理" : "进行中"
+        case "idle": return "空闲"
+        case "systemError": return "异常"
+        case "notLoaded": return "未加载"
+        default: return "状态未知"
+        }
+    }
 }
 
 struct History: Decodable {
@@ -260,7 +271,7 @@ final class Workspace: ObservableObject {
     }
     private var pendingLogins = Set<String>()
 
-    static let pages = ["library", "routes", "activities"]
+    static let pages = ["library", "routes", "activities", "sessions"]
 
     var current: Instance? { state?.instances.first { $0.id == selection } }
     var active: [Instance] {

@@ -69,7 +69,9 @@ struct SessionView: View {
                             }
                         }
                         Spacer()
-                        if row.status == "active" { Text("进行中").foregroundStyle(.green) }
+                        if row.status == "active" {
+                            Text(row.stateLabel).foregroundStyle(row.waiting == true ? Color.orange : Color.green)
+                        }
                         Button("查看") { reading = row }
                         Menu("恢复") {
                             Button("在原项目恢复") { workspace.run(["terminal-resume", item.id, row.id]) }
@@ -128,7 +130,7 @@ private struct Transcript: Decodable {
     let cursor: String?
 }
 
-private struct TranscriptView: View {
+struct TranscriptView: View {
     let item: Instance
     let session: Session
     @Environment(\.dismiss) private var dismiss
@@ -326,6 +328,7 @@ struct DockMenu: View {
 
     var body: some View {
         Button("显示工作台") { show() }
+        Button("会话总览") { workspace.selection = "sessions"; show() }
         Button("刷新全部额度") { workspace.enqueue(workspace.active) }
         Divider()
         ForEach(workspace.active) { item in

@@ -46,6 +46,11 @@ enum LayoutTest {
         scope.quality = 2
         guard scope.matches(live, info: nil, failed: false), !scope.matches(idle, info: nil, failed: false)
         else { throw LaunchError(message: "组合筛选不正确") }
+        let session = Session(id: "sample", title: "代码审查", cwd: "/example", status: "active", updated: nil, waiting: true)
+        let entry = IndexedSession(instance: live, session: session, readAt: now)
+        guard entry.matches("审查", status: 1, hidden: false), !entry.matches("审查", status: 1, hidden: true),
+              !entry.matches("example", status: 0, hidden: true), !entry.matches("", status: 2, hidden: false),
+              entry.matches("codex", status: 1, hidden: true) else { throw LaunchError(message: "会话过滤或隐私选项异常") }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         let archive = ReplyArchive(directory: folder)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -125,7 +130,7 @@ enum LayoutTest {
                 throw LaunchError(message: "未找到工作台窗口")
             }
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
-                                               ("library", 0, 800, 540), ("routes", 0, 940, 620)] {
+                                               ("library", 0, 800, 540), ("routes", 0, 940, 620), ("sessions", 0, 800, 540)] {
                 workspace.selection = tab == 2 || page == "account" ? a.id : page
                 workspace.detailTab = tab
                 NSApp.appearance = NSAppearance(named: page == "library" ? .darkAqua : .aqua)

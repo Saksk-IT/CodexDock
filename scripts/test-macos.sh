@@ -65,7 +65,8 @@ assert r["limits"]["week"]==86.5 and r["limits"]["short"]==100
 assert r["limits"]["credits"]==1 and r["daily"][0]["tokens"]==1024'
 echo '{}' | "$runtime" threads "$b" | python3 -c 'import json,sys
 r=json.load(sys.stdin)
-assert len(r["threads"])==1 and "secret" not in r["threads"][0]'
+assert len(r["threads"])==1 and "secret" not in r["threads"][0]
+assert r["threads"][0]["waiting"] and r["threads"][0]["status"]=="active"'
 thread=10000000-0000-4000-8000-000000000001
 printf '{"id":"%s"}' "$thread" | "$runtime" turns "$b" | python3 -c 'import json,sys
 data=sys.stdin.read()
@@ -120,10 +121,10 @@ PY
 python3 - "$runtime" "$sandbox" <<'PY'
 import json, pathlib, stat, subprocess, sys
 exe, sandbox = sys.argv[1], pathlib.Path(sys.argv[2])
-def call(action, *, ok=True, **fields):
-    result = subprocess.run([exe, action], input=json.dumps(fields), capture_output=True,
+def call(command, *, ok=True, **fields):
+    result = subprocess.run([exe, command], input=json.dumps(fields), capture_output=True,
                             text=True, timeout=15)
-    assert (result.returncode == 0) == ok, action
+    assert (result.returncode == 0) == ok, command
     assert "fixture-access" not in result.stdout + result.stderr
     return json.loads(result.stdout) if ok else result.stderr
 
@@ -167,5 +168,9 @@ copy = sandbox / "带标签.json"
 call("export", path=str(copy), ids=[new["third"]["id"]])
 tagged = json.loads(copy.read_text(encoding="utf8"))[0]
 assert tagged["tags"] == ["已迁移"] and "taskProxy" not in tagged
+call("batch", ids=ids, action="archive")
+assert all(row["options"]["archived"] for row in call("list")["instances"][2:])
+call("batch", ids=ids, action="restore")
+assert not any(row["options"]["archived"] for row in call("list")["instances"][2:])
 PY
 echo 'Apple Silicon bundle checks passed'

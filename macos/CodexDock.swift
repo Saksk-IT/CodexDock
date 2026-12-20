@@ -75,6 +75,7 @@ struct DockApp: App {
                 Button("账号库") { workspace.selection = "library" }.keyboardShortcut("1")
                 Button("代理管理") { workspace.selection = "routes" }.keyboardShortcut("2")
                 Button("任务记录") { workspace.selection = "activities" }.keyboardShortcut("3")
+                Button("会话总览") { workspace.selection = "sessions" }.keyboardShortcut("4")
                 Divider()
                 Button("刷新全部额度") { workspace.enqueue(workspace.active) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -158,6 +159,7 @@ struct Dashboard: View {
                         Button("账号库") { workspace.selection = "library" }
                         Button("代理管理") { workspace.selection = "routes" }
                         Button("任务记录") { workspace.selection = "activities" }
+                        Button("会话总览") { workspace.selection = "sessions" }
                         Divider()
                         ForEach(workspace.active) { item in
                             Button(item.name) { workspace.selection = item.id }
@@ -198,6 +200,7 @@ struct Dashboard: View {
                     navigationItem("代理管理", symbol: "network").tag("routes")
                     navigationItem("任务记录", symbol: "clock.arrow.circlepath").tag("activities")
                         .badge(workspace.jobs.count + workspace.batch.count)
+                    navigationItem("会话总览", symbol: "bubble.left.and.bubble.right").tag("sessions")
                 }
                 Section("我的实例") {
                     ForEach(workspace.active) { item in
@@ -244,6 +247,8 @@ struct Dashboard: View {
                 RoutesView(workspace: workspace) { editor = Draft($0) }
             } else if workspace.selection == "activities" {
                 ActivitiesView(workspace: workspace)
+            } else if workspace.selection == "sessions" {
+                SessionsOverview(workspace: workspace)
             } else if let item = workspace.current, let state = workspace.state {
                 InstanceView(workspace: workspace, state: state, item: item) {
                     editor = Draft(item)

@@ -6,6 +6,24 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, path::PathBuf};
 use uuid::Uuid;
 
+// Only copy fields needed by the native session list. An app-server snapshot
+// can distinguish a waiting turn from a running one, but may not have it loaded.
+pub(super) fn summary(row: &Value) -> Option<Value> {
+    let id = Uuid::parse_str(row["id"].as_str()?).ok()?;
+    let title = row["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| row["preview"].as_str())
+        .unwrap_or("未命名会话");
+    let status = &row["status"];
+    Some(json!({
+        "id":id,"title":title.chars().take(200).collect::<String>(),
+        "cwd":row["cwd"].as_str(),"updated":row["updatedAt"].as_i64(),
+        "status":status["type"].as_str(),
+        "waiting":status["type"]=="active" && status["activeFlags"].as_array().is_some_and(|f| !f.is_empty())
+    }))
+}
+
 #[derive(Deserialize)]
 pub(super) struct Target {
     pub id: Uuid,
@@ -56,6 +74,25 @@ pub(super) fn assess(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_summary_limits_fields_and_keeps_unloaded_distinct_from_idle() {
+        let mut input = json!({
+            "id":Uuid::new_v4(),"name":"","preview":"例".repeat(250),
+            "status":{"type":"active","activeFlags":["approval"]},
+            "secret":"private-field"
+        });
+        let summary_row = summary(&input).unwrap();
+        assert_eq!(summary_row["title"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(summary_row["waiting"], true);
+        assert!(!summary_row.to_string().contains("private-field"));
+        input["status"]["type"] = json!("notLoaded");
+        let unloaded = summary(&input).unwrap();
+        assert_eq!(unloaded["waiting"], false);
+        assert_eq!(unloaded["status"], "notLoaded");
+        input["id"] = json!("bad");
+        assert!(summary(&input).is_none());
+    }
 
     #[test]
     fn invalid_or_duplicate_ids_are_never_queued() {

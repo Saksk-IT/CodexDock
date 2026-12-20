@@ -116,19 +116,13 @@ impl Client {
                 }),
             )
             .await?;
-        let mut threads = vec![];
-        for row in result["data"].as_array().context("无法读取会话列表")? {
-            let Some(id) = row["id"].as_str().and_then(|v| Uuid::parse_str(v).ok()) else {
-                continue;
-            };
-            let title = row["name"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| row["preview"].as_str())
-                .unwrap_or("未命名会话");
-            threads.push(json!({"id":id,"title":title.chars().take(200).collect::<String>(),
-                "cwd":row["cwd"].as_str(),"updated":row["updatedAt"].as_i64(),"status":row["status"]["type"].as_str()}));
-        }
+        let threads: Vec<_> = result["data"]
+            .as_array()
+            .context("无法读取会话列表")?
+            .iter()
+            .filter_map(super::recovery::summary)
+            .take(50)
+            .collect();
         Ok(json!({"threads":threads,"cursor":result["nextCursor"].as_str()}))
     }
 

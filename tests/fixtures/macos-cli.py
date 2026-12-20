@@ -47,7 +47,7 @@ for line in sys.stdin:
             {"type": "commandExecution", "command": "private-field"},
             {"type": "agentMessage", "text": "hi"}]}]},
         "thread/list": {"data": [{"id": "10000000-0000-4000-8000-000000000001", "name": "测试会话",
-                                  "status": {"type": "idle"}, "secret": "private-field"},
+                                  "status": {"type": "active", "activeFlags": ["approval"]}, "secret": "private-field"},
                                  {"id": "not-a-uuid"}]}
     }
     print(json.dumps({"method": "ignore-this-notification"}))
