@@ -232,33 +232,58 @@ fn may_wake(limits: &Value, flagged: bool) -> Result<()> {
     Ok(())
 }
 
-async fn prompt(mut cmd: Command, test: Option<(&str, &str)>) -> Result<String> {
-    let temp = std::env::temp_dir().join(format!("codexdock-{}", Uuid::new_v4()));
-    super::storage::private_dir(&temp)?;
-    cmd.current_dir(&temp).args([
+struct TaskDir(std::path::PathBuf);
+
+impl Drop for TaskDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn task_text(input: &Value, test: bool) -> Result<(&str, u64)> {
+    if let Some(text) = input["prompt"].as_str() {
+        ensure!(
+            !text.trim().is_empty() && text.chars().count() <= 4000,
+            "提示词应为 1 至 4000 个字符"
+        );
+        return Ok((text, 180));
+    }
+    Ok(if test {
+        (upstream::PELICAN, 900)
+    } else {
+        ("ciallo", 180)
+    })
+}
+
+async fn prompt(mut cmd: Command, test: Option<(&str, &str)>, input: &Value) -> Result<String> {
+    let (text, seconds) = task_text(input, test.is_some())?;
+    let dir = TaskDir(std::env::temp_dir().join(format!("codexdock-{}", Uuid::new_v4())));
+    let temp = &dir.0;
+    super::storage::private_dir(temp)?;
+    cmd.current_dir(temp).args([
         "exec",
         "--ephemeral",
         "--skip-git-repo-check",
         "--sandbox",
         "read-only",
     ]);
-    let (text, seconds) = match test {
-        Some((model, effort)) => {
-            ensure!(
-                upstream::TEST_MODELS.contains(&model)
-                    && upstream::TEST_EFFORTS.iter().any(|e| e.0 == effort),
-                "请选择支持的模型和推理强度"
-            );
-            cmd.args([
-                "--model",
-                model,
-                "-c",
-                &format!("model_reasoning_effort=\"{effort}\""),
-            ]);
-            (upstream::PELICAN, 900)
-        }
-        None => ("ciallo", 180),
-    };
+    if let Some((model, effort)) = test {
+        ensure!(
+            (1..=100).contains(&model.len())
+                && !model.starts_with('-')
+                && model
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b".-_:".contains(&ch))
+                && upstream::TEST_EFFORTS.iter().any(|e| e.0 == effort),
+            "请选择支持的模型和推理强度"
+        );
+        cmd.args([
+            "--model",
+            model,
+            "-c",
+            &format!("model_reasoning_effort=\"{effort}\""),
+        ]);
+    }
     let output = timeout(Duration::from_secs(seconds), async {
         let mut child = cmd.arg("-").spawn()?;
         let mut input = child.stdin.take().context("无法发送任务")?;
@@ -284,7 +309,6 @@ async fn prompt(mut cmd: Command, test: Option<(&str, &str)>) -> Result<String> 
         )
     })
     .await;
-    let _ = fs::remove_dir(&temp);
     output.context("等待任务回复超时")?
 }
 
@@ -385,7 +409,7 @@ pub(super) fn run(
                 may_wake(&result["limits"], options.flagged)?;
                 None
             };
-            result["reply"] = json!(prompt(command(cli, home, &options)?, test).await?);
+            result["reply"] = json!(prompt(command(cli, home, &options)?, test, &input).await?);
             result["limits"] = timeout(limit, client.limits())
                 .await
                 .ok()
@@ -434,6 +458,15 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_prompts_have_a_short_limit_and_cannot_be_empty() -> Result<()> {
+        assert_eq!(task_text(&json!({"prompt":"你好"}), true)?, ("你好", 180));
+        assert!(task_text(&json!({"prompt":"     "}), false).is_err());
+        assert!(task_text(&json!({"prompt":"文".repeat(4001)}), true).is_err());
+        assert_eq!(task_text(&json!({}), true)?.1, 900);
+        Ok(())
+    }
+
     #[test]
     fn limits_distinguish_unknown_exhausted_and_fractional_windows() -> Result<()> {
         let limits = format_limits(

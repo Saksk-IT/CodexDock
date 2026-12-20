@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import UserNotifications
 
 struct Options: Codable {
     var group = ""
@@ -72,6 +73,12 @@ struct Session: Identifiable, Decodable {
 struct History: Decodable {
     var threads: [Session]
     let cursor: String?
+}
+
+struct QueuedTask: Identifiable {
+    let id: String
+    let action: String
+    let parameters: [String: String]
 }
 
 struct Activity: Identifiable {
@@ -188,7 +195,8 @@ final class Workspace: ObservableObject {
     @Published var issues: [String: String] = [:]
     @Published var jobs: [String: String] = [:]
     @Published var activities: [Activity] = []
-    @Published var batch: [String] = []
+    @Published var batch: [QueuedTask] = []
+    private var low = Set<String>()
     @Published var report: Activity?
     private var timer: AnyCancellable?
 
@@ -202,6 +210,7 @@ final class Workspace: ObservableObject {
     private var controls: [String: JobControl] = [:]
 
     func cancel(_ id: String) {
+        batch.removeAll { $0.id == id }
         controls[id]?.cancel()
     }
     private var pendingLogins = Set<String>()
@@ -229,6 +238,7 @@ final class Workspace: ObservableObject {
                     let result = arguments.isEmpty ? Data() : try Runtime.call(arguments, input: input)
                     return (result, try Runtime.read())
                 }.value
+                let previous = state
                 state = snapshot
                 if arguments.first == "configure" || arguments.first == "create" {
                     selection = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -259,7 +269,9 @@ final class Workspace: ObservableObject {
                     selection = active.first?.id ?? (snapshot.instances.isEmpty ? nil : "library")
                 }
                 for item in snapshot.instances {
-                    if !item.hasLogin { accounts[item.id] = nil }
+                    if !item.hasLogin && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == true {
+                        accounts[item.id] = nil
+                    }
                     if item.hasLogin, arguments.isEmpty, pendingLogins.remove(item.id) != nil {
                         enqueue([item])
                     }
@@ -274,7 +286,7 @@ final class Workspace: ObservableObject {
     func canSwap(_ item: Instance) -> Bool {
         guard let info = accounts[item.id], info.binding != nil, info.limits != nil else { return false }
         return !item.options.archived && !item.options.flagged && item.hasLogin && item.pid == nil &&
-            jobs[item.id] == nil && !batch.contains(item.id) && Date().timeIntervalSince1970 - info.updated < 600
+            jobs[item.id] == nil && !batch.contains(where: { $0.id == item.id }) && Date().timeIntervalSince1970 - info.updated < 600
     }
 
     func swap(_ first: Instance, _ second: Instance) {
@@ -305,27 +317,36 @@ final class Workspace: ObservableObject {
         let minutes = UserDefaults.standard.integer(forKey: "refreshMinutes")
         guard (1...1440).contains(minutes), state?.cli != nil, Date().timeIntervalSince(lastRefresh) >= Double(minutes * 60) else { return }
         lastRefresh = Date()
-        enqueue(active.filter(\.hasLogin))
+        enqueue(active.filter { $0.hasLogin || accounts[$0.id] != nil })
     }
 
-    func enqueue(_ items: [Instance]) {
+    func enqueue(_ items: [Instance], action: String = "account", parameters: [String: String] = [:]) {
         guard state?.cli != nil else { error = "请先在设置中选择 Codex CLI。"; return }
-        for item in items where jobs[item.id] == nil && !batch.contains(item.id) { batch.append(item.id) }
+        for item in items where jobs[item.id] == nil && !batch.contains(where: { $0.id == item.id }) {
+            var fields = parameters
+            if action != "account" {
+                guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
+                fields["email"] = info.email
+                fields["workspace"] = info.workspace
+            }
+            batch.append(QueuedTask(id: item.id, action: action, parameters: fields))
+        }
         guard !draining else { return }
         draining = true
         Task {
             defer { draining = false }
             while let next = batch.first {
                 batch.removeFirst()
-                guard let item = state?.instances.first(where: { $0.id == next }) else { continue }
-                await execute("account", item: item)
+                guard let item = state?.instances.first(where: { $0.id == next.id }) else { continue }
+                if next.action != "account" && item.options.archived { continue }
+                await execute(next.action, item: item, parameters: next.parameters, queued: true)
             }
         }
     }
 
-    func execute(_ action: String, item: Instance, parameters: [String: String] = [:]) async {
+    func execute(_ action: String, item: Instance, parameters: [String: String] = [:], queued: Bool = false) async {
         let id = item.id
-        guard jobs[id] == nil else { return }
+        guard jobs[id] == nil, !batch.contains(where: { $0.id == id }) else { return }
         let title = ["authorize": "浏览器授权", "account": "刷新额度", "redeem": "使用重置卡", "wake": "唤醒", "test": "账号测智"][action] ?? action
         jobs[id] = title
         let control = JobControl()
@@ -340,11 +361,12 @@ final class Workspace: ObservableObject {
                 try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input, control: control))
             }.value
             accounts[id] = info
+            checkLowQuota(item, info: info)
             if action == "authorize" { run() }
             issues[id] = info.warning
             let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成", reply: info.reply)
             record(event)
-            if action != "account" {
+            if action != "account" && !queued {
                 if info.reply != nil { report = event }
                 else { notice = event.message }
             }
@@ -352,8 +374,26 @@ final class Workspace: ObservableObject {
             issues[id] = error.localizedDescription
             if action == "account" { accounts[id] = nil }
             record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
-            if action != "account" { self.error = error.localizedDescription }
+            if action != "account" && !queued { self.error = error.localizedDescription }
         }
+    }
+
+    private func checkLowQuota(_ item: Instance, info: Account) {
+        guard let limits = info.limits else { return }
+        let remaining = min(limits.short ?? 100, limits.week ?? 100)
+        let threshold = UserDefaults.standard.integer(forKey: "lowQuotaThreshold")
+        if threshold == 0 || remaining > Double(threshold) {
+            low.remove(item.id)
+            return
+        }
+        guard low.insert(item.id).inserted else { return }
+        let text = "5 小时剩余 \(percent(limits.short))，本周剩余 \(percent(limits.week))。"
+        notice = "\(item.name) 额度偏低。\(text)"
+        let content = UNMutableNotificationContent()
+        content.title = "CodexDock 额度提醒"
+        content.body = text
+        let request = UNNotificationRequest(identifier: item.id, content: content, trigger: nil)
+        Task { try? await UNUserNotificationCenter.current().add(request) }
     }
 
     func openDesktop(_ item: Instance, close: Bool = false) {

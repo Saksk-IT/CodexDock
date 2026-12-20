@@ -14,8 +14,14 @@ if sys.argv[1] == "resume":
     sys.exit(0)
 if sys.argv[1] == "exec":
     assert "--ephemeral" in sys.argv and "read-only" in sys.argv
-    assert sys.stdin.read().strip() == "ciallo"
-    print("wake-ok")
+    text = sys.stdin.read().strip()
+    if "--model" in sys.argv:
+        assert sys.argv[sys.argv.index("--model") + 1] == "fixture-model"
+        assert text == "自定义测试" and text not in sys.argv
+        print("test-ok")
+    else:
+        assert text == "ciallo"
+        print("wake-ok")
     sys.exit(0)
 assert sys.argv[1] == "app-server"
 for line in sys.stdin:

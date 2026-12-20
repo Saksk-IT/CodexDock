@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 
 struct ClientSettings: View {
     @ObservedObject var workspace: Workspace
@@ -8,6 +9,8 @@ struct ClientSettings: View {
 
     @AppStorage("showMenuBar") private var showMenuBar = true
     @AppStorage("refreshMinutes") private var refreshMinutes = 0
+    @AppStorage("lowQuotaThreshold") private var threshold = 0
+    @State private var denied = false
 
     var body: some View {
         TabView {
@@ -27,6 +30,21 @@ struct ClientSettings: View {
                     Text("每 30 分钟").tag(30)
                     Text("每小时").tag(60)
                 }
+                Picker("低额度提醒", selection: $threshold) {
+                    Text("关闭").tag(0)
+                    Text("剩余 5%").tag(5)
+                    Text("剩余 10%").tag(10)
+                    Text("剩余 20%").tag(20)
+                }
+                .onChange(of: threshold) {
+                    denied = false
+                    guard threshold > 0 else { return }
+                    Task {
+                        let allowed = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
+                        denied = allowed != true
+                    }
+                }
+                if denied { Text("系统通知不可用，仅在工作台内提醒。").foregroundStyle(.orange) }
                 Text("开启后，工作台运行时会依次查询未归档账号。刷新不会发送模型消息。")
                     .foregroundStyle(.secondary)
             }
@@ -44,6 +62,7 @@ struct ClientSettings: View {
         .formStyle(.grouped)
         .onChange(of: desktop) { workspace.run() }
         .onChange(of: cli) { workspace.run() }
+        .onChange(of: refreshMinutes) { workspace.refreshIfDue() }
         .disabled(workspace.busy)
     }
 

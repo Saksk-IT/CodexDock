@@ -78,6 +78,7 @@ if "$runtime" resume "$b" 10000000-0000-4000-8000-000000000002 2>/dev/null; then
     exit 1
 fi
 echo '{"email":"demo@example.invalid"}' | "$runtime" wake "$b" | grep -q wake-ok
+echo '{"email":"demo@example.invalid","model":"fixture-model","effort":"medium","prompt":"自定义测试"}' | "$runtime" test "$b" | grep -q test-ok
 if echo '{"email":"different@example.invalid"}' | "$runtime" wake "$b" 2>/dev/null; then
     echo 'Mismatched identity was accepted' >&2
     exit 1

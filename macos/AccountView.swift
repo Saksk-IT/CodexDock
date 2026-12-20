@@ -43,18 +43,17 @@ struct QuotaMeter: View {
 struct AccountView: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
-    @State private var model = ""
-    @State private var effort = "medium"
+    @State private var composing = false
     @State private var action = ""
     @State private var confirming = false
     @State private var swapping = false
     @State private var identity: [String: String] = [:]
 
     private var account: Account? { workspace.accounts[item.id] }
-    private var job: String? { workspace.jobs[item.id] }
+    private var job: String? { workspace.jobs[item.id] ?? (workspace.batch.contains(where: { $0.id == item.id }) ? "排队中" : nil) }
     private var offline: Bool { workspace.state?.cli == nil }
     private var commands: [String: String] {
-        ["test": "账号测智", "wake": "唤醒账号", "redeem": "使用一张重置卡", "logout": "退出登录"]
+        ["redeem": "使用一张重置卡", "logout": "退出登录"]
     }
 
     var body: some View {
@@ -128,6 +127,7 @@ struct AccountView: View {
                 Text(item.options.note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .sheet(isPresented: $composing) { TaskComposer(workspace: workspace, items: [item]) }
         .sheet(isPresented: $swapping) { SwitchView(workspace: workspace, item: item) }
         .confirmationDialog(commands[action] ?? "确认操作", isPresented: $confirming, titleVisibility: .visible) {
             Button(commands[action] ?? "继续") {
@@ -140,8 +140,7 @@ struct AccountView: View {
         } message: {
             let name = identity["email"] ?? item.name
             if action == "logout" { Text("将在终端退出 \(name)。该实例可能需要重新登录。") }
-            else if action == "redeem" { Text("确认给 \(name) 使用一张重置卡？使用后无法撤销。") }
-            else { Text("将以 \(name) 发送一次只读任务，消耗该账号的模型额度。") }
+            else { Text("确认给 \(name) 使用一张重置卡？使用后无法撤销。") }
         }
     }
 
@@ -154,7 +153,7 @@ struct AccountView: View {
 
     private func request(_ verb: String) {
         action = verb
-        identity = ["key": UUID().uuidString, "model": model, "effort": effort]
+        identity = ["key": UUID().uuidString]
         identity["email"] = account?.email
         identity["workspace"] = account?.workspace
         confirming = true
@@ -162,24 +161,14 @@ struct AccountView: View {
 
     private var tasks: some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
+            HStack(spacing: 12) {
+                Image(systemName: "bolt.circle").font(.title2).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 4) {
                     Text("账号任务").font(.headline)
-                    Spacer()
-                    Button("唤醒…") { request("wake") }.disabled(item.options.flagged)
+                    Text("发送自定义测试、鹈鹕绘图题或提前唤醒账号。").font(.callout).foregroundStyle(.secondary)
                 }
-                HStack {
-                    Picker("模型", selection: $model) {
-                        Text("选择模型").tag("")
-                        ForEach(workspace.state?.models ?? [], id: \.self) { Text($0).tag($0) }
-                    }
-                    Picker("强度", selection: $effort) {
-                        ForEach(workspace.state?.efforts ?? [], id: \.self) { Text($0).tag($0) }
-                    }.frame(maxWidth: 150)
-                    Button("测智…") { request("test") }.disabled(model.isEmpty)
-                }
-                Text("唤醒前会复核 5 小时额度。测智使用鹈鹕骑车绘图题，回复保存在本次任务记录中。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("测智与唤醒…") { composing = true }.disabled(account?.limits == nil)
             }.padding(10)
         }
     }

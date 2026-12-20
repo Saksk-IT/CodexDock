@@ -9,6 +9,7 @@ struct LibraryView: View {
     @State private var sort = 0
     @State private var marked: Set<String> = []
     @State private var exporting = false
+    @State private var tasks = false
 
     private var rows: [Instance] {
         let matching = (workspace.state?.instances ?? []).filter { item in
@@ -76,6 +77,9 @@ struct LibraryView: View {
                 if !workspace.batch.isEmpty {
                     Button("停止排队（\(workspace.batch.count)）") { workspace.batch.removeAll() }
                 }
+                if !selected.isEmpty && filter != 4 {
+                    Button("批量任务…") { tasks = true }
+                }
                 Button(selected.isEmpty ? "刷新当前列表" : "刷新所选") {
                     workspace.enqueue(selected.isEmpty ? visible : selected)
                 }.disabled(visible.isEmpty)
@@ -95,6 +99,7 @@ struct LibraryView: View {
             }
         }
         .padding(24).disabled(workspace.busy)
+        .sheet(isPresented: $tasks) { TaskComposer(workspace: workspace, items: selected) }
         .onChange(of: search) { marked.removeAll() }
         .onChange(of: filter) { marked.removeAll() }
         .confirmationDialog("导出 \(selected.count) 个账号的明文登录凭据？", isPresented: $exporting, titleVisibility: .visible) {
