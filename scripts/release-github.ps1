@@ -17,8 +17,18 @@ function Get-DockRelease([string]$Tag) {
 
 function Assert-DockAssets($Release, $Expected, [switch]$Partial) {
     $seen = @{}
+    $mac = @{}
     foreach ($asset in $Release.assets) {
         $local = $Expected | Where-Object Name -CEQ $asset.name
+        # Mac downloads arrive independently of the signed Windows feed.
+        if (!$local -and !$Release.draft -and $Release.tag_name -cmatch '^v(\d+\.\d+\.\d+)$') {
+            $prefix = [regex]::Escape("CodexDock-macos-arm64-$($Matches[1])")
+            if ($asset.name -cmatch "^$prefix\.(zip|dmg)(\.sha256)?$" -and !$mac[$asset.name] -and
+                $asset.state -eq 'uploaded' -and $asset.size -gt 0 -and $asset.digest -cmatch '^sha256:[0-9a-f]{64}$') {
+                $mac[$asset.name] = $true
+                continue
+            }
+        }
         if (!$local -or $seen[$asset.name] -or $asset.state -ne 'uploaded' -or
             $asset.size -ne $local.Size -or $asset.digest -ne $local.Digest) {
             throw "附件异常，保留原文件并停止发布 $($asset.name)"

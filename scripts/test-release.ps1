@@ -55,6 +55,15 @@ $draft.assets[0].digest=$expected[0].Digest
 $draft.assets[0].size=1
 Assert-DockStopped '附件异常'
 $draft.assets[0].size=4
+$macAsset=[pscustomobject]@{name='CodexDock-macos-arm64-1.0.0.dmg';size=100;state='uploaded';digest=('sha256:'+('a'*64))}
+$mixed=[pscustomobject]@{tag_name='v1.0.0';draft=$false;assets=@($draft.assets)+@($macAsset)}
+Assert-DockAssets $mixed $expected
+foreach ($bad in 'CodexDock-macos-arm64-1.0.1.dmg','other.zip','CodexDock-macos-arm64-1.0.0.zip.exe') {
+    $macAsset.name=$bad
+    try { Assert-DockAssets $mixed $expected; throw 'unexpected other asset' }
+    catch { if($_.Exception.Message -notlike '附件异常*') { throw } }
+}
+Write-Host 'PASS separate version-bound Mac downloads and Windows feed'
 $draft.assets[0].state='starter'
 Assert-DockStopped '附件异常'
 $draft.assets=@()
