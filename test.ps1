@@ -3,8 +3,9 @@
 Push-Location -LiteralPath $DockRoot
 try {
     Invoke-DockGit diff --check HEAD
-    & "$DockRoot/scripts/test-workflow.ps1"
-    & "$DockRoot/scripts/test-release.ps1"
+    & "$DockRoot/scripts/test-workflow.ps1" 6>$null
+    & "$DockRoot/scripts/test-release.ps1" 6>$null
+    Write-Host '离线仓库、发布与重试演练通过'
     Invoke-DockCargo fmt --all --check
     Invoke-DockCargo clippy --locked --all-targets '--' '-D' warnings
     Invoke-DockCargo test --locked

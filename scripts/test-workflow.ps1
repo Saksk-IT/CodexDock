@@ -29,6 +29,7 @@ try {
     }
     Set-Location -LiteralPath $baseDir
     Invoke-TestGit config core.autocrlf input
+    Invoke-TestGit config core.safecrlf false
     Set-Content -LiteralPath scripts/test-workflow.ps1,scripts/test-release.ps1 -Value '# fixture'
     Set-Content -LiteralPath Cargo.toml -Value 'version = "1.0.0"'
     Set-Content -LiteralPath Cargo.lock -Value @('name = "codexdock"','version = "1.0.0"','name = "other"','version = "1.0.0"')
@@ -92,6 +93,7 @@ exit 0
         if ((Invoke-TestGit rev-parse main) -ne $before -or (Test-Path -LiteralPath $packages)) { throw 'published before tests' }
         $failAt = ''
         $status = & ./release.ps1 -LocalOnly
+        Assert-Rejected { & ./release.ps1 -Version 1.0.1 -LocalOnly } '更高版本'
         $archive = "$packages/versions/1.0.1"
         if (!$status.local -or $status.published -or $status.version -ne '1.0.1' -or $transport.Count -or
             (Invoke-TestGit rev-parse v1.0.1) -ne (Invoke-TestGit rev-parse main) -or

@@ -54,6 +54,12 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 
 [数据存放与备份](docs/使用手册.md#本机数据) · [从旧版升级](docs/使用手册.md#自动更新) · [从源码构建与贡献](CONTRIBUTING.md)
 
+## 开发与发布
+
+用 `.\test.ps1` 验证当前代码，`.\merge.ps1` 测试并合入本地 main。发布时可直接用 `.\release.ps1` 完成测试、合并、本机签名和 GitHub 发布。网络中断后用 `.\release.ps1 -Retry` 补传。
+
+[本地开发](docs/开发流程.md) · [换机](docs/多端协作.md) · [密钥迁移与发布](docs/版本发布.md)
+
 ## 署名与许可
 
 CodexDock 是独立项目，部分代码改编自 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools)，沿用 [CC BY-NC-SA 4.0](LICENSE)。请参阅[署名、移植范围与第三方组件](NOTICE.md)。OpenAI 未参与本项目发布。

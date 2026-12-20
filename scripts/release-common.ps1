@@ -61,10 +61,11 @@ function New-DockVersion([string]$Requested) {
     $old = Get-DockVersion
     $current = [version]$old
     # A previous attempt may have stopped after preparing a version but before signing.
-    $prepared = (Invoke-DockGit log -1 --format=%s -- Cargo.toml) -ceq "chore: prepare v$old"
+    $prepared = (Invoke-DockGit log -1 --format=%s '-G^version = "' -- Cargo.toml) -ceq "chore: prepare v$old"
     if (!$Requested -and $prepared -and !(Get-DockLocalTag $old)) { return }
     if (!$Requested) { $Requested = "$($current.Major).$($current.Minor).$($current.Build + 1)" }
     if ($Requested -cnotmatch '^\d+\.\d+\.\d+$' -or ([version]$Requested).ToString() -cne $Requested -or
+        ($Requested.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or
         [version]$Requested -lt $current -or (Get-DockLocalTag $Requested)) {
         throw "请使用未发布的更高版本，当前为 $old"
     }
@@ -85,7 +86,11 @@ function New-DockVersion([string]$Requested) {
         if ($pattern.Matches($text).Count -ne 1) { throw "$name 项目版本不唯一或不一致" }
         $changes[$name] = $pattern.Replace($text,('$'+'{1}'+$Requested+'"'))
     }
-    if (!(Test-Path -LiteralPath $path)) {
+    if (Test-Path -LiteralPath $path) {
+        $notes = Get-Content -Raw -LiteralPath $path
+        if (!$notes -or !$notes.Trim()) { throw '发布说明为空' }
+        Assert-DockPublic $notes
+    } else {
         $range = if (Get-DockLocalTag $old) { "v$old..HEAD" } else { 'HEAD' }
         $lines = @(Invoke-DockGit log --no-merges --format=%s -40 $range |
             Where-Object { $_ -and $_ -notmatch '^chore: (prepare v|start task|resume task|[a-z]+ checkpoint)' } |

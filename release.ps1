@@ -42,6 +42,9 @@ try {
         $Package = New-DockPackage
         $record = Get-Content -Raw -LiteralPath "$Package/release.json" | ConvertFrom-Json
     }
+    # A slow remote must never hold the local version/merge lock.
+    $lock.Dispose()
+    $lock = $null
     if (!$LocalOnly) {
         $prompt = $env:GIT_TERMINAL_PROMPT
         $interactive = $env:GCM_INTERACTIVE
@@ -60,6 +63,10 @@ try {
         }
     }
     $status = Get-Content -Raw -LiteralPath "$Package/release.json" | ConvertFrom-Json
+    foreach ($item in ([ordered]@{local='本机发布';pushed='GitHub 同步';published='公开发布';verified='公开下载验签';upgraded='旧版升级验收'}).GetEnumerator()) {
+        $label = if ($status.($item.Key)) { '完成' } else { '待完成' }
+        Write-Host "$($item.Value)  $label"
+    }
     $status | Select-Object version,commit,local,pushed,published,verified,upgraded
 } finally {
     if ($lock) { $lock.Dispose() }

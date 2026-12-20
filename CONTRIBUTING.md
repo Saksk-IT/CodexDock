@@ -12,17 +12,16 @@
 
 ### 从源码构建
 
-在 Windows PowerShell 中运行以下命令。脚本优先使用项目内的 Rust GNU 工具链和 MinGW。使用系统工具链时需配置对应的 Windows 链接器和资源编译器。
+在 PowerShell 7.2+ 中运行以下命令。脚本优先使用当前目录或主检出内的 Rust GNU 工具链和 MinGW。使用系统工具链时需配置对应的 Windows 链接器和资源编译器。
 
 ```powershell
-.\dev.ps1 test --locked
-.\dev.ps1 clippy --all-targets --locked '--' '-D' warnings
+.\test.ps1
 .\dev.ps1 build --release --locked
 ```
 
 默认构建产物位于 `target\release\codexdock.exe`。安装 WebView2 运行时后，可运行 `.\dev.ps1 test --locked auth::browser '--' --include-ignored`，用本地模拟页面验证 Cookie 和本地存储隔离、回调校验及临时目录清理。运行 `.\dev.ps1 test --locked pelican_preview_renders '--' --ignored` 可用临时账号验证鹈鹕网页渲染、切换和历史回看，不发送真实测智请求。
 
-发布器测试使用临时密钥和测试文件。运行 `.\dev.ps1 test --locked --example publish`。正式升级验收使用临时副本，步骤见[版本发布](docs/版本发布.md)。
+发布器测试使用临时密钥和测试文件。可单独运行 `.\dev.ps1 test --locked --example publish`。维护者可直接通过 `.\merge.ps1` 或 `.\release.ps1` 完成本机测试与合并。发布脚本完成本机签名才尝试上传，详见[版本发布](docs/版本发布.md)。
 
 代理集成测试需先运行 `.\dev.ps1 build --locked`，将 `CODEXDOCK_TEST_HELPER` 指向构建的 CodexDock EXE，`CODEXDOCK_TEST_ZIP` 和 `CODEXDOCK_MIHOMO` 分别指向[官方 ZIP](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-amd64-v1-v1.19.33.zip) 和解压出的 EXE。三个路径均使用绝对路径。运行 `.\dev.ps1 test --locked proxy:: '--' --include-ignored --test-threads=1`，使用本机模拟节点核对分流、故障处理、账号任务和进程回收。
 

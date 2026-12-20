@@ -61,3 +61,46 @@ $draft.assets=@()
 $draft.draft=$false
 Assert-DockStopped '草稿状态已改变'
 Write-Host 'PASS release retry, digest, size, incomplete uploads and immutable published files'
+
+# Simulate a successful publish with a lost HTTP response, then retry a public release.
+$server = @{release=$null;created=0;published=0;uploaded=0}
+$testRecord = [pscustomobject]@{
+    version='1.0.0';commit=('a'*40);previous='0.8.0';pushed=$false;published=$false
+}
+function Assert-DockOrigin {}
+function Sync-DockCommit {}
+function Get-DockTag { $testRecord.commit }
+function Get-DockRelease { $server.release }
+function Get-DockAssets { $fixtures }
+function Save-DockReceipt {}
+function Invoke-DockGit { 'Release notes' }
+$fixtures = $expected
+function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[string]$File,[switch]$AllowMissing) {
+    switch ("$Method $Path") {
+        'GET releases/latest' { return @{tag_name='v0.9.0'} }
+        'POST releases' {
+            $server.created++
+            $server.release = [pscustomobject]@{id=4;draft=$true;assets=@();tag_name=$Data.tag_name;target_commitish=$Data.target_commitish}
+            return $server.release
+        }
+        'GET releases/4' { return $server.release }
+        'POST releases/4/assets' {
+            $server.uploaded++
+            $asset = $fixtures | Where-Object Path -ceq $File
+            $server.release.assets += @{name=$asset.Name;state='uploaded';size=$asset.Size;digest=$asset.Digest}
+        }
+        'PATCH releases/4' {
+            $server.published++
+            $server.release.draft = $false
+            throw 'lost response'
+        }
+        default { throw "unexpected request $Method $Path" }
+    }
+}
+Publish-DockGitHub 'fixture' $testRecord
+Publish-DockGitHub 'fixture' $testRecord
+if (!$testRecord.pushed -or !$testRecord.published -or $testRecord.previous -ne '0.9.0' -or
+    $server.created -ne 1 -or $server.published -ne 1 -or $server.uploaded -ne 2) {
+    throw 'Retry recreated a published release'
+}
+Write-Host 'PASS previous version discovery, lost publish response and repeated release'

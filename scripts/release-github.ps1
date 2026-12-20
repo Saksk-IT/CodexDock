@@ -33,8 +33,9 @@ function Send-DockAssets($Release, $Expected) {
     foreach ($file in $Expected) {
         $current = Invoke-DockApi $path
         Assert-DockAssets $current $Expected -Partial
+        if (!$current.draft -or $current.prerelease -or $current.tag_name -cne $Release.tag_name -or
+            $current.target_commitish -ne $Release.target_commitish) { throw '草稿状态已改变' }
         if ($file.Name -cin $current.assets.name) { continue }
-        if (!$current.draft -or $current.tag_name -ne $Release.tag_name) { throw '草稿状态已改变' }
         Write-Host "正在上传 $($file.Name)"
         try {
             Invoke-DockApi "$path/assets" POST -File $file.Path | Out-Null
@@ -92,7 +93,7 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     $version = $Record.version
     $tag = "v$version"
     $expected = @(Get-DockAssets $Directory $version)
-    $notes = (Invoke-DockGit show "$sha`:docs/releases/$version.md") -join [char]10
+    $notes = (Invoke-DockGit show "$($sha):docs/releases/$version.md") -join [char]10
     if (!$notes.Trim()) { throw '缺少发布说明' }
     Assert-DockPublic $notes
     $release = Get-DockRelease $tag

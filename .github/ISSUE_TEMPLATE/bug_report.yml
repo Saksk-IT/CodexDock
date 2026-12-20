@@ -1,6 +1,6 @@
 name: 故障报告
 description: 报告可以复现的问题
-labels: ["bug", "状态/待开发"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:

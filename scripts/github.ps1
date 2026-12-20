@@ -5,7 +5,8 @@ $DockRepo = 'Saksk-IT/CodexDock'
 $DockHeaders = $null
 
 function Assert-DockOrigin {
-    foreach ($url in @((Invoke-DockGit remote get-url origin), (Invoke-DockGit remote get-url --push origin))) {
+    $urls = @(Invoke-DockGit remote get-url --all origin) + @(Invoke-DockGit remote get-url --push --all origin)
+    foreach ($url in $urls) {
         if ($url -notmatch '^(https://github\.com/|git@github\.com:)Saksk-IT/CodexDock(\.git)?$') {
             throw 'origin 必须指向 Saksk-IT/CodexDock，已停止远端操作'
         }
@@ -38,13 +39,14 @@ function Invoke-DockApi([string]$Path, [string]$Method='GET', $Data=$null, [stri
     $uri = "https://api.github.com/repos/$DockRepo/$Path"
     if ($Path -eq 'graphql') { $uri = 'https://api.github.com/graphql' }
     $opts = @{ Uri=$uri; Headers=(Get-DockHeaders); Method=$Method; MaximumRedirection=0
-        SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=120; ErrorAction='Stop'
+        SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=20; ErrorAction='Stop'
         DisableKeepAlive=$true }
     if ($File) {
         if ($Path -notmatch '^releases/\d+/assets$') { throw '无效的附件地址' }
         $name = [uri]::EscapeDataString([IO.Path]::GetFileName($File))
         $opts.Uri = "https://uploads.github.com/repos/$DockRepo/$Path" + "?name=$name"
         $opts.InFile = $File
+        $opts.TimeoutSec = 120
         $opts.ContentType = if ($name.EndsWith('.json')) { 'application/json' } else { 'application/octet-stream' }
     } elseif ($null -ne $Data) {
         $opts.ContentType = 'application/json; charset=utf-8'
