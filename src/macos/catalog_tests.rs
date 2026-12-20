@@ -89,12 +89,27 @@ fn contacts_import_and_binding_roundtrip_preserve_live_tokens_and_instance_histo
     let guard = switch::job_lock(&home)?;
     assert!(switch::bind(&store, unit, &change).is_err());
     drop(guard);
+    let active_cli = switch::cli_lock(&home)?;
+    let blocked = switch::bind(&store, unit, &change).unwrap_err().to_string();
+    assert!(blocked.contains("终端") && !blocked.contains("would block"));
+    assert_eq!(change["first"], proof(&store, unit));
+    assert_eq!(change["second"], proof(&store, b));
+    drop(active_cli);
     switch::bind(&store, unit, &change)?;
     drop(store);
     let store = Store::open(&root.0)?;
     assert!(store.account(a)?.owner.is_none());
     assert!(fs::read_to_string(store.home(a).join("auth.json"))?.contains("refreshed"));
     assert_eq!(store.account(b)?.owner, Some(unit));
+    let back = json!({"first":proof(&store,unit),"account":a,"second":proof(&store,a)});
+    switch::bind(&store, unit, &back)?;
+    drop(store);
+    let store = Store::open(&root.0)?;
+    assert_eq!(store.account(a)?.owner, Some(unit));
+    assert!(store.account(b)?.owner.is_none());
+    assert_eq!(change["first"], proof(&store, unit));
+    assert_eq!(change["second"], proof(&store, b));
+    assert_eq!(fs::read_to_string(home.join("sessions/keep"))?, "history");
     switch::bind(
         &store,
         unit,
@@ -104,6 +119,7 @@ fn contacts_import_and_binding_roundtrip_preserve_live_tokens_and_instance_histo
     let store = Store::open(&root.0)?;
     assert!(!home.join("auth.json").exists());
     assert_eq!(fs::read_to_string(home.join("sessions/keep"))?, "history");
+    assert!(store.account(a)?.owner.is_none());
     assert!(store.account(b)?.owner.is_none());
     assert!(store
         .accounts
