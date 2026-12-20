@@ -127,16 +127,6 @@ extension Workspace {
         return (best.0, best.1)
     }
 
-    private func quitForRecovery(_ id: String, pid: Int32, snapshot: Snapshot) async throws {
-        try Task.checkCancellation()
-        guard let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == "com.openai.codex",
-              app.bundleURL?.resolvingSymlinksInPath().path == snapshot.desktop,
-              snapshot.instances.contains(where: { $0.id == id && $0.pid == pid }), app.terminate()
-        else { throw LaunchError(message: "无法核实或退出桌面窗口，请手动退出。") }
-        for _ in 0..<40 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
-        guard app.isTerminated else { throw LaunchError(message: "请处理桌面版的退出提示，未强制关闭。") }
-    }
-
     private func send(_ row: RecoveryTarget, id: String, plan: RecoveryPlan, info: Account) async throws {
         try Task.checkCancellation()
         var fields: [String: Any] = info.identity
@@ -224,9 +214,13 @@ extension Workspace {
                 throw LaunchError(message: "登录或额度已变更，未切换。")
             }
             let input = try JSONSerialization.data(withJSONObject: ["first": a, "second": b, "account": backup.id, "automatic": true] as [String: Any])
-            if let pid = current.pid {
-                let latest = try await Task.detached { try Runtime.read() }.value
-                try await quitForRecovery(id, pid: pid, snapshot: latest)
+            if current.pid != nil {
+                let scope = try await DesktopClients.inspect(id, binding: input)
+                guard scope.matches(current), let bundle = snapshot.desktop else {
+                    throw LaunchError(message: "实例进程已变化，自动换号已停止。")
+                }
+                try Task.checkCancellation()
+                try await scope.close(id, bundle: bundle, force: false)
                 reopen = true
             }
             let fresh = try await RecoveryTarget.inspect(id, selections)

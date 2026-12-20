@@ -49,6 +49,7 @@ struct DesktopClients: Decodable, Equatable {
         guard latest.includes(try await Self.inspect(id)) else {
             throw LaunchError(message: "实例进程已变化，未退出新进程。")
         }
+        try Task.checkCancellation()
         // Resolve *all* handles first. Ask Skydive to save its state while its
         // parent settings channel still exists, then close the selected desktop.
         if !companions.isEmpty {
@@ -66,6 +67,7 @@ struct DesktopClients: Decodable, Equatable {
 
     @MainActor
     static func stop(_ apps: [NSRunningApplication], id: String, force: Bool) async throws {
+        try Task.checkCancellation()
         for app in apps where !app.isTerminated { _ = app.terminate() }
         for _ in 0..<25 where apps.contains(where: { !$0.isTerminated }) {
             try await Task.sleep(for: .milliseconds(200))

@@ -65,11 +65,14 @@ extension Workspace {
                 let checked = try await Task.detached(priority: .userInitiated) {
                     try JSONDecoder().decode(Account.self, from: Runtime.call(["account", aid]))
                 }.value
-                setInfo(checked, for: candidate)
                 guard let stamp = checked.binding, checked.loginKey != nil,
-                      checked.limits?.allowed != false, (checked.limits?.short ?? 1) > 0,
+                      candidate.email.map({ $0.caseInsensitiveCompare(checked.email) == .orderedSame }) ?? true else {
+                    throw LaunchError(message: "无法核实所选账号身份，未关闭原窗口。请刷新或重新授权。")
+                }
+                setInfo(checked, for: candidate)
+                guard checked.limits?.allowed != false, (checked.limits?.short ?? 1) > 0,
                       (checked.limits?.week ?? 1) > 0 else {
-                    throw LaunchError(message: "新账号身份未通过核验或额度已用完，请选择其他账号。")
+                    throw LaunchError(message: "新账号受限或额度已用完，请选择其他账号。")
                 }
                 let refreshed = try await Task.detached { try Runtime.read() }.value
                 let (_, verified) = try request.resolve(in: refreshed)

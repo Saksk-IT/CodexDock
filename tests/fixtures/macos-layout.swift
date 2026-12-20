@@ -391,7 +391,7 @@ enum LayoutTest {
     static func verifySwitcher(_ workspace: Workspace, live: Instance, idle: Instance, linked: Instance, spare: Instance) async throws {
         let previous = workspace.state, accounts = workspace.accounts
         defer { workspace.state = previous; workspace.accounts = accounts }
-        let size = NSSize(width: 684, height: 504)
+        let size = NSSize(width: 684, height: 516)
         let now = Date().timeIntervalSince1970
         let scope = DesktopClients(desktop: .init(pid: 1234, started: 100), skydive: [.init(pid: 4567, started: 101)])
         let reused = DesktopClients(desktop: .init(pid: 1234, started: 102), skydive: [])

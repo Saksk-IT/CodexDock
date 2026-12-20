@@ -97,7 +97,7 @@ struct BindingSheet: View {
     }
 
     var body: some View {
-        let all = unit.map { workspace.choices(for: $0, rule: rule, now: now) } ?? []
+        let all = unit == nil ? [] : (target.map { workspace.choices(for: $0, rule: rule, now: now) } ?? [])
         let rows = all.filter { (!onlyEligible || $0.fit == .ready) && $0.matches(search) }
         let best = all.first { $0.fit == .ready }?.id
         VStack(alignment: .leading, spacing: 12) {
@@ -121,7 +121,7 @@ struct BindingSheet: View {
             }
             Divider()
             footer(rows)
-        }.padding(20).frame(width: 684, height: 504)
+        }.padding(20).frame(width: 684, height: 516)
         .onAppear {
             if let unit {
                 if let plan = try? RecoveryPlan.load(unit.id) {
@@ -143,7 +143,8 @@ struct BindingSheet: View {
         .disabled(submitting || workspace.busy)
         .interactiveDismissDisabled(submitting || workspace.busy)
         .alert(item: $request) { change in
-            let title = Text(action)
+            let title = Text(!change.clients.idle ? "切换并重启" :
+                                (change.restart ? "绑定并启动" : (change.target.hasLogin ? "切换账号" : "绑定账号")))
             return Alert(title: title, message: Text(warning(change)),
                          primaryButton: change.clients.idle ? .default(title) { confirm(change) } :
                             .destructive(title) { confirm(change) }, secondaryButton: .cancel(Text("取消")))
@@ -176,7 +177,7 @@ struct BindingSheet: View {
                         Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(name)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if let limits = info?.limits { QuotaPair(limits: limits) }
-                }.padding(.horizontal, 14).padding(.vertical, 10)
+                }.frame(minHeight: 57).padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
             }
         }
@@ -254,7 +255,10 @@ struct BindingSheet: View {
     private func option<Content: View>(_ item: Instance, selectable: Bool, @ViewBuilder content: () -> Content) -> some View {
         let selected = selection == item.id
         let shape = RoundedRectangle(cornerRadius: 9)
-        return Button { selection = item.id } label: {
+        return Button {
+            selection = item.id
+            if problem != nil { attempt += 1 }
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(selected ? Color.accentColor : Color.secondary).font(.title3)
