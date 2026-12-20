@@ -14,6 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>定位实例时，请求该实例的桌面进程重新显示已关闭的窗口。</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHumanReadableCopyright</key><string>Includes work by jlcodes99 / Cockpit Tools, CC BY-NC-SA 4.0</string>
 </dict>

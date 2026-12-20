@@ -140,6 +140,7 @@ struct InstanceOverview: View {
         let linked = workspace.related(item)
         let status = workspace.quotaStatus(item)
         return GroupBox {
+            VStack(spacing: 10) {
             HStack(spacing: 14) {
                 Button { workspace.selection = item.id } label: {
                     VStack(alignment: .leading, spacing: 6) {
@@ -155,15 +156,26 @@ struct InstanceOverview: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("查看实例详情")
                 if let limits = info?.limits { QuotaPair(limits: limits) }
-                VStack(spacing: 8) {
-                    Button(item.pid == nil ? "启动桌面版" : "显示窗口") { workspace.openDesktop(item) }
-                        .disabled(workspace.state?.desktop == nil || workspace.busy || workspace.launching.contains(item.id))
-                    if !item.hasLogin {
-                        Button("绑定账号…") { binding = item }.disabled(item.pid != nil || workspace.occupied(item))
-                    } else {
-                        Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
-                    }
-                }.fixedSize()
+            }
+            Divider()
+            HStack(spacing: 8) {
+                Button(item.pid == nil ? "启动桌面版" : "定位窗口") { workspace.openDesktop(item) }
+                    .disabled(workspace.state?.desktop == nil || workspace.launching.contains(item.id))
+                Button(item.accountId == nil ? "选择账号…" : "切换账号…") { binding = item }
+                    .disabled(!workspace.readyForSwitch(item))
+                if item.hasLogin {
+                    Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
+                }
+                Spacer(minLength: 0)
+                if item.pid != nil { DesktopControls(workspace: workspace, item: item) }
+            }.disabled(workspace.busy)
+            if let operation = workspace.desktopProgress[item.id] {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(operation.rawValue).font(.callout)
+                    Spacer()
+                }
+            }
             }.padding(8)
         }
     }

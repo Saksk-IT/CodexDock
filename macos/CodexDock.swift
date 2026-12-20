@@ -233,7 +233,7 @@ struct Dashboard: View {
         .sheet(item: $workspace.report) { event in ReplyView(event: event) }
         .alert(item: $workspace.forcedExit) { request in
             Alert(title: Text("强制退出「\(request.item.name)」\(request.restart ? "并重启" : "")？"),
-                  message: Text("窗口尚未正常退出。此实例的未保存工作及正在运行的任务可能丢失。确认已保存并退出 Skydive 后再继续。"),
+                  message: Text("窗口尚未正常退出。此实例的未保存工作及正在运行的任务可能丢失。确认保存后，将结束此实例仍在运行的桌面版和关联的 Skydive。"),
                   primaryButton: .destructive(Text(request.restart ? "强制退出并重启" : "强制退出")) {
                     workspace.openDesktop(request.item, action: request.restart ? .restart : .quit, confirmed: request)
                   }, secondaryButton: .cancel(Text("继续等待")))
@@ -319,10 +319,13 @@ struct Dashboard: View {
                             Button(item.options.favorite ? "取消置顶" : "置顶") {
                                 workspace.update(item) { $0.favorite.toggle() }
                             }
-                            Button(item.accountId == nil ? "绑定账号…" : "切换账号…") { binding = item }
-                                .disabled(item.pid != nil || workspace.occupied(item))
+                            Button(item.pid == nil ? "启动桌面版" : "定位窗口") { workspace.openDesktop(item) }
+                                .disabled(workspace.state?.desktop == nil || workspace.launching.contains(item.id))
+                            Button(item.accountId == nil ? "选择账号…" : "切换账号…") { binding = item }
+                                .disabled(!workspace.readyForSwitch(item))
                             if item.accountId != nil {
                                 Button("解除账号绑定…") { workspace.requestUnbind(item) }
+                                    .disabled(item.pid != nil || workspace.occupied(item))
                             }
                             Button("刷新额度") { workspace.enqueue([item]) }.disabled(!item.hasLogin)
                             if !item.hasLogin && item.project == nil && item.pid == nil {
@@ -390,7 +393,7 @@ private struct InstanceView: View {
     let state: Snapshot
     let item: Instance
     let edit: () -> Void
-    @State private var closing = false
+    @State private var picking = false
 
     var body: some View {
         let operation = workspace.desktopProgress[item.id]
@@ -404,18 +407,16 @@ private struct InstanceView: View {
                 Spacer()
                 Button("编辑实例", action: edit).disabled(starting)
                 if item.pid != nil && !starting {
-                    Button("退出或重启…") { closing = true }
-                        .confirmationDialog("如何处理此实例的桌面版？", isPresented: $closing, titleVisibility: .visible) {
-                            Button("重启桌面版") { workspace.openDesktop(item, action: .restart) }
-                            Button("退出桌面版") { workspace.openDesktop(item, action: .quit) }
-                            Button("取消", role: .cancel) {}
-                        } message: { Text("请先保存工作并退出 Skydive。重启会在原窗口正常退出后应用最新的项目和代理设置。") }
+                    DesktopControls(workspace: workspace, item: item)
                 }
             }
             HStack(spacing: 10) {
                 Button { workspace.openDesktop(item) } label: {
-                    Label(item.pid == nil ? "启动桌面版" : "显示窗口", systemImage: "macwindow")
+                    Label(item.pid == nil ? "启动桌面版" : "定位窗口", systemImage: "macwindow")
                 }.buttonStyle(.borderedProminent).disabled(state.desktop == nil || starting)
+                Button { picking = true } label: {
+                    Label(item.accountId == nil ? "选择账号" : "切换账号", systemImage: "person.2")
+                }.disabled(!workspace.readyForSwitch(item))
                 Button { workspace.run(["terminal", item.id]) } label: {
                     Label("启动 CLI", systemImage: "terminal")
                 }.disabled(state.cli == nil)
@@ -450,6 +451,7 @@ private struct InstanceView: View {
         }
         .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(workspace.busy)
+        .sheet(isPresented: $picking) { BindingSheet(workspace: workspace, unit: item) }
     }
 
     private var paths: some View {

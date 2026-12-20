@@ -27,6 +27,7 @@ final class Journal: @unchecked Sendable {
         "node-status","node-start","node-stop","node-remove","node-install","node-download","node-check",
         "login-panel","login-embedded","login-browser","login-callback","login-copy","desktop-force-quit",
         "batch-summary","batch-copy","access-guide","task-cancel",
+        "desktop-clients","switch-plan","desktop-bound","切换账号","定位窗口","skydive-close",
         "启动桌面版","重启桌面版","退出桌面版","显示窗口","启动 CLI","恢复会话","终端登录","终端退出登录",
         "浏览器授权","刷新额度","账号测智","唤醒","使用重置卡","互换并恢复","跨项目恢复","账号绑定","自动换号续跑"
     ]
@@ -34,7 +35,7 @@ final class Journal: @unchecked Sendable {
     private static let classes: [(String, [String])] = [
         ("terminal_busy", ["终端或后台客户端","终端客户端"]),
         ("desktop_pid_alive", ["PID "]), ("foreign_or_invalid_lock", ["其他主机","占用标记格式"]),
-        ("socket_without_owner", ["缺少对应进程"]), ("socket_unverified", ["通信路径","通信端点"]),
+        ("socket_without_owner", ["缺少对应进程"]), ("socket_unverified", ["通信路径","通信端点","通信仍有监听"]),
         ("permission", ["权限","无权","不允许","permission"]), ("operation_busy", ["后台操作","正在执行","排队中"]),
         ("http_502", ["502"]), ("http_429", ["429"]), ("http_403", ["403"]),
         ("clipboard", ["剪贴板","粘贴板","复制"]), ("keychain", ["钥匙串"]),

@@ -97,11 +97,12 @@ struct AccountView: View {
                             Label(linked.map { $0.name == $0.email ? "已绑定账号库" : "已绑定 · " + $0.name } ?? "未关联账号库", systemImage: "link")
                                 .lineLimit(1).foregroundStyle(.secondary)
                             Spacer()
-                            Button(item.accountId == nil ? "绑定账号…" : "切换账号…") { binding = true }
-                            if item.accountId != nil { Button("解绑…") { workspace.requestUnbind(item) } }
-                        }.disabled(item.pid != nil || workspace.occupied(item))
-                        .help(item.pid != nil ? "请先退出此实例的桌面版和 Skydive。" :
-                              workspace.occupied(item) ? "请等待当前操作结束。" : "管理此实例使用的账号，项目和会话保留在原处。")
+                            if item.accountId != nil {
+                                Button("解绑…") { workspace.requestUnbind(item) }
+                                    .disabled(item.pid != nil || workspace.occupied(item))
+                                    .help(item.pid != nil ? "单独解绑前请退出实例，换号可直接点上方的切换账号。" : "将登录送回账号库")
+                            }
+                        }
                     }
                     if let warning = workspace.issues[item.id] ?? workspace.state?.cliError {
                         Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -188,9 +189,12 @@ struct AccountView: View {
                 Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 30)).foregroundStyle(.secondary)
                 Text(item.isAccount == true ? "等待授权" : "尚未绑定账号").font(.headline)
                 if item.pid != nil {
-                    Text("在桌面版登录后刷新，或退出桌面版后绑定已有账号。")
+                    Text("可在桌面版登录后刷新，或从账号库选择账号并重启此实例。")
                         .foregroundStyle(.secondary)
-                    Button("刷新登录状态") { workspace.run() }
+                    HStack {
+                        Button("选择账号…") { binding = true }.disabled(!workspace.readyForSwitch(item))
+                        Button("刷新登录状态") { workspace.run() }
+                    }
                 } else {
                     Text(item.isAccount == true ? "登录后可查看额度并绑定实例。" : "从账号库选择已授权的账号，也可以直接登录。").foregroundStyle(.secondary)
                     HStack {

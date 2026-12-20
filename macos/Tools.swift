@@ -439,7 +439,7 @@ struct DockMenu: View {
                 }
                 Button("查看账号与额度") { workspace.selection = item.id; workspace.detailTab = 0; show() }
                 Button("查看会话") { workspace.selection = item.id; workspace.detailTab = 1; show() }
-                Button(item.pid == nil ? "启动桌面版" : "显示桌面窗口") {
+                Button(item.pid == nil ? "启动桌面版" : "定位窗口") {
                     workspace.openDesktop(item)
                 }.disabled(workspace.state?.desktop == nil || workspace.busy || workspace.launching.contains(item.id))
                 Button("打开 CLI") { workspace.run(["terminal", item.id]) }

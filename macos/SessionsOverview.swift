@@ -151,7 +151,7 @@ struct SessionsOverview: View {
             Menu("打开") {
                 Button("实例会话列表") { workspace.selection = entry.instance.id; workspace.detailTab = 1 }
                 if entry.instance.pid != nil {
-                    Button("显示桌面窗口") { workspace.openDesktop(entry.instance) }
+                    Button("定位窗口") { workspace.openDesktop(entry.instance) }
                 }
                 if !hidden {
                     Button("检查并恢复…") { resuming = entry }

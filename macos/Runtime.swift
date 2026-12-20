@@ -45,6 +45,7 @@ struct Instance: Identifiable, Decodable {
     var email: String?
     var binding: String?
     var legacyHome: Bool?
+    var started: UInt64?
     var linkedID: String? { ownerId ?? accountId }
 }
 
@@ -280,6 +281,11 @@ enum DesktopPhase: String {
     case quitting = "正在退出桌面版，请留意窗口中的确认提示…"
     case closingForRestart = "重启 1/2 · 正在等待原窗口退出…"
     case restarting = "重启 2/2 · 正在启动并确认新进程…"
+    case locating = "正在定位实例窗口…"
+    case verifying = "正在核验新账号和实例占用…"
+    case stopping = "正在关闭此实例的 Skydive 和桌面版…"
+    case switching = "正在核对登录并切换账号…"
+    case opening = "正在使用新账号重启原实例…"
 }
 
 @MainActor
@@ -444,7 +450,7 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func finishOperation() {
+    func finishOperation() {
         busy = false
         if reloadPending {
             reloadPending = false
@@ -683,7 +689,7 @@ final class Workspace: ObservableObject {
         if !automatic { batch.removeAll { $0.automatic && requested.contains($0.id) } }
         var scheduled = Set(batch.map(\.id)).union(jobs.keys)
         var additions: [QueuedTask] = []
-        for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) {
+        for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) && !launching.contains(item.id) {
             if let linked = item.linkedID, jobs[linked] != nil || scheduled.contains(linked) { continue }
             if action == "account" && !item.hasLogin && accounts[item.id] == nil && !pendingLogins.contains(item.id) { continue }
             scheduled.insert(item.id)
@@ -834,7 +840,7 @@ final class Workspace: ObservableObject {
     struct ForceRequest: Identifiable {
         let id = UUID()
         let item: Instance
-        let app: NSRunningApplication
+        let scope: DesktopClients
         let restart: Bool
     }
     @Published var forcedExit: ForceRequest?
@@ -865,75 +871,74 @@ final class Workspace: ObservableObject {
 
     func openDesktop(_ item: Instance, action: DesktopAction = .show, confirmed: ForceRequest? = nil) {
         guard !busy, !launching.contains(item.id) else { return }
-        guard let pid = item.pid else {
-            if action == .show { launchDesktop(item) }
-            return
-        }
-        let title = action == .show ? "显示窗口" : (action == .restart ? "重启桌面版" : "退出桌面版")
+        if item.pid == nil && action == .show { launchDesktop(item); return }
+        let id = item.id
+        let title = action == .show ? "定位窗口" : (action == .restart ? "重启桌面版" : "退出桌面版")
         let operation = confirmed == nil ? title : "desktop-force-quit"
-        Journal.shared.add(operation, "start", profile: item.id)
-        if action != .show {
-            desktopProgress[item.id] = action == .restart ? .closingForRestart : .quitting
-        }
+        Journal.shared.add(operation, "start", profile: id)
+        desktopProgress[id] = action == .show ? .locating : (action == .restart ? .closingForRestart : .quitting)
         busy = true
         Task {
             defer {
-                if desktopProgress[item.id] != .restarting { desktopProgress[item.id] = nil }
+                if desktopProgress[id] != .restarting { desktopProgress[id] = nil }
                 finishOperation()
             }
             do {
                 let snapshot = try await Task.detached { try Runtime.read() }.value
                 state = snapshot
-                guard snapshot.instances.contains(where: { $0.id == item.id && $0.pid == pid }),
-                      let app = NSRunningApplication(processIdentifier: pid),
-                      app.bundleIdentifier == "com.openai.codex",
-                      app.bundleURL?.resolvingSymlinksInPath().path == snapshot.desktop else {
-                    throw LaunchError(message: "窗口已退出或发生变化，请重新选择实例。")
+                guard let bundle = snapshot.desktop, let latest = snapshot.instances.first(where: { $0.id == id }),
+                      latest.home == item.home else { throw LaunchError(message: "未找到原实例或桌面版。") }
+                let scope = try await DesktopClients.inspect(id)
+                guard scope.matches(latest), !scope.idle,
+                      confirmed.map({ $0.item.id == id && $0.restart == (action == .restart) && $0.scope.includes(scope) })
+                        ?? scope.matches(item) else {
+                    throw LaunchError(message: "此实例已退出或进程已变化，请重新选择。")
                 }
-                if action != .show {
-                    if let confirmed {
-                        guard confirmed.item.id == item.id, confirmed.app == app, !confirmed.app.isTerminated,
-                              confirmed.app.processIdentifier == pid, confirmed.app.forceTerminate() else {
-                            throw LaunchError(message: "无法核实原进程或结束窗口，请手动检查。")
-                        }
-                    } else {
-                        guard app.terminate() else { throw LaunchError(message: "请先在桌面版中保存工作并退出。") }
-                    }
-                    if confirmed != nil { Journal.shared.add(operation, profile: item.id) }
-                    for _ in 0..<20 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
-                    state = try await Task.detached { try Runtime.read() }.value
-                    guard app.isTerminated else {
-                        if confirmed == nil && UserDefaults.standard.bool(forKey: "offerForceQuit") {
-                            forcedExit = ForceRequest(item: item, app: app, restart: action == .restart)
-                        }
-                        let message = "尚未确认退出。请查看桌面版是否需要确认，退出后可手动启动。"
-                        notice = message
-                        record(Activity(name: item.name, title: title, message: message, failed: true))
+                if action == .show {
+                    guard let main = scope.desktop else { throw LaunchError(message: "该实例的桌面版已退出。") }
+                    try await InstanceWindow.locate(DesktopClients.resolve(main, bundle: bundle, companion: false))
+                    Journal.shared.add(title, profile: id)
+                    return
+                }
+                do {
+                    try await scope.close(id, bundle: bundle, force: confirmed != nil)
+                } catch is DesktopTimeout {
+                    if confirmed == nil && UserDefaults.standard.bool(forKey: "offerForceQuit") {
+                        forcedExit = ForceRequest(item: item, scope: scope, restart: action == .restart)
+                        notice = "尚未退出，请先保存未完成的工作。"
                         return
                     }
-                    if action == .restart {
-                        guard let current = state?.instances.first(where: { $0.id == item.id }),
-                              !current.options.archived, current.pid == nil, state?.desktop == snapshot.desktop else {
-                            throw LaunchError(message: "实例或客户端已变化，请刷新后手动启动。")
-                        }
-                        desktopProgress[item.id] = nil
-                        launchDesktop(current, restarting: true)
-                    } else {
-                        record(Activity(name: item.name, title: title, message: "原窗口已退出。"))
-                        if selection == item.id { notice = "桌面版已退出。" }
+                    throw DesktopTimeout()
+                }
+                let after = try await Task.detached { try Runtime.read() }.value
+                state = after
+                if action == .restart {
+                    guard let current = after.instances.first(where: { $0.id == id }),
+                          !current.options.archived, current.pid == nil, after.desktop == bundle,
+                          current.home == latest.home, current.accountId == latest.accountId else {
+                        throw LaunchError(message: "实例、绑定或客户端已变化，请核对后手动启动。")
                     }
-                } else if !app.activate(options: [.activateAllWindows]) {
-                    throw LaunchError(message: "无法显示此窗口，请刷新后重试。")
+                    desktopProgress[id] = nil
+                    launchDesktop(current, restarting: true)
                 } else {
-                    Journal.shared.add(title, profile: item.id)
+                    record(Activity(name: item.name, title: title, message: "已退出此实例。"))
+                    notice = "\(item.name) 已退出。"
                 }
             } catch {
-                Journal.shared.add(operation, "failed", error: error.localizedDescription, profile: item.id)
-                if action != .show {
-                    record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
-                }
+                record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
                 self.error = error.localizedDescription
+                run()
             }
+        }
+    }
+
+    func resetLoginCache(_ ids: [String]) {
+        for key in ids {
+            accounts[key] = nil
+            issues[key] = nil
+            low.remove(key)
+            pendingLogins.remove(key)
+            refresh.finish(key, now: .distantPast)
         }
     }
 }
