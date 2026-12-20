@@ -78,6 +78,6 @@ bash scripts/build-macos.sh
 
 对外分发时，在持有 Developer ID Application 证书的 Mac 上设置 `MACOS_SIGN_IDENTITY` 和已配置的钥匙串公证配置名 `MACOS_NOTARY_PROFILE`，运行 `bash scripts/build-macos.sh --distribution`。脚本为两个程序启用强化运行时和安全时间戳，先验收再提交 Apple 公证，装订票据并运行 Gatekeeper 检查。任何步骤失败都会中止，不能用默认 CI 构建替代正式分发包。脚本不会创建 GitHub Release。
 
-原生[布局测试](../tests/fixtures/macos-layout.swift)使用虚构账号，在 940 × 620 和 800 × 540 两种窗口中测量侧栏分隔线和四个路径按钮的位置，并保存账号库、代理、关于与更新及邮箱导入界面截图。工作流覆盖 macOS 15 和 26，仅将 macOS 15 构建的安装包作为下载产物。
+构建后运行 `bash scripts/test-macos-layout.sh` 可复核界面。原生[布局测试](../tests/fixtures/macos-layout.swift)只从 ZIP 读取应用图标和版本信息，使用虚构账号，在 940 × 620 和 800 × 540 两种窗口中测量侧栏分隔线和四个路径按钮的位置。账号库、代理、关于与更新及邮箱导入界面截图保存在 `target/layout/`。工作流覆盖 macOS 15 和 26，仅将 macOS 15 构建的安装包作为下载产物。
 
 复核真实客户端时，请保留原有窗口，新建两个测试实例，分别启动并登录，确认各自的工作目录、窗口切换及重开后的会话归属。可用 Skydive 时依次从两个实例的侧栏打开，核对任务历史。测试后从对应客户端退出，保留需要的资料。

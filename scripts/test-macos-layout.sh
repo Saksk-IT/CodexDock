@@ -1,0 +1,23 @@
+#!/bin/bash
+# Give the fixture the real icon, version and platform metadata, but no account helper.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
+version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+archive="dist/CodexDock-macos-arm64-$version.zip"
+(cd dist && shasum -a 256 -c "CodexDock-macos-arm64-$version.zip.sha256")
+mkdir -p target/layout
+host=$(mktemp -d "$PWD/target/layout-host.XXXXXXXX")
+trap 'rm -rf -- "$host"' EXIT
+app="$host/CodexDock.app"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS"
+/usr/bin/unzip -q "$archive" CodexDock.app/Contents/Info.plist CodexDock.app/Contents/Resources/CodexDock.icns -d "$host"
+[[ "$(plutil -extract CFBundleShortVersionString raw -o - "$contents/Info.plist")" == "$version" ]]
+[[ -s "$contents/Resources/CodexDock.icns" ]]
+plutil -replace CFBundleIdentifier -string io.github.saksk-it.CodexDock.layout "$contents/Info.plist"
+xcrun swiftc -parse-as-library -D LAYOUT_TEST -warnings-as-errors -target arm64-apple-macosx14.0 \
+    macos/*.swift tests/fixtures/macos-layout.swift -o "$contents/MacOS/CodexDock"
+codesign --force --sign - --timestamp=none "$app"
+"$contents/MacOS/CodexDock"

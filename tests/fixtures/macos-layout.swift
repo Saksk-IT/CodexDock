@@ -1,4 +1,4 @@
-// Compiled only for CI. The layout run has no helper and never reads account data.
+// The layout host has its own bundle identifier and no account helper.
 import SwiftUI
 
 struct LayoutProbe: View {
@@ -39,7 +39,9 @@ enum LayoutTest {
     static func panel<Content: View>(_ view: Content, page: String, size: NSSize) async throws {
         let panel = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
                              backing: .buffered, defer: false)
-        let content = NSHostingView(rootView: view)
+        let content = NSHostingView(rootView: view
+            .frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor)))
         panel.contentView = content
         panel.setContentSize(size)
         panel.orderFront(nil)
@@ -50,6 +52,12 @@ enum LayoutTest {
 
     static func run(_ workspace: Workspace) async {
         do {
+            guard !Updates.version.isEmpty,
+                  let url = Bundle.main.url(forResource: "CodexDock", withExtension: "icns"),
+                  let icon = NSImage(contentsOf: url) else {
+                throw LaunchError(message: "无法读取安装包版本或图标")
+            }
+            NSApp.applicationIconImage = icon
             let base = "/Library/Application Support/CodexDock/instances/"
             let app = "/Applications/ChatGPT.app"
             let a = Instance(id: "a", name: "codex", project: nil, home: base + "47a67bc0-cc00-4000-8000-bc30f7000000",
