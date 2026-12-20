@@ -133,6 +133,28 @@ fn archives_only_identifiable_previous_executables_without_clobbering() -> Resul
 }
 
 #[test]
+#[ignore = "requires a disposable CI package signed with a temporary key"]
+fn cloud_candidate_rehearsal() -> Result<()> {
+    let dir = PathBuf::from(std::env::var_os("DOCK_TEST_PACKAGE").context("missing package")?);
+    let key = fs::read_to_string(dir.join("test.pub"))?;
+    assert_ne!(key.trim(), KEY.trim());
+    let current = "0.0.0";
+    assert!(offline(&dir, KEY, current).is_err());
+    let Check::Available(release) = offline(&dir, &key, current)? else {
+        bail!("expected candidate");
+    };
+    assert_eq!(release.manifest.version, VERSION);
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(&sandbox.0)?;
+    let exe = sandbox.0.join("CodexDock.exe");
+    fs::write(&exe, b"MZ-prior")?;
+    let backup = install(&exe, &sandbox.0, &release, &key, current)?;
+    assert_eq!(fs::read(backup)?, b"MZ-prior");
+    release.manifest.verify_exe(&fs::read(exe)?)?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "set CODEXDOCK_TEST_FROM_VERSION to an earlier version in the local release folder"]
 fn github_release_upgrades_a_copy_and_keeps_the_original() {
     let from = std::env::var("CODEXDOCK_TEST_FROM_VERSION").unwrap();

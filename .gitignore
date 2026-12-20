@@ -15,3 +15,6 @@ auth.json
 *.pfx
 *.key
 *.bgra
+__pycache__/
+*.pyc
+*.dockbackup

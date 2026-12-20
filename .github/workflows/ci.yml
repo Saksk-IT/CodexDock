@@ -39,6 +39,8 @@ jobs:
         run: ./scripts/test-workflow.ps1
       - name: Release integrity and retry
         run: ./scripts/test-release.ps1
+      - name: Test the cloud release controls without credentials
+        run: python -B -m unittest discover -s scripts/cloud
       - name: Formatting
         run: cargo fmt --all --check
       - name: Locked dependencies
@@ -56,3 +58,16 @@ jobs:
           $binary = Get-Item -LiteralPath target/release/codexdock.exe
           Assert-DockBuildPaths ([IO.File]::ReadAllBytes($binary.FullName))
           if ($binary.VersionInfo.ProductVersion -ne (Get-DockVersion)) { throw 'Version mismatch' }
+      - name: Rehearse an upgrade with a disposable signing key
+        run: python -B scripts/cloud/stage.py
+      - name: Retain the tested main build for release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            target/cloud-package/codexdock.exe
+            target/cloud-package/upgrade-test.exe
+            target/cloud-package/build.json
+          if-no-files-found: error
+          retention-days: 14
