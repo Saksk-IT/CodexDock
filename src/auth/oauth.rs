@@ -1,6 +1,8 @@
 //! Authorization code flow for the Codex public client. The verifier never
 //! leaves the worker except in the HTTPS request to the fixed token endpoint.
-use super::{Dialog, Endpoint, Entry, Progress, TIMEOUT};
+use super::Entry;
+#[cfg(windows)]
+use super::{Dialog, Endpoint, Progress, TIMEOUT};
 use anyhow::{anyhow, ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
@@ -13,7 +15,7 @@ const CLIENT: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const SCOPE: &str = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn verify_cli_link(url: &str) {
     use std::collections::HashMap;
     let parse = |raw: &str| {
@@ -41,13 +43,13 @@ pub(crate) fn verify_cli_link(url: &str) {
     }
 }
 
-fn random() -> Result<Zeroizing<String>> {
+pub(super) fn random() -> Result<Zeroizing<String>> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     getrandom::fill(bytes.as_mut()).map_err(|_| anyhow!("无法创建随机授权凭据"))?;
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
 }
 
-fn entry(redirect: &str, verifier: &str) -> Result<Entry> {
+pub(super) fn entry(redirect: &str, verifier: &str) -> Result<Entry> {
     let state = random()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let query = form_urlencoded::Serializer::new(String::new())
@@ -67,6 +69,7 @@ fn entry(redirect: &str, verifier: &str) -> Result<Entry> {
     Entry::parse(&format!("https://auth.openai.com/oauth/authorize?{query}"))
 }
 
+#[cfg(windows)]
 impl Dialog {
     pub async fn authorize(&mut self, proxy: Option<Endpoint>) -> Result<Value> {
         let verifier = random()?;
@@ -97,13 +100,21 @@ impl Dialog {
         if let Some(exchange) = self.callbacks.mock_exchange {
             return Ok(exchange(&code));
         }
-        tokio::task::spawn_blocking(move || exchange(proxy, &redirect, &verifier, &code))
-            .await
-            .context("授权请求已中断")?
+        tokio::task::spawn_blocking(move || {
+            let proxy = proxy.map(|endpoint| endpoint.url());
+            exchange(proxy.as_deref(), &redirect, &verifier, &code)
+        })
+        .await
+        .context("授权请求已中断")?
     }
 }
 
-fn exchange(proxy: Option<Endpoint>, redirect: &str, verifier: &str, code: &str) -> Result<Value> {
+pub(super) fn exchange(
+    proxy: Option<&str>,
+    redirect: &str,
+    verifier: &str,
+    code: &str,
+) -> Result<Value> {
     let mut config = ureq::Agent::config_builder()
         .https_only(true)
         .tls_config(
@@ -115,7 +126,11 @@ fn exchange(proxy: Option<Endpoint>, redirect: &str, verifier: &str, code: &str)
         .timeout_global(Some(Duration::from_secs(30)))
         .max_redirects(0);
     if let Some(endpoint) = proxy {
-        config = config.proxy(Some(ureq::Proxy::new(&endpoint.url())?));
+        config = config.proxy(if endpoint == "direct" {
+            None
+        } else {
+            Some(ureq::Proxy::new(endpoint)?)
+        });
     }
     let body = Zeroizing::new(
         form_urlencoded::Serializer::new(String::new())

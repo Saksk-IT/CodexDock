@@ -11,10 +11,13 @@ enum LoginNavigation {
         guard let destination = queries(start, "redirect_uri"), let expected = URL(string: destination),
               expected.scheme == "http", ["localhost","127.0.0.1","[::1]"].contains(expected.host ?? ""),
               let port = expected.port, (1024...65535).contains(port), expected.path == "/auth/callback",
+              url.absoluteString.utf8.count <= 16_384, url.absoluteString.hasPrefix(destination + "?"),
               url.scheme == expected.scheme, url.host == expected.host, url.port == port,
               url.path == expected.path, url.user == nil, url.password == nil, url.fragment == nil,
               let state = queries(start, "state"), !state.isEmpty, queries(url, "state") == state else { return false }
-        return queries(url, "code")?.isEmpty == false || queries(url, "error") != nil
+        let outcomes = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .filter { $0.name == "code" || $0.name == "error" }
+        return outcomes?.count == 1 && outcomes?.first?.value?.isEmpty == false
     }
     static func trusted(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil,
@@ -28,7 +31,7 @@ extension Workspace {
     func openLogin(_ item: Instance) {
         if let panel = loginWindows[item.id] { panel.show(); return }
         guard item.pid == nil, !launching.contains(item.id), !item.options.archived,
-              jobs[item.id] == nil, !batch.contains(where: { $0.id == item.id }), !busy else {
+              !occupied(item), !busy else {
             error = "请先完成任务并退出此实例的客户端。"
             return
         }
@@ -50,7 +53,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
     private var started: URL?
     @Published var web: WKWebView?
     @Published var email: String
-    @Published var status = "可选填邮箱核对身份。登录由官方 Codex CLI 处理。"
+    @Published var status = "可选填邮箱核对身份。登录后由官方 Codex CLI 核对账号。"
     @Published var running = false
     @Published var hasLink = false
     @Published var deadline: Date?
@@ -96,7 +99,10 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
     }
 
     func stop() {
-        control?.cancel()
+        if let control {
+            LoginCallbacks.shared.remove(control)
+            control.cancel()
+        }
         control = nil
         web?.stopLoading()
         web?.navigationDelegate = nil
@@ -112,10 +118,6 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
 
     func begin(embedded: Bool) {
         guard !running, let owner else { return }
-        guard !owner.loginWindows.values.contains(where: { $0 !== self && $0.running }) else {
-            failure = "另一个实例正在等待本机回调，请先在对应窗口完成或取消授权。"
-            return
-        }
         let id = item.id
         let expected = email.trimmingCharacters(in: .whitespacesAndNewlines)
         let job = JobControl()
@@ -123,10 +125,15 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
         running = true
         failure = nil
         status = "正在创建本次授权…"
-        Task {
+        Task { [self] in
             do {
+                let port = try await LoginCallbacks.shared.register(job) { [weak self] url in
+                    guard let self, self.control === job else { return false }
+                    return self.receiveCallback(url)
+                }
+                guard control === job else { return }
                 let result = try await Task.detached { [weak self] in
-                    let input = try JSONEncoder().encode(["email": expected])
+                    let input = try JSONSerialization.data(withJSONObject: ["email": expected, "callbackPort": port] as [String: Any])
                     let data = try Runtime.call(["web-login", id], input: input, control: job) { [weak self] url, route in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.control === job else { return }
@@ -204,7 +211,12 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
         if subframe && (url.scheme == "https" || url.absoluteString == "about:blank") {
             decisionHandler(.allow); return
         }
-        if LoginNavigation.callback(url, for: started) || LoginNavigation.trusted(url) {
+        if !subframe && LoginNavigation.callback(url, for: started) {
+            decisionHandler(.cancel)
+            _ = receiveCallback(url)
+            return
+        }
+        if LoginNavigation.trusted(url) {
             if navigationAction.targetFrame == nil {
                 decisionHandler(.cancel)
                 webView.load(navigationAction.request)
@@ -224,22 +236,34 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
     }
 
     func submit(_ value: String) {
-        guard let start = started, let url = URL(string: value), LoginNavigation.callback(url, for: start) else {
-            failure = "回调与本窗口的地址或授权状态不符。"; return
+        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines), encodingInvalidCharacters: false),
+              receiveCallback(url) else {
+            failure = "回调与本窗口的地址或授权状态不符。"
+            return
         }
-        // Deliver only the exact loopback callback of this authorization. No
-        // external navigation, proxy forwarding or persistent browser cache.
-        let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [:]
-        config.timeoutIntervalForRequest = 8
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        Task {
-            defer { session.invalidateAndCancel() }
-            do {
-                _ = try await session.data(from: url)
-                Journal.shared.add("login-callback", profile: item.id)
-            }
-            catch { if self.started == start { failure = "本机回调提交失败，请重新授权。" } }
+    }
+
+    private func receiveCallback(_ url: URL) -> Bool {
+        guard let start = started, let control, LoginNavigation.callback(url, for: start) else { return false }
+        // Never load the plain HTTP page in WebKit. Deliver once to the
+        // matching helper and wait for its identity check before reporting success.
+        started = nil
+        hasLink = false
+        web?.navigationDelegate = nil
+        web?.stopLoading()
+        web = nil
+        host = ""
+        failure = nil
+        deadline = nil
+        do {
+            try control.sendCallback(url)
+            status = "已收到回调，正在核对登录账号…"
+            Journal.shared.add("login-callback", profile: item.id)
+            return true
+        } catch {
+            stop()
+            failure = "本机回调未能提交，请重新授权。"
+            return false
         }
     }
 
@@ -261,13 +285,6 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
             failure = nil
             status = "已复制到本机。\(seconds) 秒后清除，期间新复制的内容会保留。"
         } catch { failure = error.localizedDescription }
-    }
-}
-
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }
 

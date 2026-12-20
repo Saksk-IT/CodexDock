@@ -181,6 +181,13 @@ final class JobControl: @unchecked Sendable {
         file = handle
     }
 
+    func sendCallback(_ url: URL) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled, let file else { throw CancellationError() }
+        try file.write(contentsOf: Data((url.absoluteString + "\n").utf8))
+    }
+
     func cancel() {
         lock.lock()
         defer { lock.unlock() }

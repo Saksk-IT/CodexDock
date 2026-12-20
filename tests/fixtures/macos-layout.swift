@@ -97,6 +97,8 @@ enum LayoutTest {
               let callback = URL(string: "http://localhost:1455/auth/callback?state=sample&code=test"),
               LoginNavigation.callback(callback, for: start),
               !LoginNavigation.callback(URL(string: callback.absoluteString + "&state=sample")!, for: start),
+              !LoginNavigation.callback(URL(string: callback.absoluteString + "&error=denied")!, for: start),
+              !LoginNavigation.callback(URL(string: callback.absoluteString + "&code=more")!, for: start),
               !LoginNavigation.callback(URL(string: "http://localhost:1457/auth/callback?state=sample&code=test")!, for: start),
               !LoginNavigation.trusted(URL(string: "https://auth.openai.com.example.invalid/")!)
         else { throw LaunchError(message: "授权回调隔离异常") }
@@ -259,6 +261,38 @@ enum LayoutTest {
             throw LaunchError(message: "更新回滚失败")
         }
         try verifyReplacement(in: root, key: key)
+    }
+
+    static func verifyCallbacks() async throws {
+        let listener = LoginCallbacks(ports: [.any])
+        let first = JobControl(), second = JobControl()
+        defer { listener.remove(first); listener.remove(second) }
+        var received = [String]()
+        func route(_ url: URL, _ name: String) -> Bool {
+            guard LoginNavigation.queries(url, "state") == name, !received.contains(name) else { return false }
+            received.append(name)
+            return true
+        }
+        let port = try await listener.register(first) { route($0, "first") }
+        guard try await listener.register(second, accept: { route($0, "second") }) == port else {
+            throw LaunchError(message: "未共享回调端口")
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 4
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        func send(_ state: String) async throws -> Int {
+            let url = URL(string: "http://127.0.0.1:\(port)/auth/callback?state=\(state)&code=fixture")!
+            let (_, response) = try await session.data(from: url)
+            return (response as? HTTPURLResponse)?.statusCode ?? -1
+        }
+        guard try await send("other") == 400, try await send("second") == 200,
+              try await send("second") == 400 else { throw LaunchError(message: "回调未正确隔离") }
+        listener.remove(second)
+        guard try await send("first") == 200, received == ["second", "first"] else {
+            throw LaunchError(message: "关闭第二个授权窗口影响了第一个窗口")
+        }
     }
 
     static func verifyQueue(_ info: Account) async throws {
@@ -516,6 +550,7 @@ enum LayoutTest {
             workspace.state = Snapshot(instances: [a, b], desktop: app, desktopError: nil,
                 cli: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                 cliError: nil, models: [], efforts: ["medium"], library: [linked, spare])
+            try await verifyCallbacks()
             try verifyManagement(live: a, idle: b, state: workspace.state)
             guard workspace.active.map(\.id) == ["a","b"], workspace.pool.map(\.id) == ["second"],
                   workspace.refreshTargets.map(\.id) == ["a","second"], workspace.related(linked)?.id == a.id,

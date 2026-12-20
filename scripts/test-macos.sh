@@ -108,6 +108,15 @@ printf '{"id":"%s","name":"测试 B","options":{"proxy":"localhost:7711"}}' "$b"
 r=json.load(sys.stdin)
 assert r["limits"]["week"]==86.5 and r["limits"]["short"]==100
 assert r["limits"]["credits"]==1 and r["daily"][0]["tokens"]==1024'
+# A quota job may coexist with a read-only session query.
+python3 - "$runtime" "$b" <<'PY'
+import fcntl, json, os, pathlib, subprocess, sys
+exe, profile = sys.argv[1:]
+with (pathlib.Path(os.environ["EXPECTED_HOME"]) / ".dock-job").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    assert subprocess.run([exe, "account", profile], capture_output=True).returncode != 0
+    assert json.loads(subprocess.check_output([exe, "threads", profile], input=b"{}"))["threads"]
+PY
 echo '{}' | "$runtime" threads "$b" | python3 -c 'import json,sys
 r=json.load(sys.stdin)
 assert len(r["threads"])==1 and "secret" not in r["threads"][0]
@@ -235,6 +244,33 @@ assert not config["allow-lan"] and config["mixed-port"] == 30303 and config["rul
 assert config["proxies"][0]["name"] == "dock-node"
 call("batch", ids=ids, action="setProxy",value="node:"+ids[0])
 assert call("list")["library"][0]["options"]["proxy"].startswith("node:")
+PY
+# Two isolated PKCE attempts. Neither reaches a remote login service.
+python3 - "$runtime" "$a" "$b" <<'PY'
+import json, os, subprocess, sys, urllib.parse as url
+exe, a, b = sys.argv[1:]
+def start(profile):
+    child = subprocess.Popen([exe, "web-login", profile], env=dict(os.environ, CODEXDOCK_JOB="1"),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    child.stdin.write('{"callbackPort":1455}\n')
+    child.stdin.flush()
+    return child
+with start(a) as first, start(b) as second:
+    def link(child):
+        target = url.urlparse(json.loads(child.stdout.readline())["browser"])
+        assert target.hostname == "auth.openai.com"
+        params = url.parse_qs(target.query)
+        assert params["redirect_uri"] == ["http://127.0.0.1:1455/auth/callback"]
+        assert params["code_challenge_method"] == ["S256"] and "code_verifier" not in params
+        return params
+    one, two = link(first), link(second)
+    assert one["state"] != two["state"] and one["code_challenge"] != two["code_challenge"]
+    second.stdin.write(one["redirect_uri"][0] + "?error=denied&state=" + one["state"][0] + "\n")
+    second.stdin.flush()
+    assert second.wait(timeout=8) != 0 and first.poll() is None
+    assert one["state"][0] not in second.stderr.read()
+    first.stdin.close()
+    assert first.wait(timeout=8) != 0
 PY
 python3 - "$runtime" "$b" <<'PY'
 import json, pathlib, os, subprocess, sys

@@ -49,6 +49,7 @@ impl Entry {
             state: Zeroizing::new(state),
         })
     }
+    #[cfg(windows)]
     pub(super) fn is_destination(&self, url: &str) -> bool {
         url.split_once('?')
             .is_some_and(|(base, _)| base == self.redirect)

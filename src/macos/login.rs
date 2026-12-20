@@ -1,11 +1,17 @@
 //! Keep the current session usable on cancellation, wrong-account sign-in
-//! and partial OAuth callbacks. The CLI owns PKCE and the loopback listener.
+//! and partial OAuth callbacks. Each window owns a separate verifier and
+//! temporary home. Only the loopback listener is shared by the native UI.
+#[path = "../auth/callback.rs"]
+mod callback;
+#[path = "../auth/oauth.rs"]
+mod oauth;
 use super::{
     service,
     storage::{self, Options},
     transfer,
 };
 use anyhow::{ensure, Context, Result};
+use callback::Entry;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -18,6 +24,52 @@ impl Drop for Pending {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn browser_login(home: &Path, options: &Options, port: u64) -> Result<()> {
+    use std::io::{BufRead, Read, Write};
+    use zeroize::Zeroizing;
+    ensure!(matches!(port, 1455 | 1457), "无效的本机授权端口");
+    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+    let verifier = oauth::random()?;
+    let entry = oauth::entry(&redirect, &verifier)?;
+    println!("{}", json!({"browser":entry.url.as_str()}));
+    std::io::stdout().flush()?;
+
+    // The GUI sends one validated callback via this attempt's private pipe.
+    // EOF cancels the operation. Never echo the URL or raw endpoint errors.
+    let mut poll = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll points to one initialized descriptor for the lifetime of the call.
+    ensure!(
+        unsafe { libc::poll(&mut poll, 1, 300_000) } == 1,
+        "授权超时，请重试"
+    );
+    let mut line = Zeroizing::new(String::new());
+    let size = std::io::stdin().lock().take(16_386).read_line(&mut line)?;
+    ensure!(
+        size > 0 && size < 16_386 && line.ends_with('\n'),
+        "授权已取消或回调过长"
+    );
+    let callback = entry.callback(&line)?;
+    let code = callback.code.context("授权已取消或失败")?;
+    let proxy = match options.background_route() {
+        "" => None,
+        "direct" => Some("direct".to_owned()),
+        route => Some(format!("http://{}", super::settings::endpoint(route)?)),
+    };
+    let tokens = oauth::exchange(proxy.as_deref(), &redirect, &verifier, &code)?;
+    // A cancelled exchange must never reach the live profile.
+    // SAFETY: the descriptor is still valid and no other reader has started.
+    ensure!(unsafe { libc::poll(&mut poll, 1, 0) } == 0, "授权已取消");
+    let mut auth = super::records::info(&tokens)?
+        .auth
+        .context("未收到完整的登录信息")?;
+    auth["last_refresh"] = json!(chrono::Utc::now().to_rfc3339());
+    storage::write_private(&home.join("auth.json"), &serde_json::to_vec(&auth)?, 0o600)
 }
 
 pub(super) fn authorize(
@@ -54,7 +106,13 @@ pub(super) fn authorize(
         b"cli_auth_credentials_store = \"file\"\n",
         0o600,
     )?;
-    let mut user = service::run("authorize", cli, &pending.0, options, json!({}))?;
+    let action = if let Some(port) = input["callbackPort"].as_u64() {
+        browser_login(&pending.0, &options, port)?;
+        "account"
+    } else {
+        "authorize"
+    };
+    let mut user = service::run(action, cli, &pending.0, options, json!({}))?;
     let proof = transfer::binding(&pending.0)?.context("未能确认文件登录，已保留原登录")?;
     ensure!(
         input["expectedKey"].is_null()
