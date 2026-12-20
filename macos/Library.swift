@@ -203,23 +203,51 @@ struct EmailImportView: View {
     let imported: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @State private var withSecrets = false
+    @State private var contacts: [ImportedCredential] = []
     @State private var problem: String?
     @FocusState private var focused: Bool
 
     var body: some View {
-        let count = text.split(whereSeparator: \.isNewline).filter {
+        let count = withSecrets ? contacts.count : text.split(whereSeparator: \.isNewline).filter {
             !$0.trimmingCharacters(in: .whitespaces).isEmpty
         }.count
         VStack(alignment: .leading, spacing: 12) {
             Text("导入邮箱清单").font(.title2.bold())
-            Text("每行一个邮箱，重复项会自动跳过。只添加账号，不创建实例，请勿填写密码或验证码。")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $text)
-                .font(.body.monospaced()).autocorrectionDisabled().scrollContentBackground(.hidden)
-                .focused($focused).accessibilityLabel("邮箱清单")
-                .frame(height: 180).padding(6).background(.background, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
-                .onChange(of: text) { problem = nil }
+            Picker("清单类型", selection: $withSecrets) {
+                Text("仅邮箱").tag(false)
+                Text("邮箱、密码和 2FA").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+                .onChange(of: withSecrets) { text = ""; contacts = []; problem = nil; focused = !withSecrets }
+            if withSecrets {
+                Text("每行填写 邮箱----密码----2FA密钥，使用四个半角连字符分隔，无需取件链接。密钥应为 Base32 格式。")
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("仅预览邮箱。确认后将密码和密钥存入这台 Mac 的钥匙串。重复邮箱只补全缺失字段，冲突时停止。请自行清理原剪贴板。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("从剪贴板粘贴清单", systemImage: "doc.on.clipboard") {
+                    contacts = []
+                    do {
+                        contacts = try ImportedCredential.parseList(NSPasteboard.general.string(forType: .string) ?? "")
+                        problem = nil
+                    } catch { problem = error.localizedDescription }
+                }.keyboardShortcut("v")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(contacts, id: \.email) { row in
+                            Label(row.email, systemImage: "lock.fill").lineLimit(1)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 110)
+            } else {
+                Text("每行一个邮箱，重复项会自动跳过。如需同时导入密码和密钥，请在上方选择“邮箱、密码和 2FA”。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $text)
+                    .font(.body.monospaced()).autocorrectionDisabled().scrollContentBackground(.hidden)
+                    .focused($focused).accessibilityLabel("邮箱清单")
+                    .frame(height: 180).padding(6).background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
+                    .onChange(of: text) { problem = nil }
+            }
             if let problem {
                 Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
@@ -229,19 +257,24 @@ struct EmailImportView: View {
                 Spacer()
                 if workspace.busy { ProgressView().controlSize(.small) }
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("添加账号") { submit() }.keyboardShortcut(.defaultAction)
+                Button(withSecrets ? "添加并保存到钥匙串" : "添加账号") { submit() }.keyboardShortcut(.defaultAction)
                     .disabled(!(1...500).contains(count))
             }
         }
         .padding(24).frame(width: 470).disabled(workspace.busy)
         .interactiveDismissDisabled(workspace.busy)
         .onAppear { focused = true }
+        .onDisappear { contacts = []; text = "" }
     }
 
     private func submit() {
         do {
-            let input = try JSONEncoder().encode(["text": text])
-            workspace.run(["contacts"], input: input) { message in
+            let emails = withSecrets ? contacts.map(\.email).joined(separator: "\n") : text
+            guard !emails.contains("----") else {
+                throw LaunchError(message: "请改用“邮箱、密码和 2FA”安全导入。")
+            }
+            let input = try JSONEncoder().encode(["text": emails])
+            workspace.run(["contacts"], input: input, contacts: withSecrets ? contacts : []) { message in
                 if let message {
                     problem = message
                 } else {

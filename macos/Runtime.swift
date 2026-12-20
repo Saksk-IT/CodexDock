@@ -168,25 +168,6 @@ struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-private struct ImportedCredential: Decodable {
-    let id: String
-    let email: String
-    let password: String?
-    let seed: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, email
-        case password = "account_password"
-        case seed = "two_factor_secret"
-    }
-}
-
-private struct CredentialRestoreResult {
-    var accounts = 0
-    var passwords = 0
-    var seeds = 0
-}
-
 // Keep stdin open while a job is running. Rust owns and reaps the CLI child.
 final class JobControl: @unchecked Sendable {
     private let lock = NSLock()
@@ -491,60 +472,7 @@ final class Workspace: ObservableObject {
         return result
     }
 
-    private func restoreImportedCredentials(_ data: Data) throws -> CredentialRestoreResult {
-        let rows = try JSONDecoder().decode([ImportedCredential].self, from: data)
-        var changes = [(email: String, old: LoginFields?, new: LoginFields, password: Bool, seed: Bool)]()
-        for row in rows {
-            guard row.email.contains("@"), row.email.count <= 320 else {
-                throw LaunchError(message: "导入文件中的账号邮箱无效。")
-            }
-            guard (row.password?.count ?? 0) <= 4096,
-                  (row.seed?.count ?? 0) <= 1024,
-                  !(row.password ?? "").contains("\0"),
-                  !(row.seed ?? "").contains("\0") else {
-                throw LaunchError(message: "导入文件中的密码或 2FA 密钥过长。")
-            }
-            let old = try LoginFields.load(row.email)
-            var fields = old ?? LoginFields()
-            var passwordChanged = false
-            var seedChanged = false
-            if let password = row.password, !password.isEmpty {
-                if !fields.password.isEmpty && fields.password != password {
-                    throw LaunchError(message: "账号 \(row.email) 的密码与本机钥匙串不一致，已保留本机资料，请先处理冲突后重试。")
-                }
-                if fields.password.isEmpty { fields.password = password; passwordChanged = true }
-            }
-            if let seed = row.seed, !seed.isEmpty {
-                if !fields.seed.isEmpty && fields.seed != seed {
-                    throw LaunchError(message: "账号 \(row.email) 的 2FA 密钥与本机钥匙串不一致，已保留本机资料，请先处理冲突后重试。")
-                }
-                if fields.seed.isEmpty { fields.seed = seed; seedChanged = true }
-            }
-            if passwordChanged || seedChanged {
-                changes.append((row.email, old: old, new: fields, password: passwordChanged, seed: seedChanged))
-            }
-        }
-        var saved = [(String, LoginFields?)]()
-        do {
-            for change in changes {
-                try change.new.saveImported(change.email)
-                saved.append((change.email, change.old))
-            }
-        } catch {
-            for (email, old) in saved {
-                try? old?.saveImported(email)
-                if old == nil { try? LoginFields().saveImported(email) }
-            }
-            throw LaunchError(message: "账号列表已导入，但密码或 2FA 未能完整保存。请解锁钥匙串后重新导入同一文件补全。")
-        }
-        return changes.reduce(into: CredentialRestoreResult()) { result, change in
-            result.accounts += 1
-            if change.password { result.passwords += 1 }
-            if change.seed { result.seeds += 1 }
-        }
-    }
-
-    func run(_ arguments: [String] = [], input: Data? = nil, completion: ((String?) -> Void)? = nil) {
+    func run(_ arguments: [String] = [], input: Data? = nil, contacts: [ImportedCredential] = [], completion: ((String?) -> Void)? = nil) {
         guard !busy else {
             if arguments.isEmpty {
                 reloadPending = true
@@ -559,19 +487,18 @@ final class Workspace: ObservableObject {
         Task {
             defer { finishOperation() }
             do {
-                let (result, snapshot) = try await Task.detached(priority: .userInitiated) {
+                let (result, snapshot, credentialRestore) = try await Task.detached(priority: .userInitiated) {
+                    var credentials = try CredentialImport(contacts)
                     let result = arguments.isEmpty ? Data() : try Runtime.call(arguments, input: input)
-                    return (result, try Runtime.read())
+                    if arguments.first == "import" {
+                        struct Response: Decodable { let credentials: [ImportedCredential] }
+                        credentials = try CredentialImport(JSONDecoder().decode(Response.self, from: result).credentials)
+                    }
+                    let restored = try credentials.save()
+                    return (result, try Runtime.read(), restored)
                 }.value
                 let previous = state
                 state = snapshot
-                var credentialRestore = CredentialRestoreResult()
-                if arguments.first == "import" {
-                    let data = try JSONSerialization.jsonObject(with: result) as? [String: Any]
-                    if let values = data?["credentials"] {
-                        credentialRestore = try restoreImportedCredentials(JSONSerialization.data(withJSONObject: values))
-                    }
-                }
                 if let event = Activity.terminal(arguments, in: snapshot) { record(event) }
                 let prior = Dictionary(uniqueKeysWithValues: (previous?.records ?? []).map { ($0.id, $0) })
                 for item in snapshot.records {
@@ -637,7 +564,7 @@ final class Workspace: ObservableObject {
                             enqueue(snapshot.library.filter { ids.contains($0.id) && $0.hasLogin })
                         }
                     }
-                    if action == "import", credentialRestore.accounts > 0 {
+                    if credentialRestore.accounts > 0 {
                         var details = [String]()
                         if credentialRestore.passwords > 0 { details.append("密码 \(credentialRestore.passwords) 个") }
                         if credentialRestore.seeds > 0 { details.append("2FA 密钥 \(credentialRestore.seeds) 个") }
@@ -690,6 +617,7 @@ final class Workspace: ObservableObject {
                 completion?(nil)
             } catch {
                 if state == nil { initialLoadFailed = true }
+                if arguments.first == "import" || arguments.first == "contacts" { reloadPending = true }
                 if let event = Activity.terminal(arguments, in: state, failure: "终端操作未完成，请检查客户端和项目目录。") {
                     record(event)
                 }

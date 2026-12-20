@@ -63,6 +63,29 @@ enum LayoutTest {
     }
 
     static func verifyManagement(live: Instance, idle: Instance, state: Snapshot?) throws {
+        let seed = "JBSWY3DPEHPK3PXP"
+        let first = "First@example.invalid---- pass ! ----" + seed
+        let rows = try ImportedCredential.parseList("\u{feff}" + first + "\r\n\n" + first + "\n" + "next@example.invalid----test----" + seed)
+        guard rows.count == 2, rows[0].email == "first@example.invalid", rows[0].password == " pass ! ",
+              rows[1].seed == seed else { throw LaunchError(message: "账号清单未正确解析") }
+        for invalid in [first + "----extra", first + "\n" + first.replacingOccurrences(of: " pass ! ", with: "other"),
+                        "mail@example.invalid----test----123456", "a@example.invalid----p", String(repeating: first + "\n", count: 501)] {
+            guard (try? ImportedCredential.parseList(invalid)) == nil else { throw LaunchError(message: "清单应拒绝错误记录") }
+        }
+        var saved = [String: LoginFields]()
+        let changes = try CredentialImport(rows) { saved[$0] }
+        let failed = try? changes.save { fields, email in
+            if email == rows[1].email { throw LaunchError(message: "fixture") }
+            saved[email] = fields.password.isEmpty ? nil : fields
+        }
+        guard failed == nil, saved.isEmpty else { throw LaunchError(message: "钥匙串写入失败未回滚") }
+        saved[rows[0].email] = LoginFields(password: " pass ! ")
+        let summary = try CredentialImport(rows) { saved[$0] }.save { saved[$1] = $0 }
+        guard summary.accounts == 2, summary.passwords == 1, summary.seeds == 2,
+              saved[rows[0].email]?.seed == seed,
+              (try? CredentialImport(rows) { _ in LoginFields(password: "conflict") }) == nil else {
+            throw LaunchError(message: "私密字段合并异常")
+        }
         let fields = LoginFields(seed: "gezdgnbv gy3tqojq gezdgnbv gy3tqojq")
         for (seconds, expected) in [(59.0,"287082"),(1111111109.0,"081804"),(1234567890.0,"005924")] {
             guard try fields.code(at: Date(timeIntervalSince1970: seconds)) == expected else {
