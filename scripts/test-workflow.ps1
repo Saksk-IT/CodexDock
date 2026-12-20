@@ -125,3 +125,7 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[switch]$Allow
         Remove-Item -LiteralPath $real -Recurse -Force
     }
 }
+
+# The last expected build failure leaves LASTEXITCODE at 1. Report success to
+# the Actions PowerShell wrapper only after every assertion and cleanup passed.
+exit 0
