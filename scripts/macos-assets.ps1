@@ -63,7 +63,7 @@ function Get-DockMacBuild([string]$Version,[string]$Commit,[int]$WaitSeconds=0) 
     return $dir
 }
 
-function Get-DockMacAssets([string]$Directory,[string]$Version) {
+function Get-DockMacAssets([string]$Directory,[string]$Version,[switch]$RequireKey) {
     if (!$Directory -or (Get-Item -LiteralPath $Directory -Force).LinkType) { throw 'Mac 构建目录无效' }
     foreach ($suffix in 'dmg','zip') {
         $name = "CodexDock-macos-arm64-$Version.$suffix"
@@ -91,6 +91,15 @@ function Get-DockMacAssets([string]$Directory,[string]$Version) {
         } else {
             $app = [IO.Compression.ZipFile]::OpenRead($path)
             try {
+                if ($RequireKey) {
+                    $entry = $app.GetEntry('CodexDock.app/Contents/Resources/update.pub')
+                    if (!$entry -or $entry.Length -gt 128) { throw '缺少 Mac 更新公钥' }
+                    $reader = [IO.StreamReader]::new($entry.Open())
+                    try {
+                        $public = [IO.File]::ReadAllText((Join-Path $DockRoot 'assets/update.pub')).Trim()
+                        if ($reader.ReadToEnd().Trim() -cne $public) { throw 'Mac 更新公钥不匹配' }
+                    } finally { $reader.Dispose() }
+                }
                 foreach ($entry in 'MacOS/CodexDock','Helpers/codexdock') {
                     $exe = $app.GetEntry("CodexDock.app/Contents/$entry")
                     if (!$exe -or $exe.Length -lt 32) { throw "缺少 Mac 可执行文件 $entry" }
@@ -109,7 +118,7 @@ function Get-DockMacAssets([string]$Directory,[string]$Version) {
 
 function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0) {
     $dir = Get-DockMacBuild $Record.version $Record.commit $WaitSeconds
-    $assets = @(Get-DockMacAssets $dir $Record.version)
+    $assets = @(Get-DockMacAssets $dir $Record.version -RequireKey:([bool]$Record.macSigned))
     if ($assets.Count -ne 4) { throw 'Mac 安装包不完整' }
     $identities = ($assets.Digest -join ',')
     if ($Record.macDigests -and $Record.macDigests -cne $identities) {

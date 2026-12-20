@@ -81,7 +81,7 @@ catch { if ($_.Exception.Message -notmatch '归档缺少') { throw } }
 Expand-DockMacBuild $zip $out '1.0.0' $digest
 if (@(Get-ChildItem -LiteralPath $out -File).Count -ne 4) { throw 'incomplete Mac package' }
 Write-Host 'PASS Mac artifact provenance checks and exact four-file extraction'
-function New-DockMacFixture([string]$Path,[int]$Cpu) {
+function New-DockMacFixture([string]$Path,[int]$Cpu,[string]$Public) {
     [IO.Directory]::CreateDirectory($Path) | Out-Null
     $prefix = Join-Path $Path 'CodexDock-macos-arm64-1.0.0'
     $disk = [byte[]]::new(1024)
@@ -89,6 +89,10 @@ function New-DockMacFixture([string]$Path,[int]$Cpu) {
     [IO.File]::WriteAllBytes("$prefix.dmg",$disk)
     $app = [IO.Compression.ZipFile]::Open("$prefix.zip",'Create')
     try {
+        if ($Public) {
+            $writer = [IO.StreamWriter]::new($app.CreateEntry('CodexDock.app/Contents/Resources/update.pub').Open())
+            try { $writer.Write($Public) } finally { $writer.Dispose() }
+        }
         foreach ($entry in 'MacOS/CodexDock','Helpers/codexdock') {
             $writer = [IO.BinaryWriter]::new($app.CreateEntry("CodexDock.app/Contents/$entry").Open())
             try {
@@ -109,6 +113,30 @@ try { Get-DockMacAssets "$folder/intel" '1.0.0' | Out-Null; throw 'accepted Inte
 catch { if ($_.Exception.Message -notmatch '架构不符') { throw } }
 New-DockMacFixture "$folder/arm" 16777228
 if (@(Get-DockMacAssets "$folder/arm" '1.0.0').Count -ne 4) { throw 'rejected arm64' }
+try { Get-DockMacAssets "$folder/arm" '1.0.0' -RequireKey | Out-Null; throw 'accepted missing key' }
+catch { if ($_.Exception.Message -notmatch '缺少 Mac 更新公钥') { throw } }
+New-DockMacFixture "$folder/wrong-key" 16777228 'mismatched'
+try { Get-DockMacAssets "$folder/wrong-key" '1.0.0' -RequireKey | Out-Null; throw 'accepted wrong key' }
+catch { if ($_.Exception.Message -notmatch 'Mac 更新公钥不匹配') { throw } }
+New-DockMacFixture "$folder/key" 16777228 (Get-Content -LiteralPath "$DockRoot/assets/update.pub" -Raw)
+& {
+    function Get-DockMacBuild { return "$folder/key" }
+    $calls = [Collections.Generic.List[string]]::new()
+    function Invoke-DockCargo {
+        $calls.Add($args[5])
+        if ($args[5] -eq 'sign-mac') {
+            [IO.File]::WriteAllBytes((Join-Path $args[6] "CodexDock-macos-arm64-$($args[7]).zip.sig"), [byte[]]::new(64))
+        }
+    }
+    $receipt = [pscustomobject]@{version='1.0.0';commit=('a'*40);macSigned=$true}
+    $first = @(Get-DockReleaseMacAssets $receipt)
+    $second = @(Get-DockReleaseMacAssets $receipt)
+    if ($first.Count -ne 5 -or $second.Count -ne 5 -or $first[4].Size -ne 64 -or
+        ($first.Digest -join ',') -ne ($second.Digest -join ',') -or ($calls -join ',') -ne 'sign-mac,verify-mac') {
+        throw 'Mac signature not created once and reused'
+    }
+}
+Write-Host 'PASS Mac updater public key and signed asset retry'
 [IO.File]::AppendAllText("$folder/arm/CodexDock-macos-arm64-1.0.0.dmg",'changed')
 try { Get-DockMacAssets "$folder/arm" '1.0.0' | Out-Null; throw 'accepted mismatched DMG' }
 catch { if ($_.Exception.Message -notmatch '摘要不符') { throw } }

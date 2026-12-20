@@ -99,11 +99,20 @@ struct MacUpdate {
     // Re-read the installed bundle on disk. A second running copy may have
     // updated it already. Always exchange within the same volume, never unlink it.
     func install(current: String) throws {
-        let fm = FileManager.default
         let app = Bundle.main.bundleURL
-        guard Self.validLocation(app), version.compare(current, options: .numeric) == .orderedDescending else {
+        guard Self.validLocation(app) else {
             throw LaunchError(message: "请将 CodexDock 放在可写的“应用程序”目录，或手动替换应用。")
         }
+        let backup = try replace(app, current: current)
+        // If Trash is unavailable, retain the old copy in the private sibling directory.
+        try? FileManager.default.trashItem(at: backup, resultingItemURL: nil)
+    }
+
+    func replace(_ app: URL, current: String) throws -> URL {
+        guard Release.valid(current), version.compare(current, options: .numeric) == .orderedDescending else {
+            throw LaunchError(message: "已安装相同或更新版本，已停止替换。")
+        }
+        let fm = FileManager.default
         let parent = app.deletingLastPathComponent()
         let stage = parent.appendingPathComponent(".codexdock-update-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -120,9 +129,7 @@ struct MacUpdate {
             exchanged = false
             throw error
         }
-        // An existing application is recoverable in Trash. If moving it is
-        // unavailable, keep the previous copy in the private sibling directory.
         try? fm.removeItem(at: stage.appendingPathComponent("update.zip"))
-        try? fm.trashItem(at: stage, resultingItemURL: nil)
+        return stage
     }
 }

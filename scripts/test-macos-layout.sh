@@ -20,4 +20,4 @@ plutil -replace CFBundleIdentifier -string io.github.saksk-it.CodexDock.layout "
 xcrun swiftc -parse-as-library -D LAYOUT_TEST -warnings-as-errors -target arm64-apple-macosx14.0 \
     macos/*.swift tests/fixtures/macos-layout.swift -o "$contents/MacOS/CodexDock"
 codesign --force --sign - --timestamp=none "$app"
-"$contents/MacOS/CodexDock"
+CODEXDOCK_TEST_PACKAGE="$PWD/$archive" "$contents/MacOS/CodexDock"

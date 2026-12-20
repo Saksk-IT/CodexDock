@@ -98,6 +98,7 @@ function New-DockVersion([string]$Requested) {
         if (!$lines.Count) { $lines = @("- 更新 Windows x64 免安装版至 $Requested。") }
         $changes[$path] = (@("## CodexDock $Requested",'') + $lines + @(
             '',"Mac · Apple Silicon 请选择 CodexDock-macos-arm64-$Requested.dmg 或 ZIP 并核对同名 SHA-256 文件。默认采用 ad hoc 签名，未经 Apple 公证。",
+            '',"Mac 0.5.7 起可在关于与更新中下载并验签，退出时安装。ZIP 的 .sig 文件供工作台自动验证。更早版本需先手动替换应用。",
             '',"Windows x64 可在设置中检查更新，或下载 CodexDock-windows-x86_64-$Requested.exe，退出旧版后替换。",'')) -join [char]10
         Assert-DockPublic $changes[$path]
     }

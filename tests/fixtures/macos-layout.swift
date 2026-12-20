@@ -148,6 +148,58 @@ enum LayoutTest {
         guard try archive.read().isEmpty else { throw LaunchError(message: "未清除临时存档") }
     }
 
+    // Use disposable copies of this native build. Keep the production app, release
+    // key and user data out of the fixture. Only the test copies are re-signed.
+    static func verifyReplacement(in folder: URL, key: Curve25519.Signing.PrivateKey) throws {
+        guard let source = ProcessInfo.processInfo.environment["CODEXDOCK_TEST_PACKAGE"] else {
+            throw LaunchError(message: "缺少 Apple Silicon 测试包")
+        }
+        let fm = FileManager.default
+        let home = folder.appendingPathComponent("临时 工作目录")
+        try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        func run(_ path: String, _ args: [String]) throws {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: path)
+            task.arguments = args
+            task.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path, "CFFIXED_USER_HOME": home.path]
+            try task.run()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0 else { throw LaunchError(message: "临时升级测试失败 \(task.terminationStatus)") }
+        }
+        let app = home.appendingPathComponent("CodexDock.app")
+        let bundle = home.appendingPathComponent("fixture.zip")
+        let signer = key.publicKey.rawRepresentation
+        try run("/usr/bin/ditto", ["-x", "-k", source, home.path])
+        try signer.base64EncodedData().write(to: app.appendingPathComponent("Contents/Resources/update.pub"))
+        func stamp(_ version: String) throws {
+            for field in ["CFBundleVersion", "CFBundleShortVersionString"] {
+                try run("/usr/bin/plutil", ["-replace", field, "-string", version, app.appendingPathComponent("Contents/Info.plist").path])
+            }
+            try run("/usr/bin/codesign", ["--force", "--options", "runtime", "--sign", "-", "--timestamp=none", app.path])
+        }
+        try stamp("1.2.3")
+        try run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app.path, bundle.path])
+        try stamp("1.2.2")
+        let zip = try Data(contentsOf: bundle)
+        let hash = SHA256.hash(data: zip).map { String(format: "%02x", $0) }.joined()
+        let message = Data("CodexDock-macos-arm64\n1.2.3\n\(zip.count)\n\(hash)\n".utf8)
+        let checksum = Data("\(hash)  CodexDock-macos-arm64-1.2.3.zip\n".utf8)
+        let update = try MacUpdate(version: "1.2.3", current: "1.2.2", zip: zip, checksum: checksum,
+                                   signature: key.signature(for: message), key: signer)
+        guard (try? update.replace(app, current: "1.2.1")) == nil else {
+            throw LaunchError(message: "安装时未核对磁盘上的版本")
+        }
+        let backup = try update.replace(app, current: "1.2.2").appendingPathComponent("CodexDock.app")
+        try MacUpdate.validate(backup, version: "1.2.2", key: signer)
+        try MacUpdate.validate(app, version: "1.2.3", key: signer)
+        let ui = app.appendingPathComponent("Contents/MacOS/CodexDock")
+        try run(ui.path, ["--smoke-test"])
+        try MacUpdate.exchange(app, backup)
+        try MacUpdate.validate(app, version: "1.2.2", key: signer)
+        try run(ui.path, ["--smoke-test"])
+        print("Verified signed Apple Silicon replacement, startup and restoration")
+    }
+
     static func verifyUpdater() throws {
         let key = Curve25519.Signing.PrivateKey()
         let signer = key.publicKey.rawRepresentation
@@ -183,6 +235,7 @@ enum LayoutTest {
         guard fm.fileExists(atPath: staged.appendingPathComponent("synthetic").path) else {
             throw LaunchError(message: "更新回滚失败")
         }
+        try verifyReplacement(in: root, key: key)
     }
 
     static func verifyQueue(_ info: Account) async throws {
