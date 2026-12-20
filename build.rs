@@ -41,6 +41,9 @@ fn embed_webview_loader() {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=assets/CodexDock.ico");
     fs::copy("assets/CodexDock.ico", dir.join("dock.ico")).unwrap();

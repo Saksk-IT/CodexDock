@@ -19,4 +19,4 @@ CodexDock 移植并改编了 jlcodes99 及贡献者的 [Cockpit Tools](https://g
 
 [Mihomo](https://github.com/MetaCubeX/mihomo/tree/v1.19.33) 由 MetaCubeX 及贡献者开发。CodexDock 的发布程序不含 Mihomo。用户可按需从[上游发布页](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.33)下载安装，或选择官方 ZIP 安装。独立运行的内核遵循[上游许可证](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/LICENSE)。
 
-CodexDock 使用 Win32 和 Direct2D 实现桌面界面，独立维护本地账号库与实例绑定。原项目和 OpenAI 均未参与此版本的发布。
+Windows 版使用 Win32 和 Direct2D 实现桌面界面，独立维护本地账号库与实例绑定。macOS 版使用 SwiftUI 和 Rust，复用启动环境、主进程识别和任务目录检查。应用包识别、签名要求和项目链接参考 [OpenAI Codex 的 macOS 启动逻辑](https://github.com/openai/codex/blob/main/codex-rs/cli/src/desktop_app/mac.rs)。macOS 包不含 WebView2、Mihomo 或 OpenAI 客户端。原项目和 OpenAI 均未参与此版本的发布。

@@ -1,0 +1,222 @@
+use super::*;
+use std::{
+    fs,
+    os::unix::fs::{symlink, PermissionsExt},
+};
+
+pub(super) struct Sandbox(pub PathBuf);
+
+impl Sandbox {
+    pub fn new() -> Self {
+        let root = env::temp_dir().join(format!("codexdock 工作台 {}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        Self(root.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn independent_homes_survive_rename_and_cli_can_use_project_paths() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let a = store.save(None, "A", Some(tmp.0.clone()))?;
+    let b = store.save(None, "B", None)?;
+    let (home, work) = store.prepare(store.get(a)?)?;
+    assert!(home.starts_with(
+        tmp.0
+            .join("Library/Application Support/CodexDock/instances")
+    ));
+    assert_eq!(work, tmp.0);
+    assert_eq!(home.metadata()?.permissions().mode() & 0o777, 0o700);
+    let marker = "skydive/tasks/account/scope";
+    for (i, value) in [(a, "one"), (b, "two")] {
+        let (dir, _) = store.prepare(store.get(i)?)?;
+        fs::create_dir_all(dir.join(marker))?;
+        fs::write(dir.join(marker).join("primary.sqlite3"), value)?;
+    }
+    store.save(Some(a), "../renamed", Some(work.clone()))?;
+    assert!(store.save(None, "B", None).is_err());
+    assert!(store.save(None, "C", Some(PathBuf::from("."))).is_err());
+    drop(store);
+    let store = Store::open(&tmp.0)?;
+    let (reopened, _) = store.prepare(store.get(a)?)?;
+    assert_eq!(home, reopened);
+    assert_eq!(
+        fs::read_to_string(home.join(marker).join("primary.sqlite3"))?,
+        "one"
+    );
+    let cli = tmp.0.join("测试 cli");
+    fs::write(
+        &cli,
+        "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"$PWD\" \"$1\" \"$SKYDIVE_SETTINGS_TOKEN\"\n",
+    )?;
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+    let output = launch::cli(&cli, &home, &work, "")?
+        .arg("resume")
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("{}\n{}\nresume\n\n", home.display(), work.display())
+    );
+    Ok(())
+}
+
+#[test]
+fn reject_redirected_instance_tasks_and_databases() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let id = store.save(None, "A", None)?;
+    let item = store.get(id)?;
+    let other = tmp.0.join("B");
+    fs::create_dir(&other)?;
+    let home = store.home(id);
+    for path in [
+        home.clone(),
+        home.join("desktop"),
+        home.join("skydive/tasks"),
+        home.join("skydive/tasks/one/two"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap())?;
+        symlink(&other, &path)?;
+        assert!(store.prepare(item).is_err());
+        assert!(fs::read_dir(&other)?.next().is_none());
+        fs::remove_file(path)?;
+    }
+    let db = home.join("skydive/tasks/one/two/primary.sqlite3");
+    fs::create_dir_all(db.parent().unwrap())?;
+    let original = other.join("kept");
+    fs::write(&original, "keep")?;
+    fs::hard_link(&original, &db)?;
+    assert!(store.prepare(item).is_err());
+    assert_eq!(fs::read_to_string(original)?, "keep");
+    Ok(())
+}
+
+#[test]
+fn old_database_keeps_its_home_and_new_options_survive_edits() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let id = store.save(None, "demo", None)?;
+    let home = store.home(id);
+    let file = home
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("instances.json");
+    drop(store);
+    fs::write(
+        &file,
+        serde_json::to_vec(&json!([{"id":id,"name":"demo","project":null}]))?,
+    )?;
+    let mut store = Store::open(&tmp.0)?;
+    assert!(!store.get(id)?.options.archived);
+    let mut options = store.get(id)?.options.clone();
+    options.flagged = true;
+    options.proxy = "localhost:8080".into();
+    store.configure(Some(id), "new", None, options)?;
+    store.save(Some(id), "updated", None)?;
+    drop(store);
+    let store = Store::open(&tmp.0)?;
+    assert!(store.get(id)?.options.flagged);
+    assert_eq!(store.home(id), home);
+    let cmd = launch::cli(
+        PathBuf::from("/bin/echo").as_path(),
+        &home,
+        &tmp.0,
+        &store.get(id)?.options.proxy,
+    )?;
+    assert!(cmd.get_envs().any(
+        |(k, v)| k == "HTTPS_PROXY" && v == Some(std::ffi::OsStr::new("http://127.0.0.1:8080"))
+    ));
+    for bad in [
+        "host:0",
+        "127.0.0.1:0",
+        "user@127.0.0.1:90",
+        "http://localhost:1/path",
+        "https://localhost:2",
+        "0.0.0.0:80",
+    ] {
+        assert!(launch::endpoint(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let import = tmp.0.join("输入.json");
+    let export = tmp.0.join("输出.json");
+    let a = json!({"account_name":"demo","id_token":"example","access_token":"fixture-one","group":"开发","tags":["降智"]});
+    let b =
+        json!({"account_name":"demo","tokens":{"id_token":"example","access_token":"fixture-two"}});
+    fs::write(&import, format!("{a}\n{{}}"))?;
+    assert!(transfer::import(&mut store, &import).is_err());
+    assert!(store.instances.is_empty());
+    fs::write(&import, format!("{a}\n{b}"))?;
+    transfer::import(&mut store, &import)?;
+    transfer::import(&mut store, &import)?;
+    assert_eq!(store.instances.len(), 2);
+    assert!(store.instances[0].options.flagged);
+    assert_eq!(store.instances[0].options.group, "开发");
+    assert_ne!(store.instances[0].name, store.instances[1].name);
+    let ids: Vec<_> = store.instances.iter().map(|i| i.id).collect();
+    let path = store.home(ids[0]).join("auth.json");
+    assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+    transfer::export(&store, &ids, &export)?;
+    assert_eq!(export.metadata()?.permissions().mode() & 0o777, 0o600);
+    assert!(transfer::export(&store, &ids, &export).is_err());
+    let mut other = Store::open(&tmp.0.join("Library"))?;
+    transfer::import(&mut other, &export)?;
+    assert_eq!(other.instances.len(), 2);
+    assert_eq!(
+        fs::read(path)?,
+        fs::read(other.home(other.instances[0].id).join("auth.json"))?
+    );
+    Ok(())
+}
+
+#[test]
+fn login_exchange_preserves_history_and_refuses_stale_or_busy_profiles() -> Result<()> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let root = Sandbox::new();
+    let mut store = Store::open(&root.0)?;
+    let a = store.save(None, "A", None)?;
+    let b = store.save(None, "B", None)?;
+    for (id, name) in [(a, "one"), (b, "two")] {
+        let home = store.prepare_home(id)?;
+        let payload =
+            URL_SAFE_NO_PAD.encode(json!({"email":format!("{name}@example.invalid")}).to_string());
+        let fake = json!({"tokens":{"account_id":name,"id_token":format!("demo.{payload}.example"),"access_token":name}});
+        fs::write(home.join("auth.json"), serde_json::to_vec(&fake)?)?;
+        fs::write(home.join("history"), name)?;
+    }
+    let proof = |id| transfer::binding(&store.home(id)).unwrap().unwrap();
+    let first = proof(a);
+    let second = proof(b);
+    let pair = [first.stamp.as_str(), second.stamp.as_str()];
+    assert!(switch::swap(&store, a, b, ["wrong", pair[1]]).is_err());
+    let lock = switch::job_lock(&store.home(b))?;
+    assert!(switch::swap(&store, a, b, pair).is_err());
+    drop(lock);
+    let marker = store.home(a).join("desktop/SingletonLock");
+    symlink("missing", &marker)?;
+    assert!(switch::swap(&store, a, b, pair).is_err());
+    fs::remove_file(marker)?;
+    assert_eq!(proof(a).identity, first.identity);
+    assert_eq!(proof(b).identity, second.identity);
+    switch::swap(&store, a, b, pair)?;
+    assert_eq!(proof(a).identity, second.identity);
+    assert_eq!(proof(b).identity, first.identity);
+    assert_eq!(fs::read_to_string(store.home(a).join("history"))?, "one");
+    assert_eq!(fs::read_to_string(store.home(b).join("history"))?, "two");
+    assert!(switch::swap(&store, a, b, pair).is_err());
+    Ok(())
+}

@@ -1,8 +1,20 @@
 //! Skydive belongs to the desktop which opened it. Its settings channel
 //! is created by that desktop and its task store lives under CODEX_HOME.
 use anyhow::{ensure, Context, Result};
-use std::{fs, io::ErrorKind, os::windows::fs::MetadataExt, path::Path, process::Command};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use std::{fs, io::ErrorKind, path::Path, process::Command};
+
+#[cfg(windows)]
+fn redirected(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+#[cfg(unix)]
+fn redirected(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_symlink() || (meta.is_file() && meta.nlink() > 1)
+}
 
 const COMPANION_ENV: &[&str] = &[
     "SKYDIVE_SETTINGS_SOCKET",
@@ -31,7 +43,7 @@ pub(crate) fn check_storage(home: &Path) -> Result<()> {
             Err(e) => return Err(e).context("无法核对实例的 Skydive 任务目录"),
         };
         ensure!(
-            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+            meta.is_dir() && !redirected(&meta),
             "实例目录 {} 存在重定向或同名文件，请检查后再启动，避免共用 Skydive 任务库",
             path.display()
         );
@@ -46,7 +58,7 @@ fn check_task_dirs(dir: &Path, levels: u8) -> Result<()> {
         // Only look up the database itself. No need to enumerate captures.
         match fs::symlink_metadata(dir.join("primary.sqlite3")) {
             Ok(meta) => ensure!(
-                meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+                meta.is_file() && !redirected(&meta),
                 "Skydive 任务库存在重定向或同名目录"
             ),
             Err(e) if e.kind() == ErrorKind::NotFound => (),
@@ -62,10 +74,7 @@ fn check_task_dirs(dir: &Path, levels: u8) -> Result<()> {
     for entry in entries {
         let entry = entry?;
         let meta = entry.metadata()?;
-        ensure!(
-            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-            "Skydive 任务目录存在重定向"
-        );
+        ensure!(!redirected(&meta), "Skydive 任务目录存在重定向");
         if meta.is_dir() {
             check_task_dirs(&entry.path(), levels - 1)?;
         }
@@ -73,5 +82,6 @@ fn check_task_dirs(dir: &Path, levels: u8) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
+#[path = "skydive/tests.rs"]
 mod tests;

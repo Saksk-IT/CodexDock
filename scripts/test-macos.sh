@@ -1,0 +1,107 @@
+#!/bin/bash
+# Inspect the extracted bundle and exercise it with disposable homes and a local fake CLI.
+set -euo pipefail
+[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
+[[ $# == 1 && -f "$1" ]]
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/codexdock-test.XXXXXXXX")
+trap 'rm -rf -- "$sandbox"' EXIT
+sandbox=$(cd "$sandbox" && pwd -P)
+builder_home=$HOME
+export HOME="$sandbox/测试 用户"
+project="$sandbox/项目 #1 & test"
+mkdir -p "$HOME" "$project"
+ditto -x -k "$1" "$sandbox/应用 目录"
+app="$sandbox/应用 目录/CodexDock.app"
+ui="$app/Contents/MacOS/CodexDock"
+runtime="$app/Contents/Helpers/codexdock"
+codesign --verify --strict --deep "$app"
+plutil -lint "$app/Contents/Info.plist"
+for exe in "$ui" "$runtime"; do
+    file "$exe"
+    [[ -x "$exe" && "$(lipo -archs "$exe")" == arm64 ]]
+    if LC_ALL=C grep -aFq "$builder_home/" "$exe"; then
+        echo "Build home path found in binary" >&2
+        exit 1
+    fi
+done
+
+export CODEXDOCK_CLI="$sandbox/模拟 CLI"
+export CODEXDOCK_DESKTOP="$sandbox/absent.app"
+export SKYDIVE_SETTINGS_TOKEN=fixture SKYDIVE_SETTINGS_SOCKET=fixture ELECTRON_RUN_AS_NODE=1
+export CODEX_ELECTRON_USER_DATA_PATH=fixture CODEX_HOME=fixture OPENAI_API_KEY=fixture
+cat > "$CODEXDOCK_CLI" <<'FIXTURE'
+#!/bin/sh
+set -eu
+test "$CODEX_HOME" = "$EXPECTED_HOME"
+test "$PWD" = "$EXPECTED_DIR"
+test -z "${SKYDIVE_SETTINGS_TOKEN-}${SKYDIVE_SETTINGS_SOCKET-}${CODEX_ELECTRON_USER_DATA_PATH-}"
+test -z "${OPENAI_API_KEY-}${ELECTRON_RUN_AS_NODE-}"
+printf '%s\n' "${1:-cli}"
+FIXTURE
+chmod 700 "$CODEXDOCK_CLI"
+"$ui" --smoke-test | grep -F 'CodexDock UI OK (0)'
+a=$("$runtime" create "测试 A" "$project")
+b=$("$runtime" create "测试 B")
+[[ -n "$a" && -n "$b" && "$a" != "$b" ]]
+base="$HOME/Library/Application Support/CodexDock"
+export EXPECTED_HOME="$base/instances/$a" EXPECTED_DIR="$project"
+[[ "$("$runtime" cli "$a")" == cli ]]
+[[ "$("$runtime" resume "$a")" == resume ]]
+export EXPECTED_HOME="$base/instances/$b" EXPECTED_DIR="$base/workspaces/$b"
+[[ "$("$runtime" cli "$b")" == cli ]]
+[[ -d "$base/instances/$a/desktop" && -d "$base/instances/$b/desktop" ]]
+"$ui" --smoke-test | grep -F 'CodexDock UI OK (2)'
+if "$runtime" desktop "$a" 2>"$sandbox/error"; then
+    echo "Unexpected fallback from a missing explicit app" >&2
+    exit 1
+fi
+grep -q CODEXDOCK_DESKTOP "$sandbox/error"
+cp "$(dirname "$0")/../tests/fixtures/macos-cli.py" "$CODEXDOCK_CLI"
+chmod 700 "$CODEXDOCK_CLI"
+printf '{"id":"%s","name":"测试 B","options":{"proxy":"localhost:7711"}}' "$b" | "$runtime" configure >/dev/null
+"$runtime" account "$b" | python3 -c 'import json,sys
+r=json.load(sys.stdin)
+assert r["limits"]["week"]==86.5 and r["limits"]["short"]==100
+assert r["limits"]["credits"]==1 and r["daily"][0]["tokens"]==1024'
+echo '{}' | "$runtime" threads "$b" | python3 -c 'import json,sys
+r=json.load(sys.stdin)
+assert len(r["threads"])==1 and "secret" not in r["threads"][0]'
+thread=10000000-0000-4000-8000-000000000001
+printf '{"id":"%s"}' "$thread" | "$runtime" turns "$b" | python3 -c 'import json,sys
+data=sys.stdin.read()
+assert "private-field" not in data and [m["text"] for m in json.loads(data)["turns"][0]["messages"]]==["hello","hi"]'
+export FIXTURE_CWD="$project"
+EXPECTED_DIR="$project" "$runtime" resume "$b" "$thread" | grep -q resume-ok
+"$runtime" resume-here "$b" "$thread" | grep -q resume-ok
+if "$runtime" resume "$b" 10000000-0000-4000-8000-000000000002 2>/dev/null; then
+    echo 'Mismatched thread was accepted' >&2
+    exit 1
+fi
+echo '{"email":"demo@example.invalid"}' | "$runtime" wake "$b" | grep -q wake-ok
+echo '{"email":"demo@example.invalid","model":"fixture-model","effort":"medium","prompt":"自定义测试"}' | "$runtime" test "$b" | grep -q test-ok
+if echo '{"email":"different@example.invalid"}' | "$runtime" wake "$b" 2>/dev/null; then
+    echo 'Mismatched identity was accepted' >&2
+    exit 1
+fi
+python3 - "$runtime" "$b" <<'PY'
+import json, os, subprocess, sys
+exe, profile = sys.argv[1:]
+for wait in ["", "1"]:
+    with subprocess.Popen([exe, "authorize", profile], env=dict(os.environ, CODEXDOCK_JOB="1", FIXTURE_WAIT=wait),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as job:
+        job.stdin.write("{}\n")
+        job.stdin.flush()
+        assert json.loads(job.stdout.readline())["browser"] == "https://auth.openai.com/fixture"
+        if wait:
+            job.stdin.close()
+            assert job.wait(timeout=10) != 0
+        else:
+            assert json.loads(job.stdout.readline())["email"] == "demo@example.invalid"
+            assert job.wait(timeout=10) == 0
+for identity in ["demo", "different"]:
+    result = subprocess.run([exe, "redeem", profile], input=json.dumps({
+        "email": identity + "@example.invalid", "key": "10000000-0000-4000-8000-000000000002"
+    }), capture_output=True, text=True, timeout=10)
+    assert (result.returncode == 0) == (identity == "demo")
+PY
+echo 'Apple Silicon bundle checks passed'
