@@ -17,6 +17,15 @@ if sys.argv[1] == "resume":
     print("resume-ok")
     sys.exit(0)
 if sys.argv[1] == "exec":
+    if sys.argv[2] == "resume":
+        assert sys.argv[3] == "--json" and sys.argv[-1] == "-"
+        assert sys.argv[-2] == "10000000-0000-4000-8000-000000000001"
+        assert os.getcwd() == os.environ["FIXTURE_CWD"]
+        assert sys.stdin.read().strip() == "继续测试"
+        print(json.dumps({"type":"thread.started", "thread_id":sys.argv[-2]}))
+        print(json.dumps({"type":"item.completed", "text":"private-field"}))
+        print(json.dumps({"type":"turn.completed"}))
+        sys.exit(0)
     assert "--ephemeral" in sys.argv and "read-only" in sys.argv
     text = sys.stdin.read().strip()
     if "--model" in sys.argv:
@@ -54,6 +63,12 @@ for line in sys.stdin:
                                   "status": {"type": "active", "activeFlags": ["approval"]}, "secret": "private-field"},
                                  {"id": "not-a-uuid"}]}
     }
+    if os.getenv("FIXTURE_AUTO"):
+        row = replies["thread/read"]["thread"]
+        row.update(modelProvider="openai",source="cli",ephemeral=False,
+                   path=os.path.join(os.environ["CODEX_HOME"],"sessions","rollout-"+row["id"]+".jsonl"))
+        replies["thread/turns/list"]["data"] = [{"id":"first","status":"failed",
+                                               "error":{"codexErrorInfo":"usageLimitExceeded"}}]
     print(json.dumps({"method": "ignore-this-notification"}))
     print(json.dumps({"id": request["id"], "result": replies[request["method"]]}), flush=True)
     if request["method"] == "account/login/start" and not os.getenv("FIXTURE_WAIT"):

@@ -11,6 +11,7 @@ struct SessionView: View {
     @State private var error: String?
     @State private var marked: Set<String> = []
     @State private var review = false
+    @State private var automatic = false
     @State private var targets: [Session] = []
     @State private var switching: Session?
     @State private var status = 0
@@ -46,6 +47,19 @@ struct SessionView: View {
                     targets = matching.filter { marked.contains($0.id) }
                     review = true
                 }.disabled(marked.isEmpty || loading)
+            }
+            HStack {
+                Button("自动换号续跑…", systemImage: "arrow.triangle.2.circlepath") { automatic = true }
+                    .disabled(loading || workspace.recoveryTasks[item.id] != nil)
+                let enabled = RecoveryPlan.enabled(item.id)
+                Text(workspace.recoveryStatus[item.id] ?? (enabled ? "已启用" : "选择会话后可配置"))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Spacer()
+                if enabled {
+                    Button("立即检查") { workspace.scheduleRecovery(item.id) }
+                        .disabled(workspace.jobs[item.id] != nil)
+                    Button("停用", role: .destructive) { workspace.disableRecovery(item.id) }
+                }
             }
             if let error { Text(error).foregroundStyle(.secondary) }
             List {
@@ -89,6 +103,9 @@ struct SessionView: View {
         .task { await load() }
         .onChange(of: query) { marked.removeAll() }
         .onChange(of: status) { marked.removeAll() }
+        .sheet(isPresented: $automatic) {
+            RecoverySettings(workspace: workspace, item: item, selected: matching.filter { marked.contains($0.id) })
+        }
         .sheet(isPresented: $review, onDismiss: { marked.removeAll() }) {
             RecoveryReview(workspace: workspace, item: item, sessions: targets)
         }

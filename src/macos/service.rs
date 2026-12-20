@@ -126,6 +126,19 @@ impl Client {
         Ok(json!({"threads":threads,"cursor":result["nextCursor"].as_str()}))
     }
 
+    async fn watch(&mut self, id: Uuid, cwd: &Path, home: &Path) -> Result<Value> {
+        let data = self
+            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .await?;
+        let latest = self
+            .call(
+                "thread/turns/list",
+                json!({"threadId":id,"itemsView":"notLoaded","limit":1,"sortDirection":"desc"}),
+            )
+            .await?;
+        super::automatic::inspect(id, &data["thread"], &latest["data"][0], cwd, home)
+    }
+
     async fn thread(&mut self, id: Uuid) -> Result<Value> {
         let data = self
             .call("thread/read", json!({"threadId":id,"includeTurns":false}))
@@ -341,6 +354,78 @@ fn command(cli: &Path, home: &Path, options: &Options) -> Result<Command> {
     Ok(cmd)
 }
 
+fn login_key(binding: &super::transfer::Binding) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0{}", binding.identity.0, binding.identity.1))
+    )
+}
+
+async fn resume(
+    mut cmd: Command,
+    id: Uuid,
+    home: &Path,
+    cwd: &Path,
+    input: &Value,
+    current: &Value,
+) -> Result<Value> {
+    let text = input["prompt"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains('\0'))
+        .context("续跑指令长度需为 1 至 2000 字")?;
+    cmd.env_remove("CODEX_APP_TOOLS_PIPE_PATH")
+        .env_remove("CODEX_ELECTRON_USER_DATA_PATH")
+        .current_dir(cwd)
+        .args(["exec", "resume", "--json"]);
+    if let Some(path) = input["instanceProject"]
+        .as_str()
+        .and_then(|s| Path::new(s).canonicalize().ok())
+    {
+        if cwd.canonicalize()? == path {
+            cmd.arg("--skip-git-repo-check");
+        }
+    }
+    let dir = home.join(".dock-recovery");
+    super::storage::private_dir(&dir)?;
+    super::automatic::mark(&dir, current["turn"].as_str().context("缺少轮次")?)?;
+    // Claim before launch. On interruption an uncertain send must never be retried.
+    let mut child = cmd.arg(id.to_string()).arg("-").spawn()?;
+    let mut pipe = child.stdin.take().context("无法发送续跑指令")?;
+    pipe.write_all(text.as_bytes()).await?;
+    drop(pipe);
+    let mut output = BufReader::new(child.stdout.take().context("无法确认任务")?);
+    let mut started = false;
+    let mut completed = false;
+    loop {
+        let mut line = Vec::new();
+        const MAX: u64 = 16 * 1024 * 1024;
+        let n = (&mut output).take(MAX).read_until(b'\n', &mut line).await?;
+        if n == 0 {
+            break;
+        }
+        ensure!(n < MAX as usize, "任务输出过大，请在原会话确认");
+        let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        match msg["type"].as_str() {
+            Some("thread.started") => {
+                ensure!(msg["thread_id"] == id.to_string(), "会话不符，请手动核对");
+                started = true;
+            }
+            Some("turn.completed") if started => completed = true,
+            Some("turn.failed") => bail!("续跑未完成，请在原会话查看"),
+            _ => {}
+        }
+    }
+    ensure!(
+        child.wait().await?.success() && completed,
+        "未确认续跑完成，请在原会话查看"
+    );
+    Ok(json!({"id":id,"completed":true}))
+}
+
 pub(super) fn run(
     action: &str,
     cli: &Path,
@@ -350,9 +435,11 @@ pub(super) fn run(
 ) -> Result<Value> {
     // A terminal holds both its shared client lock and a per-thread lock.
     // Its read-only launch check must not block a sibling opening another project.
-    let _guard = (action != "thread")
-        .then(|| super::switch::job_lock(home))
+    let _idle = (action == "continue-turn")
+        .then(|| super::switch::idle(home))
         .transpose()?;
+    let _guard = !matches!(action, "thread" | "continue-turn");
+    let _guard = _guard.then(|| super::switch::job_lock(home)).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -361,6 +448,82 @@ pub(super) fn run(
         let mut client = timeout(limit, Client::start(command(cli, home, &options)?))
             .await
             .context("CLI 连接超时")??;
+        if action == "watch-turn" {
+            return timeout(limit, async {
+                if input["beforeQuit"] == true {
+                    let mut cursor = None;
+                    for _ in 0..10 {
+                        let page = client.sessions(cursor.as_deref()).await?;
+                        for session in page["threads"].as_array().context("无法核对桌面会话")?
+                        {
+                            ensure!(
+                                matches!(
+                                    session["status"].as_str(),
+                                    Some("idle" | "notLoaded" | "systemError")
+                                ),
+                                "有正在执行、待交互或状态未知的会话，保留桌面窗口"
+                            );
+                        }
+                        cursor = page["cursor"].as_str().map(str::to_owned);
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                    ensure!(cursor.is_none(), "桌面会话较多，请手动退出客户端");
+                }
+                let mut rows = Vec::new();
+                for target in super::recovery::selection(&input)? {
+                    let cwd = target.cwd.context("未提供会话项目")?;
+                    // An unavailable or active session never authorizes another send.
+                    if let Ok(_lock) = super::switch::thread_lock(home, target.id) {
+                        if let Ok(row) = client.watch(target.id, &cwd, home).await {
+                            rows.push(row);
+                        }
+                    }
+                }
+                Ok(json!(rows))
+            })
+            .await
+            .context("会话检查超时")?;
+        }
+        if action == "continue-turn" {
+            let id = Uuid::parse_str(input["id"].as_str().context("缺少会话")?)?;
+            let cwd = Path::new(input["cwd"].as_str().context("缺少目录")?);
+            let _thread = super::switch::thread_lock(home, id)?;
+            let current = timeout(limit, async {
+                let mut account = client.account().await?;
+                account["limits"] = client.limits().await?;
+                verify_identity(&input, &account)?;
+                ensure!(
+                    super::automatic::enough(&account["limits"], &input),
+                    "新登录额度不足或未知"
+                );
+                let row = client.watch(id, cwd, home).await?;
+                super::automatic::verify(&input, &row)?;
+                let proof = super::transfer::binding(home)?.context("无法确认本机登录")?;
+                ensure!(
+                    input["binding"] == proof.stamp && input["loginKey"] == login_key(&proof),
+                    "登录已变更，未发送"
+                );
+                Ok::<_, anyhow::Error>(row)
+            })
+            .await
+            .context("续跑前核验超时")??;
+            drop(client);
+            return timeout(
+                Duration::from_secs(3600),
+                resume(
+                    command(cli, home, &options)?,
+                    id,
+                    home,
+                    cwd,
+                    &input,
+                    &current,
+                ),
+            )
+            .await
+            .context("续跑已超时，请在原会话确认")?;
+        }
         if action == "authorize" {
             ensure!(
                 !home.join("auth.json").try_exists()?,
@@ -478,6 +641,7 @@ pub(super) fn run(
                     .is_none_or(|id| id == proof.identity.1)
             {
                 result["binding"] = json!(proof.stamp);
+                result["loginKey"] = json!(login_key(&proof));
             }
         }
         result["updated"] = json!(chrono::Utc::now().timestamp());

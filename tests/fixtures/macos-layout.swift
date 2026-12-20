@@ -147,6 +147,24 @@ enum LayoutTest {
             let now = Date().timeIntervalSince1970
             let limits = Limits(short: 72.5, week: 48, shortReset: now + 9000, weekReset: now + 325000,
                                 allowed: true, credits: 1, expiry: nil)
+            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false)
+            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false)
+            let sent = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t3", state: "quota", sent: true)
+            let rule = RecoveryPlan(targets: [target], backups: ["backup"], logins: ["a", "b"], short: 5, week: 10,
+                                    prompt: "继续", quitDesktop: false)
+            let low = Limits(short: 0, week: 90, shortReset: nil, weekReset: nil, allowed: false, credits: nil, expiry: nil)
+            func sample(_ key: String, _ quota: Limits) -> Account {
+                Account(email: key + "@example.invalid", plan: nil, workspace: nil, updated: now, limits: quota,
+                        warning: nil, message: nil, reply: nil, daily: nil, binding: "proof", loginKey: key)
+            }
+            let depleted = sample("a", low)
+            guard rule.depleted(depleted), !rule.depleted(sample("c", low)),
+                  rule.score(sample("a", limits), excluding: depleted) == nil,
+                  rule.score(sample("b", low), excluding: depleted) == nil,
+                  rule.score(sample("c", limits), excluding: depleted) == nil,
+                  rule.score(sample("b", limits), excluding: depleted) == 48,
+                  rule.pending([moved, target, sent]).map(\.turn) == ["t1"]
+            else { throw LaunchError(message: "自动续跑范围或额度异常") }
             workspace.accounts[a.id] = Account(email: "example@example.invalid", plan: "Plus",
                 workspace: "开发", updated: now, limits: limits, warning: nil, message: nil, reply: nil,
                 daily: (10...23).map { UsageDay(date: "2026-01-\($0)", tokens: ($0 * 179) % 1400 + 200) })
@@ -182,6 +200,9 @@ enum LayoutTest {
             try await panel(LoginPage(panel: LoginPanel(item: b, owner: workspace)), page: "login",
                             size: NSSize(width: 760, height: 550))
             try await panel(NodeManager(), page: "nodes", size: NSSize(width: 610, height: 464))
+            let example = Session(id: "first", title: "继续处理项目文档", cwd: "/example", status: "idle", updated: now)
+            try await panel(RecoverySettings(workspace: workspace, item: a, selected: [example]), page: "recovery",
+                            size: NSSize(width: 570, height: 620))
             exit(0)
         } catch {
             print(error.localizedDescription)

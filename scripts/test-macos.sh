@@ -200,5 +200,31 @@ for email, valid in [("other", False), ("demo", True), ("other", False), ("demo"
         else:
             assert old == (auth.read_bytes() if auth.exists() else None)
         assert not list(home.glob(".login-*"))
+thread = "10000000-0000-4000-8000-000000000001"
+(home / "sessions").mkdir(exist_ok=True)
+(home / "sessions" / ("rollout-"+thread+".jsonl")).touch()
+env = dict(os.environ, FIXTURE_AUTO="1")
+account = json.loads(subprocess.check_output([exe,"account",profile],env=env))
+def watch():
+    query = {"items":[{"id":thread,"cwd":os.environ["FIXTURE_CWD"]}]}
+    return json.loads(subprocess.check_output([exe,"watch-turn",profile],env=env,
+                      input=json.dumps(query).encode()))[0]
+row = watch()
+assert row["state"] == "quota" and not row["sent"]
+def resume(**change):
+    request = dict(row, binding=account["binding"],loginKey=account["loginKey"],email=account["email"],
+                   prompt="继续测试",short=5,week=10)
+    request.update(change)
+    with subprocess.Popen([exe,"continue-turn",profile],env=dict(env,CODEXDOCK_JOB="1"),
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as job:
+        job.stdin.write(json.dumps(request)+"\n")
+        job.stdin.flush()
+        code = job.wait(timeout=15)
+        out = job.stdout.read()
+        assert all(text not in out for text in ["private-field","继续测试","fixture-access"])
+        return code == 0 and json.loads(out)["completed"]
+assert not resume(email="other@example.invalid") and not resume(week=90)
+assert not resume(turn="other") and not resume(project="changed") and not watch()["sent"]
+assert resume() and watch()["sent"] and not resume()
 PY
 echo 'Apple Silicon bundle checks passed'

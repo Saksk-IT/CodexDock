@@ -1,6 +1,7 @@
 //! Rust runtime for the macOS workspace. The app invokes this helper with
 //! argument arrays. Interactive CLI sessions replace the helper via exec.
 mod apps;
+mod automatic;
 mod engine;
 mod launch;
 mod login;
@@ -259,20 +260,44 @@ pub(super) fn run() -> Result<()> {
             println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
-        | "authorize")
+        | "watch-turn" | "continue-turn" | "authorize")
             if args.len() == 2 =>
         {
             let item = store.get(id(&args[1])?)?;
             let home = store.prepare_home(item.id)?;
-            let options = item.options.clone();
+            let mut options = item.options.clone();
+            if matches!(action, "watch-turn" | "continue-turn") {
+                ensure!(
+                    !options.flagged && !options.archived,
+                    "已归档或标记降智的实例不参与自动续跑"
+                );
+            }
+            if action == "continue-turn" {
+                ensure!(
+                    env::var_os("CODEXDOCK_JOB").is_some(),
+                    "请从工作台启动自动恢复"
+                );
+                if let Ok(app) = search.desktop() {
+                    ensure!(
+                        !launch::running(&app).contains_key(&home.join("desktop")),
+                        "请先退出对应桌面窗口"
+                    );
+                }
+                options.task_proxy.clear();
+            }
+            let project = store.workdir(item);
             drop(store);
             let live = env::var_os("CODEXDOCK_JOB").is_some();
             ensure!(action != "authorize" || live, "请从工作台授权");
-            let req = if action == "account" && !live {
+            let mut req = if action == "account" && !live {
                 json!({})
             } else {
                 input()?
             };
+            if action == "continue-turn" {
+                ensure!(req.is_object(), "无效的续跑参数");
+                req["instanceProject"] = json!(project);
+            }
             let result = service::run(action, &verified_cli(&search)?, &home, options, req)?;
             println!("{result}");
         }

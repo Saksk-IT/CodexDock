@@ -73,6 +73,7 @@ struct Account: Decodable {
     let warning, message, reply: String?
     let daily: [UsageDay]?
     var binding: String?
+    var loginKey: String?
     var userId: String?
 
     var identity: [String: String] {
@@ -239,6 +240,10 @@ final class Workspace: ObservableObject {
     @Published var issues: [String: String] = [:]
     @Published var jobs: [String: String] = [:]
     @Published var loginWindows: [String: LoginPanel] = [:]
+    @Published var recoveryStatus = [String: String]()
+    @Published var recoveryTasks = [String: Task<Void, Never>]()
+    var recoveryJobs = [String: JobControl]()
+    var nextRecovery = [String: Date]()
     @Published var activities: [Activity] = []
     @Published private(set) var rememberReplies = false
     private var historyLoaded = false
@@ -254,6 +259,7 @@ final class Workspace: ObservableObject {
         timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
+                self.scheduleRecovery()
                 if self.refresh.enabled {
                     self.run()
                 } else {
@@ -271,6 +277,7 @@ final class Workspace: ObservableObject {
     }
 
     func cancel(_ id: String) {
+        if recoveryTasks[id] != nil { disableRecovery(id); return }
         if let panel = loginWindows[id] { panel.close(); return }
         if batch.contains(where: { $0.id == id && $0.automatic }) { refresh.postpone(id) }
         batch.removeAll { $0.id == id }

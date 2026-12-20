@@ -352,7 +352,7 @@ private struct LoginFieldEditor: View {
             Text(email).lineLimit(1)
             SecureField("密码（可选）", text: $fields.password)
             SecureField("验证器 Base32 密钥（可选）", text: $fields.seed)
-            Text("复制时才从钥匙串读取对应字段。动态验证码每 30 秒变化。内容不会自动填入网页或随账号导出。")
+            Text("密码和验证器密钥保存在本机钥匙串中。验证码每 30 秒变化。内容不会自动填入网页或随账号导出。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
