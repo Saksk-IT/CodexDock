@@ -254,15 +254,18 @@ enum LayoutTest {
             }
             try await clickActivities(workspace, in: window, instance: a)
             workspace.selection = a.id
+            workspace.busy = true
             workspace.desktopProgress[a.id] = .closingForRestart
             guard workspace.occupied(a), workspace.occupied(linked), !workspace.occupied(b) else {
                 throw LaunchError(message: "重启期间的实例占用范围异常")
             }
             try await Task.sleep(for: .milliseconds(350))
-            guard let content = window.contentView, frames["desktop-progress"] != nil else {
+            guard var content = window.contentView, frames["desktop-progress"] != nil else {
                 throw LaunchError(message: "没有显示桌面重启进度")
             }
+            while let parent = content.superview { content = parent }
             try capture(content, page: "restart")
+            workspace.busy = false
             workspace.desktopProgress[a.id] = nil
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
                                                ("unbound", 0, 940, 620), ("empty-threads", 1, 800, 540),
@@ -290,6 +293,14 @@ enum LayoutTest {
                     }
                 }
             }
+            guard let cli = Activity.terminal(["terminal", a.id], in: workspace.state) else {
+                throw LaunchError(message: "未生成启动记录")
+            }
+            workspace.record(Activity(name: b.name, title: "账号测智", message: "已完成", reply: "示例回复"))
+            workspace.record(cli)
+            workspace.selection = "activities"
+            try await Task.sleep(for: .milliseconds(350))
+            try capture(content, page: "activities-filled")
             try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
             try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 500, height: 474))
