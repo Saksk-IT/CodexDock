@@ -191,10 +191,11 @@ enum LayoutTest {
                 throw LaunchError(message: "未找到工作台窗口")
             }
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
-                                               ("unbound", 0, 940, 620), ("library-wide", 0, 940, 620),
+                                               ("unbound", 0, 940, 620), ("empty-threads", 1, 800, 540),
+                                               ("activities", 0, 940, 620), ("library-wide", 0, 940, 620),
                                                ("library", 0, 800, 540), ("routes", 0, 940, 620), ("sessions", 0, 800, 540)] {
                 switch page {
-                case "unbound": workspace.selection = b.id
+                case "unbound", "empty-threads": workspace.selection = b.id
                 case "library-wide": workspace.selection = "library"
                 default: workspace.selection = tab == 2 || page == "account" ? a.id : page
                 }

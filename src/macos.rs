@@ -214,7 +214,7 @@ pub(super) fn run() -> Result<()> {
                     ensure!(
                         !ids.iter()
                             .any(|id| running.contains_key(&store.home(*id).join("desktop"))),
-                        "请先退出所选实例的桌面版"
+                        "请先退出相关实例的桌面版"
                     );
                 }
             }
@@ -314,8 +314,16 @@ pub(super) fn run() -> Result<()> {
                 );
             }
             let _idle = switch::idle(&home)?;
+            let target_id = item.id;
             drop(store);
-            let result = login::authorize(&verified_cli(&search)?, &home, options, request)?;
+            let result = login::authorize(
+                &verified_cli(&search)?,
+                &home,
+                options,
+                request,
+                &user,
+                target_id,
+            )?;
             println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"

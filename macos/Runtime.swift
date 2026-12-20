@@ -425,7 +425,7 @@ final class Workspace: ObservableObject {
                 }
                 if arguments.first == "bind" {
                     notice = "已更新账号绑定。原项目、会话和桌面数据保持不变。"
-                    if let item = snapshot.instances.first(where: { $0.id == arguments.last }), item.hasLogin { enqueue([item]) }
+                    if snapshot.cli != nil, let item = snapshot.instances.first(where: { $0.id == arguments.last }), item.hasLogin { enqueue([item]) }
                 }
                 if arguments.first == "configure" || arguments.first == "create" {
                     let id = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -466,7 +466,7 @@ final class Workspace: ObservableObject {
                     }
                 }
                 if !Self.pages.contains(selection ?? "") && !active.contains(where: { $0.id == selection }) {
-                    selection = active.first?.id ?? (snapshot.instances.isEmpty ? nil : "library")
+                    selection = active.first?.id ?? (snapshot.records.isEmpty ? nil : "library")
                 }
                 for item in snapshot.records {
                     if item.hasLogin && accounts[item.id] == nil && prior[item.id]?.hasLogin == false {
@@ -647,7 +647,7 @@ final class Workspace: ObservableObject {
             if let linked = item.linkedID { refresh.finish(linked, failed: info.limits == nil) }
             refresh.finish(id, failed: info.limits == nil)
             checkLowQuota(item, info: info)
-            if action == "authorize" { run() }
+            if action == "authorize" || info.binding != item.binding { run() }
             issues[id] = info.warning
             let details = action == "test" ? [parameters["model"], parameters["effort"],
                 parameters["prompt"] == nil ? "鹈鹕测试" : "自定义测智"].compactMap { $0 }.joined(separator: " · ") : nil
@@ -697,7 +697,7 @@ final class Workspace: ObservableObject {
 
     enum DesktopAction { case show, quit, restart }
 
-    private func launchDesktop(_ item: Instance) {
+    func launchDesktop(_ item: Instance) {
         let id = item.id
         guard !item.options.archived, launching.insert(id).inserted else { return }
         Task {

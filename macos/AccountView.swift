@@ -93,7 +93,8 @@ struct AccountView: View {
                     }
                     if item.isAccount != true {
                         HStack {
-                            Label(workspace.related(item)?.name ?? "未关联账号库", systemImage: "link")
+                            let linked = workspace.related(item)
+                            Label(linked.map { $0.name == $0.email ? "已绑定账号库" : "已绑定 · " + $0.name } ?? "未关联账号库", systemImage: "link")
                                 .lineLimit(1).foregroundStyle(.secondary)
                             Spacer()
                             Button("切换账号…") { binding = true }
@@ -189,7 +190,7 @@ struct AccountView: View {
                         .foregroundStyle(.secondary)
                     Button("刷新登录状态") { workspace.run() }
                 } else {
-                    Text("从账号库选择已授权的账号，也可以直接登录。").foregroundStyle(.secondary)
+                    Text(item.isAccount == true ? "登录后可查看额度并绑定实例。" : "从账号库选择已授权的账号，也可以直接登录。").foregroundStyle(.secondary)
                     HStack {
                         if item.isAccount != true {
                             Button("绑定账号…") { binding = true }.buttonStyle(.borderedProminent)
@@ -239,11 +240,24 @@ struct AccountView: View {
                 HStack {
                     Text("近期用量").font(.headline)
                     Spacer()
-                    Text("\(recent.reduce(0.0) { $0 + Double($1.tokens) }.formatted()) tokens").monospacedDigit()
+                    let total = recent.reduce(0.0) { $0 + Double($1.tokens) }
+                    Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...2)))) tokens")
+                        .monospacedDigit().help("\(total.formatted()) tokens")
                 }
                 Chart(recent, id: \.date) { row in
                     BarMark(x: .value("日期", String(row.date.suffix(5))), y: .value("用量", row.tokens))
                         .cornerRadius(3)
+                        .accessibilityLabel(row.date)
+                        .accessibilityValue("\(row.tokens.formatted()) tokens")
+                }
+                .chartXAxis {
+                    AxisMarks(values: recent.enumerated().compactMap { index, day in
+                        index.isMultiple(of: max(1, (recent.count + 5) / 6)) ? String(day.date.suffix(5)) : nil
+                    }) { value in
+                        AxisValueLabel {
+                            if let label = value.as(String.self) { Text(label).monospacedDigit().fixedSize() }
+                        }
+                    }
                 }
                 .chartYAxis {
                     AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in

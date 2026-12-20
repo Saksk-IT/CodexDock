@@ -62,13 +62,15 @@ struct SessionsOverview: View {
                     ForEach(workspace.active.filter { !$0.options.archived }) { item in
                         Text(item.name).tag(item.id)
                     }
-                }.labelsHidden().disabled(request != nil)
+                }.labelsHidden().frame(maxWidth: 230).disabled(request != nil)
+                Spacer()
                 if total > 0 { Text("\(completed) / \(total) 个实例").foregroundStyle(.secondary) }
                 if request != nil {
                     ProgressView().controlSize(.small)
                     Button("停止读取") { stop() }
                 } else {
                     Button("读取最近会话") { request = UUID() }
+                        .buttonStyle(.borderedProminent)
                         .disabled(ids.isEmpty || workspace.state?.cli == nil || workspace.busy)
                 }
             }
@@ -115,7 +117,9 @@ struct SessionsOverview: View {
         if workspace.state?.cli == nil { return "请先在设置中选择 Codex CLI" }
         if sources.isEmpty { return "此范围内没有实例" }
         if request != nil { return "正在读取会话…" }
-        return total == 0 ? "选择范围后读取最近会话" : "没有匹配的会话"
+        if total == 0 { return "选择范围后读取最近会话" }
+        if rows.isEmpty { return failures.isEmpty ? "还没有会话" : "未读取到会话" }
+        return "没有匹配的会话"
     }
 
     private func row(_ entry: IndexedSession) -> some View {

@@ -20,9 +20,19 @@ enum Entry {
                  {"tag_name":"v1.10.0","prerelease":false,"draft":false,"assets":[{"name":"CodexDock-macos-arm64-1.10.0.zip"},{"name":"CodexDock-macos-arm64-1.10.0.zip.sha256"}]}]
                 """.utf8)
             let isolated = ReplyImage.document("<script>sample()</script><svg><circle/></svg>")
+            let checksum = Data((String(repeating: "a", count: 64) + "  CodexDock-macos-arm64-1.10.0.dmg\n").utf8)
+            let release = try JSONDecoder().decode([Release].self, from: feed)
+            let single = try JSONSerialization.data(withJSONObject: [
+                "tag_name": release[2].tag_name, "prerelease": false, "draft": false,
+                "assets": release[2].assets.map { ["name": $0.name] }
+            ] as [String: Any])
             guard isolated?.contains("data:image/svg+xml;base64,") == true,
                   isolated?.contains("sample()") == false, ReplyImage.document("<svg>") == nil,
                   try Release.latest(feed)?.version == "1.10.0",
+                  try Release.latest(single)?.version == "1.10.0", !Release.valid("1.2.3/other"),
+                  Release.validDigest(checksum, version: "1.10.0"),
+                  !Release.validDigest(checksum, version: "1.10.1"),
+                  !Release.validDigest(Data(), version: "1.10.0"),
                   Dashboard.columnWidth(300, available: 800) == 220,
                   Dashboard.columnWidth(224.2, available: 940) == 224,
                   Dashboard.columnWidth(130, available: 940) == 184,

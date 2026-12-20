@@ -177,8 +177,8 @@ extension Workspace {
             if exchanged || failure || Task.isCancelled {
                 record(Activity(name: item.name, title: "自动换号续跑", message: result, failed: failure))
             }
-            if exchanged { run() }
-            if reopen { run(["desktop", id]) }
+            if reopen { launchDesktop(item) }
+            else if exchanged { run() }
         }
         do {
             guard let plan = try RecoveryPlan.load(id) else { return }

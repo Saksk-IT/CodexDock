@@ -32,6 +32,11 @@ pub(super) struct Binding {
 }
 
 pub(super) fn binding(home: &Path) -> Result<Option<Binding>> {
+    match home.symlink_metadata() {
+        Ok(meta) => ensure!(meta.is_dir(), "登录目录不能是符号链接或文件"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
     let file = home.join("auth.json");
     if !file.try_exists()? {
         return Ok(None);

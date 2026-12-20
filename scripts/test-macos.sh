@@ -245,6 +245,12 @@ assign({"first":owner["binding"],"unbind":True},True)
 pool = next(a for a in state()["library"] if a["id"]==owner["id"])
 assert not pool["ownerId"] and not auth.exists()
 assert (pathlib.Path(pool["home"])/"auth.json").read_bytes()==login
+with subprocess.Popen([exe, "web-login", profile], env=dict(os.environ, CODEXDOCK_JOB="1", FIXTURE_STAGED="1"),
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as job:
+    job.stdin.write(json.dumps({"email":owner["email"]})+"\n")
+    job.stdin.flush()
+    assert job.wait(timeout=12) != 0 and "该账号已在账号库" in job.stderr.read()
+    assert not auth.exists() and not list(home.glob(".login-*"))
 assign({"account":pool["id"],"second":pool["binding"]},True)
 assert auth.read_bytes()==login and watch()["sent"]
 assert len(state()["instances"])==2

@@ -165,7 +165,7 @@ struct BindingSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: row.isAccount == true ? "person.crop.circle" : "rectangle.stack")
                     VStack(alignment: .leading) {
-                        Text(row.name).fontWeight(.medium).lineLimit(1)
+                        Text(row.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(row.name)
                         Text(detail(row)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
@@ -178,7 +178,7 @@ struct BindingSheet: View {
             }
             .overlay {
                 if rows.isEmpty {
-                    Text(unit == nil ? "请先从侧栏新建实例" : "请先在账号库添加并授权一个未绑定账号")
+                    Text(!search.isEmpty ? "没有匹配的结果" : (unit == nil ? "请先从侧栏新建实例" : "请先在账号库添加并授权一个未绑定账号"))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -213,7 +213,11 @@ struct BindingSheet: View {
         if row.pid != nil { return "运行中，请先退出" }
         if workspace.occupied(row) { return "任务中" }
         if row.isAccount == true {
-            return row.binding == nil ? "请先授权" : (row.email ?? "已授权")
+            guard row.binding != nil else { return "请先授权" }
+            let info = workspace.accounts[row.id]
+            let labels = [row.email == row.name ? nil : row.email, info?.plan, info?.workspace,
+                          row.options.group.isEmpty ? nil : row.options.group].compactMap { $0 }
+            return labels.isEmpty ? "已授权 · 未绑定" : labels.joined(separator: " · ")
         }
         return workspace.related(row)?.name ?? (row.hasLogin ? "请先核对原登录" : "未绑定")
     }

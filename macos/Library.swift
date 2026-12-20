@@ -284,7 +284,11 @@ private struct LibraryRow: View {
                 if item.options.archived {
                     Button("恢复") { workspace.change([item], action: "restore") }
                 } else if let owner = workspace.related(item) {
-                    Button("查看实例") { workspace.selection = owner.id }
+                    if owner.options.archived {
+                        Button("恢复实例") { workspace.change([owner], action: "restore") }
+                    } else {
+                        Button("查看实例") { workspace.selection = owner.id }
+                    }
                 } else if item.binding != nil {
                     Button("绑定…") { binding = true }.disabled(workspace.occupied(item))
                 } else {
@@ -300,7 +304,8 @@ private struct LibraryRow: View {
                             workspace.openLogin(item)
                         }.disabled(item.pid != nil || workspace.state?.cli == nil)
                     }
-                    Button("刷新额度") { workspace.enqueue([item]) }.disabled(!item.hasLogin)
+                    Button("刷新额度") { workspace.enqueue([item]) }
+                        .disabled(!item.hasLogin || workspace.occupied(item) || workspace.state?.cli == nil)
                     Button("账号任务…") { composing = true }.disabled(info?.limits == nil || item.options.archived)
                     Button(item.options.favorite ? "取消置顶" : "置顶") { workspace.update(item) { $0.favorite.toggle() } }
                     if let owner = workspace.related(item) {

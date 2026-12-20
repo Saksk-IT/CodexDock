@@ -20,7 +20,14 @@ impl Drop for Pending {
     }
 }
 
-pub(super) fn authorize(cli: &Path, home: &Path, options: Options, input: Value) -> Result<Value> {
+pub(super) fn authorize(
+    cli: &Path,
+    home: &Path,
+    options: Options,
+    input: Value,
+    user_dir: &Path,
+    target_id: Uuid,
+) -> Result<Value> {
     let email = input["email"].as_str().unwrap_or("").trim().to_lowercase();
     ensure!(
         email.len() <= 320 && (email.is_empty() || email.contains('@')),
@@ -31,7 +38,7 @@ pub(super) fn authorize(cli: &Path, home: &Path, options: Options, input: Value)
     let prior = transfer::binding(home)?;
     ensure!(
         !target.try_exists()? || prior.is_some(),
-        "当前登录无法核对，请先退出原账号或新建实例"
+        "当前登录无法核对，请先确认原账号"
     );
     if let Some(existing) = &prior {
         ensure!(
@@ -58,6 +65,33 @@ pub(super) fn authorize(cli: &Path, home: &Path, options: Options, input: Value)
         user["binding"] == proof.stamp && (email.is_empty() || proof.identity.0 == email),
         "授权账号与预期邮箱不符，未保存登录"
     );
+    // Lock the catalog only for the final check and write. The browser may
+    // have been open for minutes and another profile may now own this login.
+    let store = storage::Store::open(user_dir)?;
+    ensure!(
+        store.home(target_id) == home && !store.profile(target_id)?.options.archived,
+        "授权期间绑定或归档状态发生变化，请重新选择账号"
+    );
+    let key = super::catalog::identity_key(&proof.identity);
+    for row in &store.accounts {
+        if row.key.as_ref() == Some(&key) && store.home(row.id) != home {
+            ensure!(
+                row.owner.is_none()
+                    && !store.own_home(row).join("auth.json").try_exists()?
+                    && !row.options.archived,
+                "该账号已在账号库中，请从账号库绑定或先解除原绑定"
+            );
+        }
+    }
+    if let Ok(row) = store.account(target_id) {
+        ensure!(
+            row.email
+                .as_ref()
+                .is_none_or(|mail| mail == &proof.identity.0)
+                && row.key.as_ref().is_none_or(|old| old == &key),
+            "账号资料已变化，请重新授权"
+        );
+    }
     if let Some(existing) = prior {
         ensure!(
             existing.identity == proof.identity,

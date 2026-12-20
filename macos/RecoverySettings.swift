@@ -52,10 +52,12 @@ struct RecoverySettings: View {
                             if enabled { backups.insert(other.id) } else { backups.remove(other.id) }
                             approved = false
                         })) {
-                            HStack {
-                                Text(other.name)
-                                Spacer()
-                                Text(workspace.accounts[other.id]?.email ?? "请刷新额度").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(other.name).lineLimit(1).truncationMode(.middle).help(other.name)
+                                if let info = workspace.accounts[other.id], let limits = info.limits {
+                                    Text("5 小时 \(percent(limits.short))   本周 \(percent(limits.week))")
+                                        .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                                } else { Text("请刷新额度").font(.callout).foregroundStyle(.secondary) }
                             }
                         }
                     }
