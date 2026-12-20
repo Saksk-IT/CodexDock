@@ -96,14 +96,19 @@ struct DesktopTimeout: LocalizedError {
 @MainActor
 enum InstanceWindow {
     static func visible(_ pid: pid_t) -> Bool {
+        visibleProcesses().contains(pid)
+    }
+
+    static func visibleProcesses() -> Set<pid_t> {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains { row in
-            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+        return Set(windows.compactMap { row -> pid_t? in
+            guard let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   row[kCGWindowLayer as String] as? Int == 0,
-                  let rect = row[kCGWindowBounds as String] as? [String: Double] else { return false }
-            return (rect["Width"] ?? 0) >= 120 && (rect["Height"] ?? 0) >= 80
-        }
+                  let rect = row[kCGWindowBounds as String] as? [String: Double],
+                  (rect["Width"] ?? 0) >= 120, (rect["Height"] ?? 0) >= 80 else { return nil }
+            return pid
+        })
     }
 
     // Accessibility is optional. Never use System Events or request a process

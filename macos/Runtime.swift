@@ -301,7 +301,22 @@ final class Workspace: ObservableObject {
     #if LAYOUT_TEST
     @Published var layoutDark = false
     #endif
-    @Published var state: Snapshot?
+    private var visiblePIDs = Set<pid_t>()
+    @Published var state: Snapshot? {
+        didSet {
+            visiblePIDs = state?.instances.contains { $0.pid != nil } == true ? InstanceWindow.visibleProcesses() : []
+        }
+    }
+
+    func desktopStatus(_ item: Instance) -> String {
+        guard let pid = item.pid else { return "已停止" }
+        return visiblePIDs.contains(pid) ? "运行中" : "后台运行"
+    }
+
+    func desktopHint(_ item: Instance) -> String {
+        guard let pid = item.pid, !visiblePIDs.contains(pid) else { return desktopStatus(item) }
+        return "进程还在运行，当前桌面未看到窗口。窗口可能已最小化或在其他桌面。"
+    }
     @Published var initialLoadFailed = false
     @Published var detailTab = 0
     @Published var recoveryID: String?

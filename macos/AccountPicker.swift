@@ -246,7 +246,7 @@ struct BindingSheet: View {
                 Text(workspace.related(row)?.name ?? (row.hasLogin ? "原登录待核对" : "未绑定"))
                     .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Text(workspace.occupied(row) ? "任务中" : row.pid == nil ? "已停止" : "运行中")
+            Text(workspace.occupied(row) ? "任务中" : workspace.desktopStatus(row))
                 .foregroundStyle(.secondary)
             if let limits = workspace.quotaInfo(row)?.limits { QuotaPair(limits: limits) }
         }

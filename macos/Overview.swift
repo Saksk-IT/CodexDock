@@ -150,7 +150,7 @@ struct InstanceOverview: View {
                                 .help(info?.email ?? linked?.name ?? "")
                             HStack(spacing: 5) {
                                 Circle().fill(item.pid == nil ? Color.secondary : Color.green).frame(width: 7, height: 7)
-                                Text(item.pid == nil ? "已停止" : "运行中")
+                                Text(workspace.desktopStatus(item)).help(workspace.desktopHint(item))
                                 if !status.isEmpty && status != "未绑定" { Text("· " + status).lineLimit(1) }
                             }.font(.callout)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

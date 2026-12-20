@@ -317,7 +317,7 @@ struct Dashboard: View {
                                 ProgressView().controlSize(.small).accessibilityLabel(operation.rawValue)
                             } else if item.pid != nil {
                                 Circle().fill(.green).frame(width: 7, height: 7)
-                                    .accessibilityLabel("桌面运行中")
+                                    .accessibilityLabel(workspace.desktopStatus(item)).help(workspace.desktopHint(item))
                             }
                         }
                         .padding(.vertical, 5).tag(item.id)
@@ -426,7 +426,8 @@ private struct InstanceView: View {
             HStack(spacing: 10) {
                 Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
                 if item.pid != nil && !starting {
-                    Label("桌面运行中", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label(workspace.desktopStatus(item), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        .help(workspace.desktopHint(item))
                 }
                 Spacer()
                 Button("编辑实例", action: edit).disabled(starting)
