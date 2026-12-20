@@ -191,7 +191,7 @@ struct TranscriptView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(session.title).font(.title2.bold()).lineLimit(2)
-            Text("按从新到旧的顺序显示本地文字消息，每条最多 10,000 个字符。")
+            Text("从新到旧显示消息和项目内的绘图预览，每条文字最多 10,000 个字符。")
                 .foregroundStyle(.secondary)
             Divider()
             if let error { Text(error).foregroundStyle(.orange) }
@@ -229,6 +229,9 @@ struct TranscriptView: View {
             ForEach(turn.messages.indices, id: \.self) { j in
                 let message = turn.messages[j]
                 Text(message.role == "user" ? "你" : "Codex").font(.headline).foregroundStyle(Color.accentColor)
+                if message.role == "assistant" {
+                    TranscriptDrawing(text: message.text, project: session.cwd)
+                }
                 Text(message.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }

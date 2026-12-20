@@ -214,6 +214,11 @@ pub fn build_codex_windows_profile_args(
     args
 }
 
+#[cfg(target_os = "macos")]
+pub const PELICAN: &str =
+    "用 SVG 绘制鹈鹕骑自行车的 2D 动画。只回复完整的 HTML 源码，用内联 CSS 或 SVG 动画，无需 JavaScript，不依赖外部资源，不要写文件或运行测试。";
+
+#[cfg(windows)]
 pub const PELICAN: &str =
     "用 SVG 绘制鹈鹕骑自行车的 2D 动画。只回复完整的 HTML 源码，内联样式和脚本，不依赖外部资源，不要写文件或运行测试。";
 

@@ -1,6 +1,7 @@
 // The layout host has its own bundle identifier and no account helper.
 import SwiftUI
 import CryptoKit
+import WebKit
 
 // Get the real row bounds even when the List uses an AppKit cell host.
 struct SidebarProbe: NSViewRepresentable {
@@ -263,6 +264,34 @@ enum LayoutTest {
         try verifyReplacement(in: root, key: key)
     }
 
+    static func verifyDrawings() async throws {
+        let html = "<!DOCTYPE html><html><head><style>svg{width:100%}</style></head><body><svg viewBox=\"0 0 320 150\"><circle cx=\"160\" cy=\"75\" r=\"68\" fill=\"#2266cc\"/></svg></body></html>"
+        let envelope = ReplyImage.document("说明\n```html\n" + html + "\n```")
+        guard let envelope, envelope.contains("default-src 'none'"), envelope.contains("svg{width:100%}"),
+              !envelope.contains("script-src 'unsafe-inline'"), envelope.hasSuffix(html), ReplyImage.html(html) == html,
+              ReplyImage.document(html, play: true)?.contains("script-src 'unsafe-inline'") == true else {
+            throw LaunchError(message: "HTML 绘图隔离异常")
+        }
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = root.appendingPathComponent("project")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let file = dir.appendingPathComponent("local.svg")
+        try Data("<svg><circle/></svg>".utf8).write(to: file)
+        try fm.createSymbolicLink(at: dir.appendingPathComponent("link.svg"), withDestinationURL: file)
+        try fm.copyItem(at: file, to: root.appendingPathComponent("outside.svg"))
+        guard ReplyImage.linked("[图](\(file.path))", project: dir.path) != nil,
+              ReplyImage.linked("[图](local.svg)", project: dir.path) != nil,
+              ReplyImage.linked("[图](../outside.svg)", project: dir.path) == nil,
+              ReplyImage.linked("[图](link.svg)", project: dir.path) == nil,
+              ReplyImage.linked("[图](https://example.invalid/image.svg)", project: dir.path) == nil else {
+            throw LaunchError(message: "会话绘图文件范围异常")
+        }
+        try await panel(ReplyView(event: Activity(name: "预览测试", title: "账号测智", message: "已完成", reply: html)),
+                        page: "drawing", size: NSSize(width: 700, height: 470))
+    }
+
     static func verifyCallbacks() async throws {
         let listener = LoginCallbacks(ports: [.any])
         let first = JobControl(), second = JobControl()
@@ -413,6 +442,26 @@ enum LayoutTest {
         defer { panel.orderOut(nil) }
         try await Task.sleep(for: .milliseconds(350))
         try capture(content, page: page)
+        if page == "drawing" {
+            func webView(in view: NSView) -> WKWebView? {
+                if let web = view as? WKWebView { return web }
+                for child in view.subviews {
+                    if let web = webView(in: child) { return web }
+                }
+                return nil
+            }
+            guard let web = webView(in: content) else { throw LaunchError(message: "没有创建预览窗口") }
+            for _ in 0..<30 {
+                try await Task.sleep(for: .milliseconds(100))
+                guard !web.isLoading, let image = try? await web.takeSnapshot(configuration: nil),
+                      let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+                      let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB),
+                      color.blueComponent > 0.65, color.redComponent < 0.3 else { continue }
+                try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "target/layout/drawing-web.png"))
+                return
+            }
+            throw LaunchError(message: "绘图预览没有实际显示 HTML 内的蓝色图形")
+        }
     }
 
     static func verifyWindows() async throws {
@@ -450,7 +499,11 @@ enum LayoutTest {
             throw LaunchError(message: "定位到了另一个实例")
         }
         try await DesktopClients.stop([first], id: "window-test", force: true)
+        for _ in 0..<20 where !second.isTerminated && !InstanceWindow.visible(second.processIdentifier) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         guard first.isTerminated, !second.isTerminated, InstanceWindow.visible(second.processIdentifier) else {
+            print("After quit, target terminated \(first.isTerminated), peer terminated \(second.isTerminated), peer visible \(InstanceWindow.visible(second.processIdentifier))")
             throw LaunchError(message: "超时退出影响了另一个实例")
         }
         try await DesktopClients.stop([second], id: "window-test", force: false)
@@ -550,6 +603,7 @@ enum LayoutTest {
             workspace.state = Snapshot(instances: [a, b], desktop: app, desktopError: nil,
                 cli: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                 cliError: nil, models: [], efforts: ["medium"], library: [linked, spare])
+            try await verifyDrawings()
             try await verifyCallbacks()
             try verifyManagement(live: a, idle: b, state: workspace.state)
             guard workspace.active.map(\.id) == ["a","b"], workspace.pool.map(\.id) == ["second"],
