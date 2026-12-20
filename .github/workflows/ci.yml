@@ -45,10 +45,8 @@ jobs:
         run: cargo metadata --locked --format-version 1 > $null
       - name: Lints
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Application tests
-        run: cargo test --locked
-      - name: Release tests (temporary keys)
-        run: cargo test --locked --example publish
+      - name: Application and release tests (temporary keys)
+        run: cargo test --locked --all-targets
       - name: Build and check unsigned executable
         run: |
           . ./scripts/release-common.ps1

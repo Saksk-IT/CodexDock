@@ -37,7 +37,6 @@ function Get-DockHeaders {
 
 function Invoke-DockApi([string]$Path, [string]$Method='GET', $Data=$null, [string]$File, [switch]$AllowMissing) {
     $uri = "https://api.github.com/repos/$DockRepo/$Path"
-    if ($Path -eq 'graphql') { $uri = 'https://api.github.com/graphql' }
     $opts = @{ Uri=$uri; Headers=(Get-DockHeaders); Method=$Method; MaximumRedirection=0
         SkipHttpErrorCheck=$true; StatusCodeVariable='code'; TimeoutSec=20; ErrorAction='Stop'
         DisableKeepAlive=$true }
@@ -60,7 +59,6 @@ function Invoke-DockApi([string]$Path, [string]$Method='GET', $Data=$null, [stri
         }
         if ($AllowMissing -and $code -eq 404) { return }
         if ($code -ge 200 -and $code -lt 300) {
-            if ($Path -eq 'graphql' -and $result.errors) { throw $result.errors[0].message }
             return $result
         }
         if ($Method -ne 'GET' -or $code -lt 500 -or $try -ge 3) {
@@ -74,14 +72,4 @@ function Get-DockRemoteHead([string]$Branch) {
     $ref = "refs/heads/$Branch"
     $line = Invoke-DockGit ls-remote --heads origin $ref
     if ($line) { return $line.Split()[0] }
-}
-
-function Set-DockStatus([int]$Issue, [string]$Status) {
-    $url = "issues/$Issue"
-    $task = Invoke-DockApi $url
-    if ($task.pull_request) { throw '需要 Issue 编号' }
-    $labels = @($task.labels | Where-Object { $_.name -notlike '状态/*' } | ForEach-Object name)
-    $labels += "状态/$Status"
-    $result = Invoke-DockApi "$url/labels" PUT @{labels=$labels}
-    if ("状态/$Status" -notin $result.name) { throw '任务状态回读失败' }
 }

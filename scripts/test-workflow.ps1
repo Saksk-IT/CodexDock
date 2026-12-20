@@ -73,7 +73,7 @@ exit 0
     Invoke-TestGit commit --quiet -m 'feat: offline'
     $calls = [Collections.Generic.List[string]]::new()
     $transport = [Collections.Generic.List[string]]::new()
-    $failAt = 'test --locked'
+    $failAt = 'test --locked --all-targets'
     Assert-Rejected { & ./merge.ps1 } 'Cargo test 失败'
     if ((Invoke-TestGit rev-parse main) -ne $initial) { throw 'test failure changed main' }
     $failAt = ''
@@ -88,7 +88,7 @@ exit 0
     Write-Host 'PASS offline merge, divergent main, dirty checkout and failed test'
     if ($IsWindows) {
         $before = Invoke-TestGit rev-parse main
-        $failAt = 'test --locked --example publish'
+        $failAt = 'test --locked --all-targets'
         Assert-Rejected { & ./release.ps1 -LocalOnly } 'Cargo test 失败'
         if ((Invoke-TestGit rev-parse main) -ne $before -or (Test-Path -LiteralPath $packages)) { throw 'published before tests' }
         $failAt = ''
