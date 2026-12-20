@@ -17,7 +17,7 @@ struct RecoverySettings: View {
     @State private var blocked = false
 
     private var pool: [Instance] {
-        workspace.active.filter { $0.id != item.id && $0.hasLogin && !$0.options.archived && !$0.options.flagged }
+        workspace.pool.filter { $0.binding != nil && !$0.options.flagged }
     }
     private var rows: [[String: String]] {
         if selected.isEmpty { return original?.targets.map(\.selection) ?? [] }
@@ -46,7 +46,7 @@ struct RecoverySettings: View {
                     }
                 }
                 Section("备用账号 · 两项余额均需高于阈值") {
-                    if pool.isEmpty { Text("需要另一个已登录的空闲实例。").foregroundStyle(.secondary) }
+                    if pool.isEmpty { Text("请先在账号库中授权一个未绑定的备用账号。").foregroundStyle(.secondary) }
                     ForEach(pool) { other in
                         Toggle(isOn: Binding(get: { backups.contains(other.id) }, set: { enabled in
                             if enabled { backups.insert(other.id) } else { backups.remove(other.id) }
@@ -74,7 +74,7 @@ struct RecoverySettings: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }.formStyle(.grouped)
-            Toggle("允许互换本机登录，并通过 CLI 在原项目发送指令。新账号可访问原实例的会话和文件。", isOn: $approved)
+            Toggle("允许切换到所选账号，并通过 CLI 在原项目发送指令。新账号可访问原实例的会话和文件。", isOn: $approved)
                 .fixedSize(horizontal: false, vertical: true)
             if let message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -136,7 +136,10 @@ struct RecoverySettings: View {
                 guard Set(keys).count == sources.count else {
                     throw LaunchError(message: "请先刷新所有勾选账号，确认文件登录有效、账号不同且没有正在执行的任务。")
                 }
-                let plan = RecoveryPlan(targets: inspected, backups: marked.map(\.id), logins: Set(keys),
+                guard let currentID = item.accountId else {
+                    throw LaunchError(message: "请先在此实例绑定已授权账号。")
+                }
+                let plan = RecoveryPlan(targets: inspected, backups: [currentID] + marked.map(\.id), logins: Set(keys),
                                         short: short, week: week, prompt: text, quitDesktop: quitDesktop)
                 try plan.save(item.id)
                 workspace.recoveryStatus[item.id] = "已启用 · \(inspected.count) 个会话"

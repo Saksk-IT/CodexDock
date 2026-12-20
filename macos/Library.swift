@@ -9,16 +9,17 @@ struct LibraryView: View {
     @State private var managing = false
     @State private var managed: [Instance] = []
     @State private var sort = 0
+    @State private var filters = false
     @State private var marked: Set<String> = []
     @State private var exporting = false
     @State private var addingEmails = false
     @State private var tasks = false
 
     private var rows: [Instance] {
-        let matching = (workspace.state?.instances ?? []).filter { item in
+        let matching = (workspace.library).filter { item in
             let info = workspace.accounts[item.id]
             var terms: [String] = [item.name, item.options.group, item.options.note]
-            terms += [info?.email ?? "", info?.plan ?? "", info?.workspace ?? ""]
+            terms += [item.email ?? "", workspace.related(item)?.name ?? "", info?.email ?? "", info?.plan ?? "", info?.workspace ?? ""]
             terms += item.options.tags
             guard search.isEmpty || terms.contains(where: { $0.localizedCaseInsensitiveContains(search) }) else { return false }
             return scope.matches(item, info: info, failed: workspace.issues[item.id] != nil)
@@ -53,13 +54,24 @@ struct LibraryView: View {
                     Button("账号文件…", action: chooseFiles)
                     Button("邮箱清单…") { addingEmails = true }
                 }.fixedSize()
-                Button("导出所选…") { exporting = true }.disabled(selected.isEmpty)
-                Button("添加账号") { edit(Draft()) }.buttonStyle(.borderedProminent)
+                if !selected.isEmpty { Button("导出…") { exporting = true }.disabled(!selected.allSatisfy(\.hasLogin)) }
+                Button("添加账号") { edit(.account()) }.buttonStyle(.borderedProminent)
             }
             HStack {
-                TextField("搜索名称、邮箱、标签或备注", text: $search).textFieldStyle(.roundedBorder)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索账号、标签或实例", text: $search).textFieldStyle(.plain)
+                    if !search.isEmpty {
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                            .foregroundStyle(.secondary).help("清除搜索")
+                    }
+                }.padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
                 Picker("状态", selection: $scope.status) {
                     Text("全部账号").tag(0)
+                    Text("已绑定").tag(8)
+                    Text("未绑定").tag(9)
                     Text("桌面运行中").tag(1)
                     Text("已验证空闲").tag(2)
                     Text("低额度").tag(3)
@@ -74,14 +86,26 @@ struct LibraryView: View {
                     Text("最晚重置").tag(2)
                     Text("5 小时剩余").tag(3)
                     Text("周额度剩余").tag(4)
-                }.labelsHidden().frame(width: 130)
+                }.labelsHidden().frame(width: 114)
+                Button { filters.toggle() } label: {
+                    Image(systemName: filters || scope.group != nil || scope.tag != nil || scope.quality != 0
+                        ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(filters ? Color.accentColor : .secondary)
+                }.help("筛选标记、分组和标签").accessibilityLabel("更多筛选")
             }
-            LibraryFilters(scope: $scope, items: workspace.state?.instances ?? [])
+            if filters { LibraryFilters(scope: $scope, items: workspace.library) }
+            else if scope.group != nil || scope.tag != nil || scope.quality != 0 {
+                HStack {
+                    Text([scope.group, scope.tag, scope.quality == 0 ? nil : (scope.quality == 1 ? "未标记" : "降智")]
+                        .compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+                    Button("清除") { scope.group = nil; scope.tag = nil; scope.quality = 0 }.buttonStyle(.link)
+                }.font(.callout)
+            }
             HStack {
                 Button(!visible.isEmpty && selected.count == visible.count ? "取消全选" : "全选") {
                     marked = selected.count == visible.count ? [] : Set(visible.map(\.id))
                 }.disabled(visible.isEmpty)
-                Text("已选 \(selected.count) 个").foregroundStyle(.secondary)
+                if !selected.isEmpty { Text("已选 \(selected.count)").foregroundStyle(.secondary) }
                 Spacer()
                 if !workspace.batch.isEmpty {
                     Button("停止排队") { workspace.cancelQueue() }.help("取消 \(workspace.batch.count) 个排队任务")
@@ -90,14 +114,15 @@ struct LibraryView: View {
                     Button("批量管理…") { managed = selected; managing = true }
                     if scope.status != 4 { Button("批量任务…") { tasks = true } }
                 }
-                Button(selected.isEmpty ? "刷新当前列表" : "刷新所选") {
-                    workspace.enqueue(selected.isEmpty ? visible : selected)
-                }.disabled(visible.isEmpty)
+                let targets = (selected.isEmpty ? visible : selected).filter { $0.hasLogin && !$0.options.archived }
+                Button(selected.isEmpty ? "刷新额度" : "刷新所选", systemImage: "arrow.clockwise") {
+                    workspace.enqueue(targets)
+                }.disabled(targets.isEmpty || workspace.state?.cli == nil)
             }
             Divider()
             if visible.isEmpty {
-                ContentUnavailableView("没有匹配的账号", systemImage: "person.2",
-                    description: Text("新建实例并登录，或导入自己的账号文件。"))
+                ContentUnavailableView(workspace.library.isEmpty ? "还没有账号" : "没有匹配的账号", systemImage: "person.2",
+                    description: Text(workspace.library.isEmpty ? "添加邮箱或导入账号文件，授权后即可绑定实例。" : "试试清除搜索或调整筛选条件。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -174,7 +199,7 @@ struct EmailImportView: View {
         }.count
         VStack(alignment: .leading, spacing: 12) {
             Text("导入邮箱清单").font(.title2.bold())
-            Text("每行一个邮箱，重复项会自动跳过。仅创建待登录实例，请勿填写密码或验证码。")
+            Text("每行一个邮箱，重复项会自动跳过。只添加账号，不创建实例，请勿填写密码或验证码。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextEditor(text: $text)
                 .font(.body.monospaced()).autocorrectionDisabled().scrollContentBackground(.hidden)
@@ -191,7 +216,7 @@ struct EmailImportView: View {
                 Spacer()
                 if workspace.busy { ProgressView().controlSize(.small) }
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("创建实例") { submit() }.keyboardShortcut(.defaultAction)
+                Button("添加账号") { submit() }.keyboardShortcut(.defaultAction)
                     .disabled(!(1...500).contains(count))
             }
         }
@@ -220,6 +245,10 @@ private struct LibraryRow: View {
     let item: Instance
     @Binding var marked: Set<String>
     let edit: () -> Void
+    @State private var binding = false
+    @State private var restoring = false
+    @State private var composing = false
+    @State private var viewing = false
 
     var body: some View {
         let info = workspace.accounts[item.id]
@@ -228,50 +257,101 @@ private struct LibraryRow: View {
                 Toggle(item.name, isOn: Binding(get: { marked.contains(item.id) }, set: { selected in
                     if selected { marked.insert(item.id) } else { marked.remove(item.id) }
                 })).labelsHidden().toggleStyle(.checkbox)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(item.name).font(.headline).lineLimit(1)
-                        if item.options.flagged { Image(systemName: "flag.fill").foregroundStyle(.orange).help("降智") }
-                        if let plan = info?.plan { Text(plan).foregroundStyle(.secondary) }
-                        if !item.options.group.isEmpty { Text(item.options.group).lineLimit(1).foregroundStyle(.secondary) }
+                Button { viewing = true } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            if item.options.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                            Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                            if item.options.flagged { Image(systemName: "flag.fill").foregroundStyle(.orange).help("降智") }
+                        }
+                        Text(subtitle).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        let labels = [info?.plan, item.options.group.isEmpty ? nil : item.options.group]
+                            .compactMap { $0 } + item.options.tags
+                        if !labels.isEmpty {
+                            Text(labels.joined(separator: " · ")).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(item.name + "\n" + subtitle + "\n查看账号详情")
+                if let quota = info?.limits {
+                    HStack(spacing: 10) {
+                        meter("5 小时", value: quota.short, reset: quota.shortReset)
+                        meter("本周", value: quota.week, reset: quota.weekReset)
                     }
-                    Text(workspace.jobs[item.id] ?? workspace.issues[item.id] ?? info?.email ??
-                         (item.hasLogin ? "待刷新" : "待登录")).lineLimit(1).foregroundStyle(.secondary)
-                    if !item.options.tags.isEmpty {
-                        Text(item.options.tags.joined(separator: " · ")).font(.caption).lineLimit(1).foregroundStyle(Color.accentColor)
-                    }
-                    if let info {
-                        Text("更新于 \(Date(timeIntervalSince1970: info.updated).formatted())").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .trailing, spacing: 5) {
-                    Text("5h  \(percent(info?.limits?.short))    周  \(percent(info?.limits?.week))")
-                        .monospacedDigit()
-                    TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        Text(countdown(info?.limits?.shortReset, now: tick.date)).font(.callout).foregroundStyle(Color.accentColor)
-                    }
+                } else if item.hasLogin {
+                    Text("待刷新").font(.callout).foregroundStyle(.secondary)
                 }
+                Group {
                 if item.options.archived {
                     Button("恢复") { workspace.change([item], action: "restore") }
+                } else if let owner = workspace.related(item) {
+                    Button("查看实例") { workspace.selection = owner.id }
+                } else if item.binding != nil {
+                    Button("绑定…") { binding = true }.disabled(workspace.occupied(item))
                 } else {
-                    Button("打开") { workspace.selection = item.id }
+                    Button(workspace.loginWindows[item.id] == nil ? "授权…" : "返回授权") { workspace.openLogin(item) }
+                        .disabled(workspace.state?.cli == nil)
                 }
+                }.frame(width: 76, alignment: .trailing)
                 Menu {
+                    Button("账号详情…") { viewing = true }
                     Button("编辑…", action: edit)
                     if !item.options.archived {
                         Button(workspace.loginWindows[item.id] == nil ? "授权窗口…" : "返回授权窗口") {
                             workspace.openLogin(item)
                         }.disabled(item.pid != nil || workspace.state?.cli == nil)
                     }
-                    Button("刷新额度") { workspace.enqueue([item]) }
+                    Button("刷新额度") { workspace.enqueue([item]) }.disabled(!item.hasLogin)
+                    Button("账号任务…") { composing = true }.disabled(info?.limits == nil || item.options.archived)
+                    Button(item.options.favorite ? "取消置顶" : "置顶") { workspace.update(item) { $0.favorite.toggle() } }
+                    if let owner = workspace.related(item) {
+                        Button("解除绑定…") { workspace.requestUnbind(owner) }.disabled(owner.pid != nil || workspace.occupied(item))
+                    }
+                    if item.legacyHome == true && item.ownerId == nil {
+                        Button("还原为旧版实例…") { restoring = true }
+                    }
                     Button(item.options.flagged ? "取消降智标记" : "标记降智") { workspace.update(item) { $0.flagged.toggle() } }
                     if !item.options.archived {
                         Button("归档") { workspace.change([item], action: "archive") }
-                            .disabled(item.pid != nil || workspace.jobs[item.id] != nil)
+                            .disabled(item.ownerId != nil || workspace.occupied(item))
                     }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("账号操作")
             }.padding(8)
         }
+        .sheet(isPresented: $viewing) { AccountDetails(workspace: workspace, id: item.id) }
+        .sheet(isPresented: $binding) { BindingSheet(workspace: workspace, account: item) }
+        .sheet(isPresented: $composing) { TaskComposer(workspace: workspace, items: [item]) }
+        .confirmationDialog("还原为实例并保留原目录？", isPresented: $restoring, titleVisibility: .visible) {
+            Button("还原为实例") { workspace.run(["classify", item.id], input: Data(#"{"restore":true}"#.utf8)) }
+        }
+    }
+
+    private func meter(_ label: String, value: Double?, reset: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(label).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(percent(value)).monospacedDigit()
+            }.font(.caption)
+            if let value {
+                ProgressView(value: min(100, max(0, value)), total: 100).controlSize(.small)
+                    .tint(value <= 10 ? .orange : Color.accentColor)
+            }
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                Text(countdown(reset, now: tick.date)).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).monospacedDigit()
+            }
+        }.frame(width: 86)
+        .help(reset.map { "重置于 " + Date(timeIntervalSince1970: $0).formatted() } ?? "未提供重置时间")
+    }
+
+    private var subtitle: String {
+        if let activity = workspace.jobs[item.id] ?? workspace.issues[item.id] { return activity }
+        let status = workspace.related(item).map { "已绑定 · " + $0.name } ??
+            (item.hasLogin ? (item.binding == nil ? "需核验登录" : "未绑定") : "待授权")
+        let mail = workspace.accounts[item.id]?.email ?? item.email
+        return [mail == item.name ? nil : mail, workspace.accounts[item.id]?.workspace, status]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -284,6 +364,15 @@ struct RoutesView: View {
     @State private var running: Set<String> = []
     @State private var results: [String: String] = [:]
     @State private var manager = false
+    @State private var accountMode = false
+
+    private var routes: [Instance] {
+        let all = accountMode ? workspace.library.filter { !$0.options.archived } : workspace.active
+        return all.filter { item in
+            search.isEmpty || [item.name, item.email ?? "", item.options.group, item.options.route, item.options.taskRoute]
+                .contains { $0.localizedCaseInsensitiveContains(search) }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -292,23 +381,32 @@ struct RoutesView: View {
                 Spacer()
                 Button("内核与节点…") { manager = true }.buttonStyle(.borderedProminent)
             }
-            Text("端口测试只检查连接。出口检测通过所选 HTTP 代理访问 api.ipify.org。更改客户端代理后请重启实例。")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("搜索名称、分组或代理地址", text: $search).textFieldStyle(.roundedBorder)
-            List(workspace.active.filter { item in
-                search.isEmpty || [item.name, item.options.group, item.options.route, item.options.taskRoute]
-                    .contains(where: { $0.localizedCaseInsensitiveContains(search) })
-            }) { item in
+            HStack {
+                Picker("代理范围", selection: $accountMode) {
+                    Text("实例").tag(false)
+                    Text("账号").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 154)
+                TextField("搜索名称、分组或代理地址", text: $search).textFieldStyle(.roundedBorder)
+            }
+            Text(accountMode ? "账号代理用于授权、额度和后台任务，绑定后优先于实例的后台代理。" :
+                 "更改客户端代理后请重启实例。后台代理在下次执行任务时生效。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            List(routes) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
+                        Image(systemName: accountMode ? "person.crop.circle" : "rectangle.stack").foregroundStyle(.secondary)
                         Text(item.name).font(.headline).lineLimit(1)
                         Spacer()
                         Button("配置…") { edit(item) }
                     }
-                    route(item, "客户端", "client", item.options.route, item.options.proxy)
-                    route(item, "后台任务", "task", item.options.taskRoute, item.options.taskProxy)
+                    if item.isAccount != true { route(item, "客户端", "client", item.options.route, item.options.proxy) }
+                    let assigned = item.options.taskProxy.isEmpty && accountMode ? item.options.proxy : item.options.taskProxy
+                    let label = accountMode && assigned.isEmpty ? "跟随实例或系统" : (assigned.isEmpty ? "跟随客户端" : (assigned == "direct" ? "直连" : ProxyEngine.label(assigned)))
+                    route(item, accountMode ? "账号代理" : "后台任务", "task", label, assigned)
                 }.padding(.vertical, 8)
-            }.listStyle(.inset)
+            }.listStyle(.inset).overlay {
+                if routes.isEmpty { Text(search.isEmpty ? (accountMode ? "还没有账号" : "还没有实例") : "没有匹配的结果").foregroundStyle(.secondary) }
+            }
         }.padding(24).disabled(workspace.busy)
         .sheet(isPresented: $manager) { NodeManager() }
         .confirmationDialog("通过所选节点检测出口 IP？", isPresented: $confirming, titleVisibility: .visible) {

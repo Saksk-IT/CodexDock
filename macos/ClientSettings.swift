@@ -11,6 +11,7 @@ struct ClientSettings: View {
     @AppStorage("liveSeconds") private var liveSeconds = 0
     @AppStorage("poolSeconds") private var poolSeconds = 0
     @AppStorage("retryQuota") private var retryQuota = false
+    @AppStorage("verifyImported") private var verifyImported = false
     @AppStorage("menuWeek") private var menuWeek = false
     @AppStorage("lowQuotaThreshold") private var threshold = 0
     @State private var denied = false
@@ -27,7 +28,8 @@ struct ClientSettings: View {
         Form {
             Section("后台刷新") {
                 interval("桌面运行中", $liveSeconds)
-                interval("其他已登录实例", $poolSeconds)
+                interval("其他已授权账号", $poolSeconds)
+                Toggle("导入后自动核验已授权账号", isOn: $verifyImported)
                 Toggle("临时失败时自动重试", isOn: $retryQuota)
                 Text("运行中的实例优先。临时失败后依次等待 1、5、15、30 分钟再试。选择手动会停止对应组的定时刷新与重试。").foregroundStyle(.secondary)
             }

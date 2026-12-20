@@ -47,9 +47,11 @@ struct AccountView: View {
     @State private var action = ""
     @State private var confirming = false
     @State private var swapping = false
+    @State private var binding = false
     @State private var identity: [String: String] = [:]
 
     private var account: Account? { workspace.accounts[item.id] }
+    private var empty: Bool { !item.hasLogin && account == nil }
     private var job: String? { workspace.jobs[item.id] ?? (workspace.batch.contains(where: { $0.id == item.id }) ? "排队中" : nil) }
     private var offline: Bool { workspace.state?.cli == nil }
     private var commands: [String: String] {
@@ -58,11 +60,13 @@ struct AccountView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            if empty { emptyCard }
+            else {
             GroupBox {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(account?.email ?? (item.hasLogin ? "已检测到登录文件" : "尚未确认登录"))
+                            Text(account?.email ?? item.email ?? workspace.related(item)?.email ?? "已检测到登录文件")
                                 .font(.headline).textSelection(.enabled).lineLimit(1)
                             Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                         }
@@ -78,12 +82,23 @@ struct AccountView: View {
                             Menu("授权") {
                                 Button(item.hasLogin ? "重新授权…" : "打开授权窗口…") { workspace.openLogin(item) }
                                     .disabled(item.pid != nil)
-                                Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }
-                                Button("与其他实例互换账号…") { swapping = true }
-                                Divider()
-                                Button("退出登录…") { request("logout") }
+                                if item.isAccount != true {
+                                    Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }
+                                    Button("与其他实例互换账号…") { swapping = true }
+                                    Divider()
+                                    Button("退出登录…") { request("logout") }
+                                }
                             }.fixedSize().disabled(offline)
                         }
+                    }
+                    if item.isAccount != true {
+                        HStack {
+                            Label(workspace.related(item)?.name ?? "未关联账号库", systemImage: "link")
+                                .lineLimit(1).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("切换账号…") { binding = true }
+                            if item.accountId != nil { Button("解绑…") { workspace.requestUnbind(item) } }
+                        }.disabled(item.pid != nil || workspace.occupied(item))
                     }
                     if let warning = workspace.issues[item.id] ?? workspace.state?.cliError {
                         Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -124,8 +139,10 @@ struct AccountView: View {
                     }
                 }.padding(10)
             }
+            }
             if let days = account?.daily, !days.isEmpty { usage(days) }
             if account != nil { tasks.disabled(job != nil || offline) }
+            if item.isAccount != true {
             HStack {
                 Label(item.options.route, systemImage: "network").lineLimit(1)
                 if !item.options.group.isEmpty { Label(item.options.group, systemImage: "folder") }
@@ -135,6 +152,7 @@ struct AccountView: View {
                     NSWorkspace.shared.open(URL(fileURLWithPath: item.home, isDirectory: true))
                 }.disabled(!FileManager.default.fileExists(atPath: item.home))
             }.foregroundStyle(.secondary)
+            }
             if !item.options.tags.isEmpty {
                 Label(item.options.tags.joined(separator: " · "), systemImage: "tag")
                     .foregroundStyle(.secondary).textSelection(.enabled)
@@ -144,6 +162,7 @@ struct AccountView: View {
             }
         }
         .sheet(isPresented: $composing) { TaskComposer(workspace: workspace, items: [item]) }
+        .sheet(isPresented: $binding) { BindingSheet(workspace: workspace, unit: item) }
         .sheet(isPresented: $swapping) { SwitchView(workspace: workspace, item: item) }
         .confirmationDialog(commands[action] ?? "确认操作", isPresented: $confirming, titleVisibility: .visible) {
             Button(commands[action] ?? "继续") {
@@ -157,6 +176,31 @@ struct AccountView: View {
             let name = identity["email"] ?? item.name
             if action == "logout" { Text("将在终端退出 \(name)。该实例可能需要重新登录。") }
             else { Text("确认给 \(name) 使用一张重置卡？使用后无法撤销。") }
+        }
+    }
+
+    private var emptyCard: some View {
+        GroupBox {
+            VStack(spacing: 12) {
+                Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 30)).foregroundStyle(.secondary)
+                Text(item.isAccount == true ? "等待授权" : "尚未绑定账号").font(.headline)
+                if item.pid != nil {
+                    Text("在桌面版登录后刷新，或退出桌面版后绑定已有账号。")
+                        .foregroundStyle(.secondary)
+                    Button("刷新登录状态") { workspace.run() }
+                } else {
+                    Text("从账号库选择已授权的账号，也可以直接登录。").foregroundStyle(.secondary)
+                    HStack {
+                        if item.isAccount != true {
+                            Button("绑定账号…") { binding = true }.buttonStyle(.borderedProminent)
+                        }
+                        Button("打开授权窗口…") { workspace.openLogin(item) }.disabled(offline)
+                        if item.isAccount != true {
+                            Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }.disabled(offline)
+                        }
+                    }
+                }
+            }.frame(maxWidth: .infinity).padding(.vertical, 20)
         }
     }
 
@@ -200,7 +244,18 @@ struct AccountView: View {
                 Chart(recent, id: \.date) { row in
                     BarMark(x: .value("日期", String(row.date.suffix(5))), y: .value("用量", row.tokens))
                         .cornerRadius(3)
-                }.frame(height: 112)
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+                        AxisGridLine()
+                        AxisValueLabel {
+                            if let n = value.as(Double.self) {
+                                Text(n.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 130)
             }.padding(10)
         }
     }

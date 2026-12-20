@@ -80,7 +80,7 @@ struct DockApp: App {
                 Button("任务记录") { workspace.selection = "activities" }.keyboardShortcut("3")
                 Button("会话总览") { workspace.selection = "sessions" }.keyboardShortcut("4")
                 Divider()
-                Button("刷新全部额度") { workspace.enqueue(workspace.active) }
+                Button("刷新全部额度") { workspace.enqueue(workspace.refreshTargets) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
@@ -96,6 +96,8 @@ struct DockApp: App {
 struct Dashboard: View {
     @ObservedObject var workspace: Workspace
     @State private var editor: Draft?
+    @State private var organizing: Instance?
+    @State private var binding: Instance?
     @ObservedObject private var updates = Updates.shared
 
     @AppStorage("showSidebar") private var showSidebar = true
@@ -147,7 +149,11 @@ struct Dashboard: View {
                     Text(notice)
                     Spacer()
                     Button("知道了") { workspace.notice = nil }.buttonStyle(.borderless)
-                }.padding(12).background(.bar)
+                }.padding(.horizontal, 14).padding(.vertical, 9).background(.bar)
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(7))
+                        if !Task.isCancelled && workspace.notice == notice { workspace.notice = nil }
+                    }
             }
         }
         .toolbar {
@@ -179,9 +185,20 @@ struct Dashboard: View {
             }
         }
         .sheet(item: $editor) { draft in
-            InstanceEditor(draft: draft, workspace: workspace)
+            if draft.email != nil { AccountEditor(draft: draft, workspace: workspace) }
+            else { InstanceEditor(draft: draft, workspace: workspace) }
         }
+        .sheet(item: $organizing) { item in ClassifySheet(workspace: workspace, item: item) }
+        .sheet(item: $binding) { item in BindingSheet(workspace: workspace, unit: item) }
         .sheet(item: $workspace.report) { event in ReplyView(event: event) }
+        .alert(item: $workspace.unbinding) { target in
+            Alert(title: Text("解除「\(target.name)」的账号绑定？"),
+                  message: Text("最新登录将保存在账号库，项目、会话和配置留在原实例。"),
+                  primaryButton: .default(Text("解除绑定")) {
+                    do { workspace.run(["bind", target.id], input: try workspace.bindingInput(target, account: nil)) }
+                    catch { workspace.error = error.localizedDescription }
+                  }, secondaryButton: .cancel(Text("取消")))
+        }
         .alert("操作未完成", isPresented: Binding(
             get: { workspace.error != nil },
             set: { if !$0 { workspace.error = nil } }
@@ -223,7 +240,15 @@ struct Dashboard: View {
                             Button(item.options.favorite ? "取消置顶" : "置顶") {
                                 workspace.update(item) { $0.favorite.toggle() }
                             }
-                            Button("刷新额度") { workspace.enqueue([item]) }
+                            Button(item.accountId == nil ? "绑定账号…" : "切换账号…") { binding = item }
+                                .disabled(item.pid != nil || workspace.occupied(item))
+                            if item.accountId != nil {
+                                Button("解除账号绑定…") { workspace.requestUnbind(item) }
+                            }
+                            Button("刷新额度") { workspace.enqueue([item]) }.disabled(!item.hasLogin)
+                            if !item.hasLogin && item.project == nil && item.pid == nil {
+                                Button("移入账号库…") { organizing = item }
+                            }
                             Button("归档实例") { workspace.change([item], action: "archive") }
                                 .disabled(item.pid != nil || workspace.jobs[item.id] != nil)
                         }
@@ -232,6 +257,13 @@ struct Dashboard: View {
             }
             .listStyle(.sidebar)
             Divider()
+            if let archived = workspace.state?.instances.filter({ $0.options.archived }), !archived.isEmpty {
+                Menu("已归档实例（\(archived.count)）") {
+                    ForEach(archived) { item in
+                        Button("恢复 · " + item.name) { workspace.change([item], action: "restore") }
+                    }
+                }.padding(.horizontal, 12).padding(.top, 8)
+            }
             HStack {
                 Button { editor = Draft() } label: {
                     navigationItem("新建实例", symbol: "plus.circle")
@@ -389,14 +421,22 @@ private struct PathRow: View {
 struct Draft: Identifiable, Encodable {
     var id: String { original ?? "new" }
     enum CodingKeys: String, CodingKey {
-        case original = "id", name, project, options
+        case original = "id", name, project, options, email
     }
     var options: Options
     var original: String?
     var name: String
     var project: String?
+    var email: String?
+
+    static func account() -> Draft {
+        var draft = Draft()
+        draft.email = ""
+        return draft
+    }
 
     init(_ item: Instance? = nil) {
+        email = item?.isAccount == true ? (item?.email ?? "") : nil
         options = item?.options ?? Options()
         original = item?.id
         name = item?.name ?? ""

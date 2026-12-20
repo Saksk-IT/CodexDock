@@ -94,8 +94,8 @@ extension Workspace {
     }
 
     private func availableForRecovery(_ item: Instance) -> Bool {
-        !item.options.archived && !item.options.flagged && item.hasLogin && !launching.contains(item.id) &&
-        jobs[item.id] == nil && !batch.contains(where: { $0.id == item.id }) && loginWindows[item.id] == nil
+        !item.options.archived && !item.options.flagged && related(item)?.options.flagged != true &&
+        item.hasLogin && !occupied(item) && loginWindows[item.id] == nil
     }
 
     private func readForRecovery(_ id: String) async throws -> Account {
@@ -112,7 +112,7 @@ extension Workspace {
 
     private func candidate(_ plan: RecoveryPlan, excluding info: Account) async throws -> (Instance, Account) {
         var best: (Instance, Account, Double)?
-        for other in active where plan.backups.contains(other.id) && other.pid == nil && availableForRecovery(other) {
+        for other in pool where plan.backups.contains(other.id) && other.pid == nil && availableForRecovery(other) {
             try Task.checkCancellation()
             jobs[other.id] = "检查备用账号"
             defer { jobs[other.id] = nil }
@@ -172,16 +172,20 @@ extension Workspace {
             recoveryTasks[id] = nil
             nextRecovery[id] = Date().addingTimeInterval(exchanged || failure ? 180 : 60)
             if Task.isCancelled { result = "已停用，请在原会话确认已发送的任务" }
-            if exchanged { result = "已互换登录，已完成 \(completed) 条。\(result)" }
+            if exchanged { result = "已切换账号，已完成 \(completed) 条。\(result)" }
             recoveryStatus[id] = result
             if exchanged || failure || Task.isCancelled {
                 record(Activity(name: item.name, title: "自动换号续跑", message: result, failed: failure))
             }
-            if exchanged, let reserved { enqueue([item, reserved]) }
+            if exchanged { run() }
             if reopen { run(["desktop", id]) }
         }
         do {
             guard let plan = try RecoveryPlan.load(id) else { return }
+            guard let currentID = item.accountId, plan.backups.contains(currentID) else {
+                result = "请重新选择备用账号并确认续跑设置"
+                return
+            }
             let selections = plan.targets.map(\.selection)
             let rows = try await RecoveryTarget.inspect(id, selections)
             let pending = plan.pending(rows)
@@ -203,7 +207,7 @@ extension Workspace {
             jobs[backup.id] = "保留备用登录"
             reserved = backup
             for seconds in (1...8).reversed() {
-                let message = "\(seconds) 秒后与「\(backup.name)」互换，可停用取消"
+                let message = "\(seconds) 秒后切换到「\(backup.name)」，可停用取消"
                 recoveryStatus[id] = message
                 jobs[id] = message
                 try await Task.sleep(for: .seconds(1))
@@ -219,7 +223,7 @@ extension Workspace {
                   let a = first.binding, let b = second.binding else {
                 throw LaunchError(message: "登录或额度已变更，未切换。")
             }
-            let input = try JSONEncoder().encode(["first": a, "second": b])
+            let input = try JSONSerialization.data(withJSONObject: ["first": a, "second": b, "account": backup.id, "automatic": true] as [String: Any])
             if let pid = current.pid {
                 let latest = try await Task.detached { try Runtime.read() }.value
                 try await quitForRecovery(id, pid: pid, snapshot: latest)
@@ -230,11 +234,16 @@ extension Workspace {
             guard !final.isEmpty else { return }
             try Task.checkCancellation()
             _ = try await Task.detached {
-                try Runtime.call(["swap", id, backup.id], input: input)
+                try Runtime.call(["bind", id], input: input)
             }.value
             exchanged = true
             accounts[id] = nil
             accounts[backup.id] = nil
+            accounts[currentID] = nil
+            state = try await Task.detached { try Runtime.read() }.value
+            guard state?.instances.first(where: { $0.id == id })?.accountId == backup.id else {
+                throw LaunchError(message: "绑定关系已变化，请重新检查账号。")
+            }
             for target in final {
                 jobs[id] = "正在续跑 \(completed + 1)/\(final.count)"
                 recoveryStatus[id] = jobs[id]

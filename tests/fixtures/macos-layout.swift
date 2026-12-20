@@ -137,13 +137,27 @@ enum LayoutTest {
             let base = "/Library/Application Support/CodexDock/instances/"
             let app = "/Applications/ChatGPT.app"
             let a = Instance(id: "a", name: "codex", project: nil, home: base + "47a67bc0-cc00-4000-8000-bc30f7000000",
-                workdir: "/Applications", pid: 1234, options: Options(group: "开发", tags: ["工作"]), hasLogin: true)
+                workdir: "/Applications", pid: 1234, options: Options(group: "开发", tags: ["工作"]), hasLogin: true,
+                accountId: "first", binding: "proof")
             let b = Instance(id: "b", name: "文档项目", project: nil, home: base + "b",
                 workdir: "/Applications", pid: nil, options: Options(flagged: true), hasLogin: false)
             try verifyManagement(live: a, idle: b)
+            let linked = Instance(id: "first", name: "个人账号", project: nil, home: a.home, workdir: a.home, pid: 1234,
+                                  options: Options(group: "开发", favorite: true), hasLogin: true, isAccount: true,
+                                  ownerId: a.id, email: "example@example.invalid", binding: "proof")
+            let spare = Instance(id: "second", name: "long-account-for-layout+sample@example.invalid", project: nil,
+                                 home: "/example", workdir: "/example", pid: nil, options: Options(tags: ["工作"]),
+                                 hasLogin: true, isAccount: true, email: "long-account-for-layout+sample@example.invalid",
+                                 binding: "proof")
             workspace.state = Snapshot(instances: [a, b], desktop: app, desktopError: nil,
                 cli: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-                cliError: nil, models: [], efforts: ["medium"])
+                cliError: nil, models: [], efforts: ["medium"], library: [linked, spare])
+            guard workspace.active.map(\.id) == ["a","b"], workspace.pool.map(\.id) == ["second"],
+                  workspace.refreshTargets.map(\.id) == ["a","second"], workspace.related(linked)?.id == a.id,
+                  Draft.account().email != nil, Draft().email == nil, Draft(spare).email == spare.email,
+                  (try? workspace.bindingInput(b, account: linked)) == nil,
+                  (try? workspace.bindingInput(b, account: spare)) != nil
+            else { throw LaunchError(message: "账号库与实例归属或绑定范围异常") }
             let now = Date().timeIntervalSince1970
             let limits = Limits(short: 72.5, week: 48, shortReset: now + 9000, weekReset: now + 325000,
                                 allowed: true, credits: 1, expiry: nil)
@@ -167,15 +181,23 @@ enum LayoutTest {
             else { throw LaunchError(message: "自动续跑范围或额度异常") }
             workspace.accounts[a.id] = Account(email: "example@example.invalid", plan: "Plus",
                 workspace: "开发", updated: now, limits: limits, warning: nil, message: nil, reply: nil,
-                daily: (10...23).map { UsageDay(date: "2026-01-\($0)", tokens: ($0 * 179) % 1400 + 200) })
+                daily: (10...23).map { UsageDay(date: "2026-01-\($0)", tokens: (($0 * 179) % 1400 + 200) * 100000) }, binding: "proof")
+            workspace.accounts[linked.id] = workspace.accounts[a.id]
+            workspace.accounts[spare.id] = Account(email: spare.name, plan: "Plus", workspace: nil, updated: now,
+                limits: limits, warning: nil, message: nil, reply: nil, daily: nil, binding: "proof")
             workspace.selection = a.id
             try await Task.sleep(for: .milliseconds(650))
             guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
                 throw LaunchError(message: "未找到工作台窗口")
             }
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
+                                               ("unbound", 0, 940, 620), ("library-wide", 0, 940, 620),
                                                ("library", 0, 800, 540), ("routes", 0, 940, 620), ("sessions", 0, 800, 540)] {
-                workspace.selection = tab == 2 || page == "account" ? a.id : page
+                switch page {
+                case "unbound": workspace.selection = b.id
+                case "library-wide": workspace.selection = "library"
+                default: workspace.selection = tab == 2 || page == "account" ? a.id : page
+                }
                 workspace.detailTab = tab
                 NSApp.appearance = NSAppearance(named: page == "library" ? .darkAqua : .aqua)
                 window.appearance = NSApp.appearance
@@ -195,7 +217,10 @@ enum LayoutTest {
             try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",
                             size: NSSize(width: 470, height: 365))
-            try await panel(BatchEditor(workspace: workspace, items: [a, b], saved: {}), page: "batch",
+            try await panel(AccountEditor(draft: .account(), workspace: workspace), page: "new-account", size: NSSize(width: 500, height: 418))
+            try await panel(BindingSheet(workspace: workspace, unit: b), page: "bind", size: NSSize(width: 560, height: 480))
+            try await panel(AccountDetails(workspace: workspace, id: linked.id), page: "account-details", size: NSSize(width: 570, height: 524))
+            try await panel(BatchEditor(workspace: workspace, items: [linked, spare], saved: {}), page: "batch",
                             size: NSSize(width: 460, height: 250))
             try await panel(LoginPage(panel: LoginPanel(item: b, owner: workspace)), page: "login",
                             size: NSSize(width: 760, height: 550))

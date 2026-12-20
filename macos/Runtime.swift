@@ -39,6 +39,13 @@ struct Instance: Identifiable, Decodable {
     let pid: Int32?
     let options: Options
     let hasLogin: Bool
+    var isAccount: Bool?
+    var ownerId: String?
+    var accountId: String?
+    var email: String?
+    var binding: String?
+    var legacyHome: Bool?
+    var linkedID: String? { ownerId ?? accountId }
 }
 
 struct Snapshot: Decodable {
@@ -49,6 +56,8 @@ struct Snapshot: Decodable {
     let cliError: String?
     let models: [String]
     let efforts: [String]
+    var library: [Instance] = []
+    var records: [Instance] { instances + library }
 }
 
 struct Limits: Decodable {
@@ -214,7 +223,8 @@ enum Runtime {
         guard task.terminationStatus == 0 else {
             let message = String(decoding: diagnostics.prefix(1000), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw LaunchError(message: message.isEmpty ? "操作未完成，请刷新后重试。" : message)
+            throw LaunchError(message: message.isEmpty ? "操作未完成，请刷新后重试。" :
+                (message.hasPrefix("Error: ") ? String(message.dropFirst(7)) : message))
         }
         return bytes
     }
@@ -229,13 +239,18 @@ final class Workspace: ObservableObject {
     @Published var state: Snapshot?
     @Published var detailTab = 0
     @Published var selection: String? {
-        didSet { if oldValue != selection { detailTab = 0 } }
+        didSet { if oldValue != selection { detailTab = 0; notice = nil } }
     }
     @Published var busy = false
     @Published private(set) var launching = Set<String>()
     private var reloadPending = false
     @Published var error: String?
     @Published var notice: String?
+    @Published var unbinding: Instance?
+    func requestUnbind(_ item: Instance) {
+        guard item.pid == nil, !occupied(item) else { error = "请先退出客户端并等待账号任务结束。"; return }
+        unbinding = item
+    }
     @Published var accounts: [String: Account] = [:]
     @Published var issues: [String: String] = [:]
     @Published var jobs: [String: String] = [:]
@@ -289,6 +304,25 @@ final class Workspace: ObservableObject {
     static let pages = ["library", "routes", "activities", "sessions"]
 
     var current: Instance? { state?.instances.first { $0.id == selection } }
+    var library: [Instance] { state?.library ?? [] }
+    var records: [Instance] { state?.records ?? [] }
+    var pool: [Instance] { library.filter { !$0.options.archived && $0.ownerId == nil } }
+    var refreshTargets: [Instance] {
+        let ids = Set(active.map(\.id))
+        return (active + library.filter { !$0.options.archived && !ids.contains($0.ownerId ?? "") }).filter { $0.hasLogin }
+    }
+    func related(_ item: Instance) -> Instance? { records.first { $0.id == item.linkedID } }
+    func setInfo(_ info: Account?, for item: Instance, warning: String? = nil) {
+        for key in [item.id, item.linkedID].compactMap({ $0 }) {
+            accounts[key] = info
+            issues[key] = warning ?? info?.warning
+        }
+    }
+    func occupied(_ item: Instance) -> Bool {
+        [item.id, item.linkedID].compactMap { $0 }.contains { key in
+            jobs[key] != nil || launching.contains(key) || batch.contains { $0.id == key }
+        }
+    }
     var active: [Instance] {
         (state?.instances ?? []).filter { !$0.options.archived || $0.pid != nil }
             .sorted { $0.options.favorite && !$1.options.favorite }
@@ -322,6 +356,10 @@ final class Workspace: ObservableObject {
     }
 
     func record(_ event: Activity) {
+        if event.failed && event.title == "刷新额度" {
+            activities.removeAll { $0.failed && $0.title == event.title && $0.name == event.name &&
+                $0.message == event.message && event.date.timeIntervalSince($0.date) < 300 }
+        }
         activities.insert(event, at: 0)
         // Keep up to 100 replies independently of the last 100 status events.
         let sameKind: (Activity) -> Bool = { ($0.reply == nil) == (event.reply == nil) }
@@ -361,13 +399,49 @@ final class Workspace: ObservableObject {
                 }.value
                 let previous = state
                 state = snapshot
+                let prior = Dictionary(uniqueKeysWithValues: (previous?.records ?? []).map { ($0.id, $0) })
+                for item in snapshot.records {
+                    if let old = prior[item.id], old.linkedID != item.linkedID || old.binding != item.binding {
+                        if accounts[item.id]?.binding != item.binding {
+                            accounts[item.id] = nil
+                            issues[item.id] = nil
+                            low.remove(item.id)
+                            refresh.finish(item.id, now: .distantPast)
+                        }
+                    }
+                }
+                for row in snapshot.library {
+                    if let owner = row.ownerId, let info = accounts[row.id] ?? accounts[owner], info.binding == row.binding {
+                        setInfo(info, for: row)
+                    }
+                }
+                if arguments.first == "save-account" {
+                    selection = "library"
+                    notice = "账号已保存，可在账号库中授权或绑定实例。"
+                }
+                if arguments.first == "classify" {
+                    selection = snapshot.instances.contains(where: { $0.id == arguments.last }) ? arguments.last : "library"
+                    notice = "已更新记录归属，原目录保持不变。"
+                }
+                if arguments.first == "bind" {
+                    notice = "已更新账号绑定。原项目、会话和桌面数据保持不变。"
+                    if let item = snapshot.instances.first(where: { $0.id == arguments.last }), item.hasLogin { enqueue([item]) }
+                }
                 if arguments.first == "configure" || arguments.first == "create" {
                     let id = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     if previous?.instances.contains(where: { $0.id == id }) != true { selection = id }
                 }
                 if let action = arguments.first, ["import", "contacts", "export", "batch", "proxy-ip", "check-proxy"].contains(action) {
-                    notice = try JSONDecoder().decode([String: String].self, from: result)["message"]
-                    if action == "import" || action == "contacts" { selection = "library" }
+                    let data = try JSONSerialization.jsonObject(with: result) as? [String: Any]
+                    let summary = data?["message"] as? String
+                    if action == "import" || action == "contacts" {
+                        selection = "library"
+                        if UserDefaults.standard.bool(forKey: "verifyImported"), snapshot.cli != nil,
+                           let ids = data?["imported"] as? [String] {
+                            enqueue(snapshot.library.filter { ids.contains($0.id) && $0.hasLogin })
+                        }
+                    }
+                    notice = summary
                 }
                 if arguments.first == "swap" {
                     let ids = Set(arguments.dropFirst())
@@ -394,11 +468,11 @@ final class Workspace: ObservableObject {
                 if !Self.pages.contains(selection ?? "") && !active.contains(where: { $0.id == selection }) {
                     selection = active.first?.id ?? (snapshot.instances.isEmpty ? nil : "library")
                 }
-                for item in snapshot.instances {
-                    if item.hasLogin && accounts[item.id] == nil && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == false {
+                for item in snapshot.records {
+                    if item.hasLogin && accounts[item.id] == nil && prior[item.id]?.hasLogin == false {
                         refresh.finish(item.id, now: .distantPast)
                     }
-                    if !item.hasLogin && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == true {
+                    if !item.hasLogin && prior[item.id]?.hasLogin == true {
                         accounts[item.id] = nil
                     }
                     if item.hasLogin, arguments.isEmpty, pendingLogins.remove(item.id) != nil {
@@ -486,7 +560,7 @@ final class Workspace: ObservableObject {
     }
 
     func configure(_ draft: Draft, completion: ((String?) -> Void)? = nil) {
-        do { run(["configure"], input: try JSONEncoder().encode(draft), completion: completion) }
+        do { run([draft.email == nil ? "configure" : "save-account"], input: try JSONEncoder().encode(draft), completion: completion) }
         catch {
             if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
         }
@@ -514,7 +588,7 @@ final class Workspace: ObservableObject {
         Updates.shared.check(automatic: true)
         batch.removeAll { $0.automatic }
         guard refresh.enabled, state?.cli != nil else { return }
-        let due = active.filter { ($0.hasLogin || accounts[$0.id] != nil) && refresh.due($0) }
+        let due = refreshTargets.filter { refresh.due($0) }
         enqueue(due.sorted { $0.pid != nil && $1.pid == nil }, automatic: true)
     }
 
@@ -524,7 +598,10 @@ final class Workspace: ObservableObject {
         if !automatic { batch.removeAll { $0.automatic && requested.contains($0.id) } }
         var scheduled = Set(batch.map(\.id))
         var additions: [QueuedTask] = []
-        for item in items where jobs[item.id] == nil && scheduled.insert(item.id).inserted {
+        for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) {
+            if let linked = item.linkedID, jobs[linked] != nil || scheduled.contains(linked) { continue }
+            if action == "account" && !item.hasLogin && accounts[item.id] == nil && !pendingLogins.contains(item.id) { continue }
+            scheduled.insert(item.id)
             var fields = parameters
             if action != "account" {
                 guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
@@ -540,7 +617,8 @@ final class Workspace: ObservableObject {
             defer { draining = false }
             while let next = batch.first {
                 batch.removeFirst()
-                guard let item = state?.instances.first(where: { $0.id == next.id }) else { continue }
+                guard let item = records.first(where: { $0.id == next.id }) else { continue }
+                if let linked = item.linkedID, jobs[linked] != nil { continue }
                 if next.automatic && (!refresh.due(item) || (!item.hasLogin && accounts[item.id] == nil)) { continue }
                 if next.action != "account" && item.options.archived { continue }
                 await execute(next.action, item: item, parameters: next.parameters, queued: true)
@@ -565,7 +643,8 @@ final class Workspace: ObservableObject {
             let info = try await Task.detached {
                 try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input, control: control))
             }.value
-            accounts[id] = info
+            setInfo(info, for: item)
+            if let linked = item.linkedID { refresh.finish(linked, failed: info.limits == nil) }
             refresh.finish(id, failed: info.limits == nil)
             checkLowQuota(item, info: info)
             if action == "authorize" { run() }
@@ -588,7 +667,7 @@ final class Workspace: ObservableObject {
             }
             issues[id] = error.localizedDescription
             if action == "account" {
-                accounts[id] = nil
+                setInfo(nil, for: item, warning: error.localizedDescription)
                 let login = error.localizedDescription.contains("请先在此实例登录") ||
                     error.localizedDescription.contains("无法核对登录账号")
                 refresh.finish(id, failed: true, loginRequired: login)

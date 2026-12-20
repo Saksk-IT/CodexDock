@@ -268,7 +268,7 @@ struct ActivitiesView: View {
                 ForEach(workspace.batch) { task in
                     HStack {
                         Image(systemName: "clock")
-                        Text(workspace.state?.instances.first(where: { $0.id == task.id })?.name ?? "")
+                        Text(workspace.records.first(where: { $0.id == task.id })?.name ?? "")
                             .lineLimit(1)
                         Spacer()
                         Text(["account": "等待刷新", "test": "等待测智", "wake": "等待唤醒"][task.action] ?? "排队中")
@@ -276,7 +276,7 @@ struct ActivitiesView: View {
                         Button("取消") { workspace.cancel(task.id) }
                     }.padding(.vertical, 5)
                 }
-                ForEach(workspace.active.filter { workspace.jobs[$0.id] != nil }) { item in
+                ForEach(workspace.records.filter { workspace.jobs[$0.id] != nil }) { item in
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(item.name)
@@ -346,7 +346,7 @@ struct DockMenu: View {
     var body: some View {
         Button("显示工作台") { show() }
         Button("会话总览") { workspace.selection = "sessions"; show() }
-        Button("刷新全部额度") { workspace.enqueue(workspace.active) }
+        Button("刷新全部额度") { workspace.enqueue(workspace.refreshTargets) }
         Divider()
         ForEach(workspace.active) { item in
             let limits = workspace.accounts[item.id]?.limits

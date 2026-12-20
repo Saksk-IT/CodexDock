@@ -136,7 +136,7 @@ final class ProxyEngine: @unchecked Sendable {
     func remove(_ node: ProxyNode) throws {
         lock.lock()
         defer { lock.unlock() }
-        let all = try Runtime.read().instances
+        let all = try Runtime.read().records
         guard !all.contains(where: { $0.options.proxy == node.route || $0.options.taskProxy == node.route }),
               workers[node.id]?.process.isRunning != true else {
             throw LaunchError(message: "请先解除所有分配、关闭使用该节点的客户端并停止内核。")

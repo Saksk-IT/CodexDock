@@ -86,11 +86,13 @@ struct LibraryScope: Equatable {
         if quality == 1 && !options.flagged || quality == 2 && options.flagged { return false }
         switch status {
         case 1: return item.pid != nil
-        case 2: return item.pid == nil && info?.limits != nil
+        case 2: return item.pid == nil && item.ownerId == nil && info?.limits != nil
         case 3: return (info?.limits?.short ?? 100) <= 10 || (info?.limits?.week ?? 100) <= 10 || info?.limits?.allowed == false
         case 5: return !item.hasLogin && info == nil
         case 6: return failed
         case 7: return options.favorite
+        case 8: return item.ownerId != nil
+        case 9: return item.ownerId == nil
         default: return true
         }
     }
@@ -146,7 +148,7 @@ struct BatchEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("批量管理 \(items.count) 个实例").font(.title2.bold())
+            Text("批量管理 \(items.count) 个账号").font(.title2.bold())
             Text(items.map(\.name).joined(separator: "、")).foregroundStyle(.secondary).lineLimit(2)
             Picker("操作", selection: $action) {
                 Group {
@@ -159,8 +161,7 @@ struct BatchEditor: View {
                     Text("标记降智").tag("flag")
                     Text("取消降智标记").tag("unflag")
                 }
-                Text("设置客户端代理").tag("setProxy")
-                Text("设置后台代理").tag("setTaskProxy")
+                Text("设置账号代理").tag("setTaskProxy")
                 if items.first?.options.archived == true {
                     Text("恢复归档").tag("restore")
                 } else {
@@ -174,9 +175,9 @@ struct BatchEditor: View {
             } else if action == "setProxy" || action == "setTaskProxy" {
                 RouteEditor(title: "代理", inherit: action == "setProxy" ? "跟随系统" : "跟随客户端", address: $value, custom: $custom)
                     .id(action)
-                Text("客户端下次启动时生效，后台任务下次执行时生效。").foregroundStyle(.secondary)
+                Text("下次授权或执行账号任务时生效，客户端代理由实例设置。").foregroundStyle(.secondary)
             } else if action == "archive" {
-                Text("请先退出客户端。归档后保留所有项目和会话，可在“已归档”中恢复。").foregroundStyle(.secondary)
+                Text("已绑定的账号请先解绑。归档后保留登录资料，可在“已归档”中恢复。").foregroundStyle(.secondary)
             }
             if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -185,11 +186,11 @@ struct BatchEditor: View {
                 Button("应用更改") { confirmation = true }.keyboardShortcut(.defaultAction)
                     .disabled(items.isEmpty || items.count > 500 || (custom && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
-            if items.count > 500 { Text("每批最多 500 个实例，请缩小筛选范围。") }
+            if items.count > 500 { Text("每批最多 500 个账号，请缩小筛选范围。") }
         }
         .padding(24).frame(width: 460).disabled(workspace.busy)
         .interactiveDismissDisabled(workspace.busy)
-        .confirmationDialog("将此更改应用到所选的 \(items.count) 个实例？", isPresented: $confirmation, titleVisibility: .visible) {
+        .confirmationDialog("将此更改应用到所选的 \(items.count) 个账号？", isPresented: $confirmation, titleVisibility: .visible) {
             Button("确认应用") {
                 workspace.change(items, action: action, value: value) { message in
                     if let message { problem = message } else { saved(); dismiss() }

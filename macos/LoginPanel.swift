@@ -60,7 +60,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
     init(item: Instance, owner: Workspace) {
         self.item = item
         self.owner = owner
-        email = owner.accounts[item.id]?.email ?? (item.name.contains("@") ? item.name : "")
+        email = item.email ?? owner.accounts[item.id]?.email ?? (item.name.contains("@") ? item.name : "")
         super.init()
     }
 
@@ -138,8 +138,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
                     return try JSONDecoder().decode(Account.self, from: data)
                 }.value
                 guard control === job else { owner.run(); return }
-                owner.accounts[id] = result
-                owner.issues[id] = result.warning
+                owner.setInfo(result, for: item)
                 owner.refresh.finish(id)
                 owner.notice = "\(item.name) 已完成授权并核对身份。"
                 owner.record(Activity(name: item.name, title: "浏览器授权", message: "已完成授权"))
@@ -287,7 +286,7 @@ struct LoginPage: View {
                 Button("关闭") { panel.close() }.keyboardShortcut(.cancelAction)
             }
             HStack {
-                TextField("登录邮箱（可选）", text: $panel.email).disabled(panel.running)
+                TextField("登录邮箱（可选）", text: $panel.email).disabled(panel.running || panel.item.email != nil)
                 Button("复制账号") { panel.copy(.email) }.disabled(panel.email.isEmpty)
                 Button("复制密码") { panel.copy(.password) }.disabled(panel.email.isEmpty)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
