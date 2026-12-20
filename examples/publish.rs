@@ -1,5 +1,7 @@
 //! Offline release signer. The desktop binary contains only the public key.
 #[cfg(windows)]
+#[path = "publish/backup.rs"]
+mod backup;
 #[path = "../src/update/manifest.rs"]
 mod manifest;
 #[cfg(windows)]
@@ -7,30 +9,31 @@ mod manifest;
 mod protected;
 
 #[cfg(windows)]
-use anyhow::{bail, ensure, Context, Result};
-#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use ed25519_dalek::{Signature, VerifyingKey};
 #[cfg(windows)]
 use ed25519_dalek::{Signer, SigningKey};
 #[cfg(windows)]
-use manifest::{Manifest, MAX_MANIFEST, TARGET};
+use manifest::TARGET;
+use manifest::{Manifest, MAX_MANIFEST};
 #[cfg(windows)]
 use protected::Protected;
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
+use std::io::Write;
 use std::{
     env, fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 #[cfg(windows)]
 use zeroize::Zeroizing;
 
-#[cfg(windows)]
 const PUBLIC: &str = "assets/update.pub";
 
-#[cfg(windows)]
 fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let f = fs::File::open(path)?;
     ensure!(f.metadata()?.is_file(), "发布文件无效");
@@ -84,40 +87,53 @@ fn signed_manifest(signing: &SigningKey, version: &str, exe: &[u8]) -> Manifest 
 }
 
 #[cfg(windows)]
-fn publish(private: &Path, directory: &Path) -> Result<()> {
+fn publish(private: &Path, directory: &Path, commit: &str) -> Result<()> {
     let exe = fs::read("target/release/codexdock.exe")?;
-    let m = {
-        let key: Protected = serde_json::from_slice(
-            &fs::read(private).context("请使用生成发布密钥的 Windows 用户")?,
-        )?;
-        let seed = Zeroizing::new(key.open::<[u8; 32]>(TARGET)?);
-        signed_manifest(
-            &SigningKey::from_bytes(&seed),
-            env!("CARGO_PKG_VERSION"),
-            &exe,
-        )
-    };
     let public = fs::read_to_string(PUBLIC)?;
+    let signing = SigningKey::from_bytes(&*backup::load(private, &public)?);
+    let m = signed_manifest(&signing, env!("CARGO_PKG_VERSION"), &exe);
+    fs::create_dir_all(directory)?;
+    // A separate signature binds a portable archive to its exact source commit.
+    // The two public GitHub assets remain compatible with older clients.
+    let signature = signing.sign(&source_message(&m, commit)?).to_bytes();
+    let file = directory.join("source.sig");
+    if !file.try_exists()? {
+        save_new(&file, &signature)?;
+    }
+    ensure!(read_file(&file, 64)? == signature, "已有其他构建的签名记录");
     deploy(directory, &m, &exe, &public)
 }
 
-#[cfg(windows)]
-fn verify(directory: &Path) -> Result<()> {
-    let public = fs::read_to_string(PUBLIC)?;
+fn source_message(m: &Manifest, commit: &str) -> Result<Vec<u8>> {
+    ensure!(
+        commit.len() == 40 && commit.bytes().all(|x| x.is_ascii_hexdigit()),
+        "无效提交"
+    );
+    Ok(format!("CodexDock-source-v1\n{commit}\n{}", m.message()).into_bytes())
+}
+
+fn verify(
+    directory: &Path,
+    version: &str,
+    commit: Option<&str>,
+    public: &str,
+) -> Result<(Manifest, Vec<u8>)> {
     let m: Manifest =
         serde_json::from_slice(&read_file(&directory.join("latest.json"), MAX_MANIFEST)?)?;
-    m.verify(&public)?;
-    ensure!(m.version == env!("CARGO_PKG_VERSION"), "清单版本不匹配");
-    m.verify_exe(&read_file(&directory.join(m.file_name()), m.size)?)?;
-    m.verify_exe(&read_file(
-        Path::new("target/release/codexdock.exe"),
-        m.size,
-    )?)?;
+    m.verify(public)?;
+    ensure!(m.version == version, "清单版本不匹配");
+    if let Some(sha) = commit {
+        let key = VerifyingKey::try_from(STANDARD.decode(public.trim())?.as_slice())?;
+        let sig = Signature::from_slice(&read_file(&directory.join("source.sig"), 64)?)?;
+        key.verify_strict(&source_message(&m, sha)?, &sig)?;
+    }
+    let exe = read_file(&directory.join(m.file_name()), m.size)?;
+    m.verify_exe(&exe)?;
     println!(
         "Ed25519 / SHA-256 OK  v{}  {} bytes  {}",
         m.version, m.size, m.sha256
     );
-    Ok(())
+    Ok((m, exe))
 }
 
 #[cfg(windows)]
@@ -160,21 +176,49 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     result
 }
 
-#[cfg(windows)]
 fn main() -> Result<()> {
-    let root = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?);
-    let key = root.join("CodexDockPublisher/signing-key.dpapi");
     let mut args = env::args_os().skip(1);
-    match args
+    let action = args
         .next()
         .and_then(|arg| arg.into_string().ok())
-        .as_deref()
-    {
-        Some("init") => init(&key),
-        Some("publish") if args.next().is_none() => publish(&key, &root.join("CodexDock/releases")),
-        Some("verify") => verify(&PathBuf::from(args.next().context("请指定本机验收目录")?)),
-        _ => bail!("用法：publish init / publish publish / publish verify <本机验收目录>"),
+        .unwrap_or_default();
+    let folder = args.next().map(PathBuf::from);
+    let rest = args
+        .map(|s| s.into_string().map_err(|_| anyhow::anyhow!("参数无效")))
+        .collect::<Result<Vec<_>>>()?;
+    if action == "verify" && (1..=2).contains(&rest.len()) {
+        let dir = folder.ok_or_else(|| anyhow::anyhow!("缺少目录"))?;
+        verify(
+            &dir,
+            &rest[0],
+            rest.get(1).map(String::as_str),
+            &fs::read_to_string(PUBLIC)?,
+        )?;
+        return Ok(());
     }
+    #[cfg(windows)]
+    {
+        let root = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?);
+        let key = root.join("CodexDockPublisher/signing-key.dpapi");
+        match (action.as_str(), folder, rest.as_slice()) {
+            ("init", None, []) => return init(&key),
+            ("export" | "import", Some(path), []) => {
+                return backup::transfer(&key, &path, action == "export")
+            }
+            ("check-key", None, []) => {
+                backup::load(&key, &fs::read_to_string(PUBLIC)?)?;
+                return Ok(());
+            }
+            ("publish", Some(path), [sha]) => return publish(&key, &path, sha),
+            ("promote", Some(path), [version, sha]) => {
+                let public = fs::read_to_string(PUBLIC)?;
+                let (m, exe) = verify(&path, version, Some(sha), &public)?;
+                return deploy(&root.join("CodexDock/releases"), &m, &exe, &public);
+            }
+            _ => {}
+        }
+    }
+    bail!("请使用 release.ps1 或密钥迁移脚本，签名需要 Windows")
 }
 
 #[cfg(windows)]
@@ -203,8 +247,23 @@ fn local_feed_advances_only_after_the_binary_verifies() -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn main() -> std::process::ExitCode {
-    eprintln!("The Windows release signer requires Windows DPAPI.");
-    std::process::ExitCode::FAILURE
+#[cfg(windows)]
+#[test]
+fn portable_package_binds_source_and_version() -> Result<()> {
+    let temp = env::temp_dir().join(format!("dock-source-{}", uuid::Uuid::new_v4()));
+    let signing = SigningKey::from_bytes(&[8; 32]);
+    let public = STANDARD.encode(signing.verifying_key().as_bytes());
+    let sha = "a".repeat(40);
+    let m = signed_manifest(&signing, "1.0.0", b"MZ-demo");
+    deploy(&temp, &m, b"MZ-demo", &public)?;
+    assert!(verify(&temp, "1.0.0", Some(&sha), &public).is_err());
+    save_new(
+        &temp.join("source.sig"),
+        &signing.sign(&source_message(&m, &sha)?).to_bytes(),
+    )?;
+    verify(&temp, "1.0.0", Some(&sha), &public)?;
+    assert!(verify(&temp, "1.0.1", Some(&sha), &public).is_err());
+    assert!(verify(&temp, "1.0.0", Some(&"b".repeat(40)), &public).is_err());
+    fs::remove_dir_all(temp)?;
+    Ok(())
 }
