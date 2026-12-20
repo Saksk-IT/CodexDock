@@ -222,15 +222,43 @@ struct Dashboard: View {
         }.padding(.vertical, 4)
     }
 
+    // Use an explicit destination for the entire row. A changing count must
+    // never wrap the selection tag or become a separate click target.
+    private func destination(_ key: String, _ title: String, _ symbol: String, count: Int = 0) -> some View {
+        Button {
+            workspace.selection = key
+        } label: {
+            HStack(spacing: 8) {
+                navigationItem(title, symbol: symbol)
+                Spacer(minLength: 0)
+                if count > 0 {
+                    Text(count.formatted()).font(.caption.weight(.medium)).monospacedDigit()
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(.primary.opacity(0.12), in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .contentShape(Rectangle())
+            #if LAYOUT_TEST
+            .background(SidebarProbe(key: key).allowsHitTesting(false))
+            #endif
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(count > 0 ? "\(count) 项任务" : "")
+        .accessibilityIdentifier("workspace.\(key)")
+        .tag(key)
+    }
+
     private var sidebar: some View {
         VStack(spacing: 0) {
             List(selection: $workspace.selection) {
                 Section("工作台") {
-                    navigationItem("账号库", symbol: "person.2").tag("library")
-                    navigationItem("代理管理", symbol: "network").tag("routes")
-                    navigationItem("任务记录", symbol: "clock.arrow.circlepath").tag("activities")
-                        .badge(workspace.jobs.count + workspace.batch.count)
-                    navigationItem("会话总览", symbol: "bubble.left.and.bubble.right").tag("sessions")
+                    destination("library", "账号库", "person.2")
+                    destination("routes", "代理管理", "network")
+                    destination("activities", "任务记录", "clock.arrow.circlepath",
+                                count: workspace.jobs.count + workspace.batch.count)
+                    destination("sessions", "会话总览", "bubble.left.and.bubble.right")
                 }
                 Section("我的实例") {
                     ForEach(workspace.active) { item in
@@ -239,7 +267,9 @@ struct Dashboard: View {
                                 .imageScale(.large).frame(width: 18)
                             Text(item.name).lineLimit(1)
                             Spacer()
-                            if item.pid != nil {
+                            if let operation = workspace.desktopProgress[item.id] {
+                                ProgressView().controlSize(.small).accessibilityLabel(operation.rawValue)
+                            } else if item.pid != nil {
                                 Circle().fill(.green).frame(width: 7, height: 7)
                                     .accessibilityLabel("桌面运行中")
                             }
@@ -320,11 +350,12 @@ private struct InstanceView: View {
     @State private var closing = false
 
     var body: some View {
-        let starting = workspace.launching.contains(item.id)
+        let operation = workspace.desktopProgress[item.id]
+        let starting = operation != nil
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 10) {
                 Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
-                if item.pid != nil {
+                if item.pid != nil && !starting {
                     Label("桌面运行中", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 }
                 Spacer()
@@ -340,13 +371,23 @@ private struct InstanceView: View {
             }
             HStack(spacing: 10) {
                 Button { workspace.openDesktop(item) } label: {
-                    Label(starting ? "正在启动…" : (item.pid == nil ? "启动桌面版" : "显示窗口"), systemImage: "macwindow")
+                    Label(item.pid == nil ? "启动桌面版" : "显示窗口", systemImage: "macwindow")
                 }.buttonStyle(.borderedProminent).disabled(state.desktop == nil || starting)
                 Button { workspace.run(["terminal", item.id]) } label: {
                     Label("启动 CLI", systemImage: "terminal")
                 }.disabled(state.cli == nil)
                 Button("恢复会话") { workspace.detailTab = 1 }.disabled(state.cli == nil)
             }.controlSize(.large)
+            if let operation {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(operation.rawValue).font(.callout)
+                }
+                .accessibilityElement(children: .combine)
+                #if LAYOUT_TEST
+                .background(LayoutProbe(name: "desktop-progress"))
+                #endif
+            }
             Picker("实例详情", selection: $workspace.detailTab) {
                 Text("账号与额度").tag(0)
                 Text("会话").tag(1)

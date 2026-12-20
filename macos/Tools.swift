@@ -257,23 +257,21 @@ struct ActivitiesView: View {
     @State private var clearing = false
 
     private var matching: [Activity] {
-        workspace.activities.filter { item in
-            if filter == 1 && item.reply == nil { return false }
-            if filter == 2 && !item.failed { return false }
-            return search.isEmpty || [item.name, item.title, item.details ?? "", item.message, item.reply ?? ""]
-                .contains(where: { $0.localizedCaseInsensitiveContains(search) })
-        }
+        workspace.activities.filter { $0.matches(search, filter: filter) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("任务记录").font(.largeTitle.bold())
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "activities-title"))
+                    #endif
                 Spacer()
                 Button("导出诊断…", action: diagnostics)
                 Button("清空记录…") { clearing = true }.disabled(workspace.activities.isEmpty)
             }
-            Toggle("在这台 Mac 上保留最近的任务回复", isOn: Binding(
+            Toggle("在这台 Mac 上保留最近的账号任务回复", isOn: Binding(
                 get: { workspace.rememberReplies }, set: { _ in saving = true }
             )).confirmationDialog(workspace.rememberReplies ? "关闭保存并删除已存档的回复？" : "在本机保存任务回复？",
                                   isPresented: $saving, titleVisibility: .visible) {
@@ -281,7 +279,11 @@ struct ActivitiesView: View {
                     workspace.setHistory(!workspace.rememberReplies)
                 }
             } message: {
-                Text("实例名称、时间、模型和回复将以明文保存在本机应用目录，最多 100 条、4 MB。关闭后仅保留当前运行中的记录。")
+                Text("账号测智等任务的名称、时间、模型和回复会以明文保存在本机，最多 100 条、4 MB。关闭后删除存档，仅保留本次运行的记录。终端与桌面对话不会写入这里。")
+            }
+            HStack {
+                Text("CLI 和桌面版的对话请在会话总览中查看。").font(.callout).foregroundStyle(.secondary)
+                Button("会话总览") { workspace.selection = "sessions" }.buttonStyle(.link)
             }
             HStack {
                 TextField("搜索账号、实例、任务或回复", text: $search).textFieldStyle(.roundedBorder)
@@ -333,8 +335,16 @@ struct ActivitiesView: View {
             }.listStyle(.inset).scrollContentBackground(.hidden)
                 .overlay {
                     if matching.isEmpty && workspace.batch.isEmpty && workspace.jobs.isEmpty {
-                        ContentUnavailableView(workspace.activities.isEmpty ? "还没有任务记录" : "没有匹配的记录",
-                                               systemImage: "clock.arrow.circlepath")
+                        if workspace.activities.isEmpty {
+                            ContentUnavailableView("还没有任务记录", systemImage: "clock.arrow.circlepath",
+                                description: Text("启动客户端、恢复会话或执行账号任务后，操作结果会显示在这里。"))
+                        } else {
+                            ContentUnavailableView {
+                                Label("没有匹配的记录", systemImage: "magnifyingglass")
+                            } actions: {
+                                Button("清除筛选") { search = ""; filter = 0 }
+                            }
+                        }
                     }
                 }
         }.padding(24)

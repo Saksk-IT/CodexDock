@@ -97,9 +97,11 @@ struct AccountView: View {
                             Label(linked.map { $0.name == $0.email ? "已绑定账号库" : "已绑定 · " + $0.name } ?? "未关联账号库", systemImage: "link")
                                 .lineLimit(1).foregroundStyle(.secondary)
                             Spacer()
-                            Button("切换账号…") { binding = true }
+                            Button(item.accountId == nil ? "绑定账号…" : "切换账号…") { binding = true }
                             if item.accountId != nil { Button("解绑…") { workspace.requestUnbind(item) } }
                         }.disabled(item.pid != nil || workspace.occupied(item))
+                        .help(item.pid != nil ? "请先退出此实例的桌面版和 Skydive。" :
+                              workspace.occupied(item) ? "请等待当前操作结束。" : "管理此实例使用的账号，项目和会话保留在原处。")
                     }
                     if let warning = workspace.issues[item.id] ?? workspace.state?.cliError {
                         Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

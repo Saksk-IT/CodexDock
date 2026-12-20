@@ -130,6 +130,27 @@ struct Activity: Identifiable, Codable {
     var failed = false
     var reply: String?
     var details: String?
+
+    func matches(_ search: String, filter: Int) -> Bool {
+        if filter == 1 && reply == nil { return false }
+        if filter == 2 && !failed { return false }
+        return search.isEmpty || [name, title, details ?? "", message, reply ?? ""]
+            .contains { $0.localizedCaseInsensitiveContains(search) }
+    }
+
+    static func terminal(_ arguments: [String], in state: Snapshot?, failure: String? = nil) -> Activity? {
+        guard arguments.count > 1, let item = state?.instances.first(where: { $0.id == arguments[1] }) else { return nil }
+        let title: String
+        switch arguments[0] {
+        case "terminal": title = "启动 CLI"
+        case "terminal-login": title = "终端登录"
+        case "terminal-logout": title = "终端退出登录"
+        case "terminal-resume", "terminal-resume-here": title = "恢复会话"
+        default: return nil
+        }
+        return Activity(name: item.name, title: title, message: failure ?? "已请求打开终端，请在终端查看结果。",
+                        failed: failure != nil)
+    }
 }
 
 struct LaunchError: LocalizedError {
@@ -160,6 +181,13 @@ final class JobControl: @unchecked Sendable {
 }
 
 enum Runtime {
+    static func displayError(_ diagnostics: String) -> String {
+        let summary = diagnostics.components(separatedBy: "\nCaused by:").first ?? diagnostics
+        let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = text.hasPrefix("Error: ") ? String(text.dropFirst(7)) : text
+        return message.isEmpty ? "操作未完成，请刷新后重试。" : message
+    }
+
     static func loginURL(_ bytes: Data) throws -> URL {
         let fields = try JSONDecoder().decode([String: String].self, from: bytes)
         guard let link = fields["browser"], let url = URL(string: link),
@@ -221,10 +249,7 @@ enum Runtime {
         let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {
-            let message = String(decoding: diagnostics.prefix(1000), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw LaunchError(message: message.isEmpty ? "操作未完成，请刷新后重试。" :
-                (message.hasPrefix("Error: ") ? String(message.dropFirst(7)) : message))
+            throw LaunchError(message: displayError(String(decoding: diagnostics.prefix(1000), as: UTF8.self)))
         }
         return bytes
     }
@@ -232,6 +257,13 @@ enum Runtime {
     static func read() throws -> Snapshot {
         try JSONDecoder().decode(Snapshot.self, from: call(["list"]))
     }
+}
+
+enum DesktopPhase: String {
+    case starting = "正在启动桌面版，等待确认进程…"
+    case quitting = "正在退出桌面版，请留意窗口中的确认提示…"
+    case closingForRestart = "重启 1/2 · 正在等待原窗口退出…"
+    case restarting = "重启 2/2 · 正在启动并确认新进程…"
 }
 
 @MainActor
@@ -245,7 +277,8 @@ final class Workspace: ObservableObject {
         didSet { if oldValue != selection { detailTab = 0; notice = nil } }
     }
     @Published var busy = false
-    @Published private(set) var launching = Set<String>()
+    @Published var desktopProgress = [String: DesktopPhase]()
+    var launching: Set<String> { Set(desktopProgress.keys) }
     private var reloadPending = false
     @Published var error: String?
     @Published var notice: String?
@@ -405,6 +438,7 @@ final class Workspace: ObservableObject {
                 }.value
                 let previous = state
                 state = snapshot
+                if let event = Activity.terminal(arguments, in: snapshot) { record(event) }
                 let prior = Dictionary(uniqueKeysWithValues: (previous?.records ?? []).map { ($0.id, $0) })
                 for item in snapshot.records {
                     if let old = prior[item.id], old.linkedID != item.linkedID || old.binding != item.binding {
@@ -431,6 +465,10 @@ final class Workspace: ObservableObject {
                 }
                 if arguments.first == "bind" {
                     notice = "已更新账号绑定。原项目、会话和桌面数据保持不变。"
+                    if let unit = snapshot.instances.first(where: { $0.id == arguments.last }) {
+                        record(Activity(name: unit.name, title: "账号绑定",
+                                        message: unit.accountId == nil ? "已解除绑定" : "已更新绑定"))
+                    }
                     if snapshot.cli != nil, let item = snapshot.instances.first(where: { $0.id == arguments.last }), item.hasLogin { enqueue([item]) }
                 }
                 if arguments.first == "configure" || arguments.first == "create" {
@@ -491,6 +529,9 @@ final class Workspace: ObservableObject {
                 }
                 completion?(nil)
             } catch {
+                if let event = Activity.terminal(arguments, in: state, failure: "终端操作未完成，请检查客户端和项目目录。") {
+                    record(event)
+                }
                 if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
             }
         }
@@ -709,21 +750,26 @@ final class Workspace: ObservableObject {
 
     enum DesktopAction { case show, quit, restart }
 
-    func launchDesktop(_ item: Instance) {
+    func launchDesktop(_ item: Instance, restarting: Bool = false) {
         let id = item.id
-        guard !item.options.archived, launching.insert(id).inserted else { return }
+        guard !item.options.archived, desktopProgress[id] == nil else { return }
+        let title = restarting ? "重启桌面版" : "启动桌面版"
+        desktopProgress[id] = restarting ? .restarting : .starting
         Task {
             defer {
-                launching.remove(id)
+                desktopProgress[id] = nil
                 run()
             }
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
                     try Runtime.call(["desktop", id])
                 }.value
+                let message = "已确认桌面进程，窗口和会话可能仍在载入。"
+                record(Activity(name: item.name, title: title, message: message))
+                if selection == id { notice = message }
             } catch {
-                record(Activity(name: item.name, title: "启动桌面版", message: error.localizedDescription, failed: true))
-                self.error = "\(item.name) 启动失败。\(error.localizedDescription)"
+                record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
+                self.error = "\(item.name) \(title)失败。\(error.localizedDescription)"
             }
         }
     }
@@ -734,9 +780,16 @@ final class Workspace: ObservableObject {
             if action == .show { launchDesktop(item) }
             return
         }
+        let title = action == .restart ? "重启桌面版" : "退出桌面版"
+        if action != .show {
+            desktopProgress[item.id] = action == .restart ? .closingForRestart : .quitting
+        }
         busy = true
         Task {
-            defer { finishOperation() }
+            defer {
+                if desktopProgress[item.id] != .restarting { desktopProgress[item.id] = nil }
+                finishOperation()
+            }
             do {
                 let snapshot = try await Task.detached { try Runtime.read() }.value
                 state = snapshot
@@ -751,7 +804,9 @@ final class Workspace: ObservableObject {
                     for _ in 0..<20 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
                     state = try await Task.detached { try Runtime.read() }.value
                     guard app.isTerminated else {
-                        notice = "请查看桌面版是否需要确认。退出后可手动重新启动。"
+                        let message = "尚未确认退出。请查看桌面版是否需要确认，退出后可手动启动。"
+                        notice = message
+                        record(Activity(name: item.name, title: title, message: message, failed: true))
                         return
                     }
                     if action == .restart {
@@ -759,12 +814,19 @@ final class Workspace: ObservableObject {
                               !current.options.archived, current.pid == nil, state?.desktop == snapshot.desktop else {
                             throw LaunchError(message: "实例或客户端已变化，请刷新后手动启动。")
                         }
-                        launchDesktop(current)
+                        desktopProgress[item.id] = nil
+                        launchDesktop(current, restarting: true)
+                    } else {
+                        record(Activity(name: item.name, title: title, message: "原窗口已退出。"))
+                        if selection == item.id { notice = "桌面版已退出。" }
                     }
                 } else if !app.activate(options: [.activateAllWindows]) {
                     throw LaunchError(message: "无法显示此窗口，请刷新后重试。")
                 }
             } catch {
+                if action != .show {
+                    record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
+                }
                 self.error = error.localizedDescription
             }
         }

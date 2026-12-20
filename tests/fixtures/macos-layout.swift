@@ -1,6 +1,18 @@
 // The layout host has its own bundle identifier and no account helper.
 import SwiftUI
 
+// Get the real row bounds even when the List uses an AppKit cell host.
+struct SidebarProbe: NSViewRepresentable {
+    let key: String
+    final class TransparentView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> TransparentView { TransparentView(frame: .zero) }
+    func updateNSView(_ view: TransparentView, context: Context) {
+        if key == "activities" { LayoutTest.activitiesRow = view }
+    }
+}
+
 struct LayoutProbe: View {
     let name: String
     var body: some View {
@@ -15,8 +27,41 @@ struct LayoutProbe: View {
 @MainActor
 enum LayoutTest {
     static var frames = [String: CGRect]()
+    static weak var activitiesRow: NSView?
 
-    static func verifyManagement(live: Instance, idle: Instance) throws {
+    static func clickActivities(_ workspace: Workspace, in window: NSWindow, instance: Instance) async throws {
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        defer { workspace.jobs[instance.id] = nil }
+        for (index, offset) in [9, 45, -35, -10].enumerated() {
+            workspace.jobs[instance.id] = index == 3 ? "刷新额度" : nil
+            workspace.selection = "sessions"
+            try await Task.sleep(for: .milliseconds(250))
+            frames["activities-title"] = nil
+            guard let row = activitiesRow, row.window === window, row.bounds.width > 100,
+                  row.bounds.height >= 24, workspace.selection == "sessions"
+            else { throw LaunchError(message: "找不到任务记录的可点击区域") }
+            let frame = row.convert(row.bounds, to: nil)
+            let point = NSPoint(x: (offset < 0 ? frame.maxX : frame.minX) + CGFloat(offset), y: frame.midY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                         context: nil, eventNumber: index * 2 + (type == .leftMouseDown ? 1 : 2),
+                         clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+                else { throw LaunchError(message: "无法构造窗口内的鼠标事件") }
+                NSApp.postEvent(event, atStart: false)
+            }
+            for _ in 0..<30 {
+                if workspace.selection == "activities", frames["activities-title"] != nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard workspace.selection == "activities", frames["activities-title"] != nil else {
+                throw LaunchError(message: "从会话总览点击任务记录失败，位置 \(offset)")
+            }
+        }
+    }
+
+    static func verifyManagement(live: Instance, idle: Instance, state: Snapshot?) throws {
         let fields = LoginFields(seed: "gezdgnbv gy3tqojq gezdgnbv gy3tqojq")
         for (seconds, expected) in [(59.0,"287082"),(1111111109.0,"081804"),(1234567890.0,"005924")] {
             guard try fields.code(at: Date(timeIntervalSince1970: seconds)) == expected else {
@@ -82,8 +127,18 @@ enum LayoutTest {
         defer { try? FileManager.default.removeItem(at: folder) }
         let reply = Activity(name: "示例", title: "测试", message: "完成", reply: "只读示例")
         let other = Activity(name: "示例", title: "刷新", message: "忽略")
-        try archive.save([other, reply])
-        try archive.save([other, reply])
+        guard let launch = Activity.terminal(["terminal", live.id], in: state),
+              let resume = Activity.terminal(["terminal-resume-here", live.id, "private-id"], in: state),
+              let failure = Activity.terminal(["terminal", idle.id], in: state, failure: "失败"),
+              launch.matches("cli", filter: 0), !launch.matches("", filter: 1),
+              resume.matches("恢复", filter: 0), !resume.matches("private-id", filter: 0),
+              !resume.matches("", filter: 2), failure.matches(idle.name, filter: 2),
+              reply.matches("只读示例", filter: 1), !reply.matches("刷新", filter: 1),
+              Activity.terminal(["list"], in: state) == nil,
+              Runtime.displayError("Error: 已占用\n\nCaused by:\n    would block") == "已占用"
+        else { throw LaunchError(message: "终端操作、任务筛选或错误说明异常") }
+        try archive.save([launch, other, reply])
+        try archive.save([failure, resume, other, reply])
         let events = try archive.read()
         guard events.count == 1, events.first?.id == reply.id, events.first?.reply == reply.reply else {
             throw LaunchError(message: "任务记录读取错误")
@@ -141,7 +196,6 @@ enum LayoutTest {
                 accountId: "first", binding: "proof")
             let b = Instance(id: "b", name: "文档项目", project: nil, home: base + "b",
                 workdir: "/Applications", pid: nil, options: Options(flagged: true), hasLogin: false)
-            try verifyManagement(live: a, idle: b)
             let waiting = Session(id: "1", title: "", cwd: nil, status: "active", updated: nil, waiting: true)
             let running = Session(id: "2", title: "", cwd: nil, status: "active", updated: nil)
             let idle = Session(id: "3", title: "", cwd: nil, status: "notLoaded", updated: nil)
@@ -159,6 +213,7 @@ enum LayoutTest {
             workspace.state = Snapshot(instances: [a, b], desktop: app, desktopError: nil,
                 cli: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                 cliError: nil, models: [], efforts: ["medium"], library: [linked, spare])
+            try verifyManagement(live: a, idle: b, state: workspace.state)
             guard workspace.active.map(\.id) == ["a","b"], workspace.pool.map(\.id) == ["second"],
                   workspace.refreshTargets.map(\.id) == ["a","second"], workspace.related(linked)?.id == a.id,
                   Draft.account().email != nil, Draft().email == nil, Draft(spare).email == spare.email,
@@ -197,6 +252,18 @@ enum LayoutTest {
             guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
                 throw LaunchError(message: "未找到工作台窗口")
             }
+            try await clickActivities(workspace, in: window, instance: a)
+            workspace.selection = a.id
+            workspace.desktopProgress[a.id] = .closingForRestart
+            guard workspace.occupied(a), workspace.occupied(linked), !workspace.occupied(b) else {
+                throw LaunchError(message: "重启期间的实例占用范围异常")
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            guard let content = window.contentView, frames["desktop-progress"] != nil else {
+                throw LaunchError(message: "没有显示桌面重启进度")
+            }
+            try capture(content, page: "restart")
+            workspace.desktopProgress[a.id] = nil
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
                                                ("unbound", 0, 940, 620), ("empty-threads", 1, 800, 540),
                                                ("activities", 0, 940, 620), ("library-wide", 0, 940, 620),

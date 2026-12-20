@@ -122,6 +122,9 @@ struct BindingSheet: View {
     @State private var problem: String?
     @State private var search = ""
     @State private var confirming = false
+    @State private var checkedID: String?
+    @State private var checkFailure: String?
+    @State private var attempt = 0
 
     private var choices: [Instance] {
         let all = unit == nil ? workspace.active : workspace.pool.sorted { left, right in
@@ -135,8 +138,39 @@ struct BindingSheet: View {
                 .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(search) }
         }
     }
-    private var target: Instance? { unit ?? choices.first { $0.id == selection } }
-    private var incoming: Instance? { account ?? choices.first { $0.id == selection } }
+    private var target: Instance? {
+        if let unit { return workspace.active.first { $0.id == unit.id } }
+        return choices.first { $0.id == selection }
+    }
+    private var incoming: Instance? {
+        if let account { return workspace.pool.first { $0.id == account.id } }
+        return choices.first { $0.id == selection }
+    }
+    private var ready: Bool {
+        checkedID == target?.id && checkFailure == nil &&
+            target.map(available) == true && incoming.map(available) == true && problem == nil
+    }
+
+    @MainActor private func checkTarget() async {
+        checkedID = nil
+        checkFailure = nil
+        problem = nil
+        guard let id = target?.id else { return }
+        #if LAYOUT_TEST
+        checkedID = id
+        #else
+        do {
+            _ = try await Task.detached(priority: .userInitiated) {
+                try Runtime.call(["binding-status", id])
+            }.value
+            guard !Task.isCancelled, target?.id == id else { return }
+            checkedID = id
+        } catch {
+            guard !Task.isCancelled, target?.id == id else { return }
+            checkFailure = error.localizedDescription
+        }
+        #endif
+    }
 
     private func available(_ item: Instance) -> Bool {
         !workspace.occupied(item) && item.pid == nil && !item.options.archived &&
@@ -146,7 +180,7 @@ struct BindingSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(unit == nil ? "选择要绑定的实例" : "从账号库选择账号").font(.title2.bold())
-            if let unit {
+            if unit != nil, let unit = target {
                 Text("实例 · \(unit.name)    当前账号 · \(workspace.related(unit)?.name ?? "未绑定")")
                     .lineLimit(1).truncationMode(.middle)
             } else if let account {
@@ -183,22 +217,39 @@ struct BindingSheet: View {
                 }
             }
             .onAppear { if unit != nil { selection = best } }
-            Text("切换前请退出实例的桌面版、终端和 Skydive。原账号回到账号库，项目和会话留在实例中，新账号可以访问这些本地资料。")
+            Text("切换前请退出桌面版、终端和 Skydive。原账号会回到账号库，新账号可以访问实例中的项目和会话。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let problem { Text(problem).foregroundStyle(.red) }
+            if let reason = problem ?? checkFailure {
+                HStack(spacing: 12) {
+                    Label(reason, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("重新检查") {
+                        workspace.run { message in
+                            if let message { problem = message } else { attempt += 1 }
+                        }
+                    }.fixedSize()
+                }
+            }
             HStack {
+                if target != nil && checkedID == nil && checkFailure == nil {
+                    ProgressView().controlSize(.small)
+                    Text("正在检查实例占用…").foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(target?.hasLogin == true ? "切换账号…" : "绑定账号…") { confirming = true }
                     .buttonStyle(.borderedProminent)
-                    .disabled(target.map(available) != true || incoming.map(available) != true)
+                    .disabled(!ready)
             }
         }.padding(20).frame(width: 560, height: 480)
+        .task(id: "\(target?.id ?? "")-\(attempt)") { await checkTarget() }
+        .onChange(of: incoming?.id) { _, _ in problem = nil }
         .disabled(workspace.busy).interactiveDismissDisabled(workspace.busy)
         .confirmationDialog("确认将「\(incoming?.name ?? "")」绑定到「\(target?.name ?? "")」？",
                             isPresented: $confirming, titleVisibility: .visible) {
             Button("确认绑定") {
-                guard let target, let incoming else { return }
+                guard ready, let target, let incoming else { return }
                 do {
                     let data = try workspace.bindingInput(target, account: incoming)
                     workspace.run(["bind", target.id], input: data) { message in
@@ -216,7 +267,7 @@ struct BindingSheet: View {
             guard row.binding != nil else { return "请先授权" }
             let info = workspace.accounts[row.id]
             let labels = [row.email == row.name ? nil : row.email, info?.plan, info?.workspace,
-                          row.options.group.isEmpty ? nil : row.options.group].compactMap { $0 }
+                          row.options.group.isEmpty || (row.options.flagged && row.options.group == "降智") ? nil : row.options.group].compactMap { $0 }
             return labels.isEmpty ? "已授权 · 未绑定" : labels.joined(separator: " · ")
         }
         return workspace.related(row)?.name ?? (row.hasLogin ? "请先核对原登录" : "未绑定")
