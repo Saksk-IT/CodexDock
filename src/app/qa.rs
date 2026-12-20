@@ -285,6 +285,89 @@ impl App {
         self.act(action);
     }
 
+    pub(crate) fn verify_library_filters(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+        let accounts = self.data.accounts.clone();
+        let at = now();
+        let today = chrono::Local::now().date_naive();
+        for (i, a) in self.data.accounts.iter_mut().enumerate() {
+            let q = a.quota.as_mut().unwrap();
+            if i != 7 {
+                q.hourly_reset_time = Some(at + (8 - i as i64) * 2020 - 1);
+            }
+            q.weekly_reset_time = Some(at + (i as i64 + 1) * 77700);
+            a.contact.until = (today + chrono::Duration::days(20 + i as i64)).to_string();
+            a.updated = at - i as i64 * 106;
+        }
+        for k in [3, 5, 6] {
+            self.data.accounts[k].contact.tags.push("工作".into());
+        }
+        let first = |a: &App| {
+            a.canvas
+                .hits
+                .iter()
+                .find_map(|(_, (key, k))| (*key == "accountProxy").then_some(*k))
+                .unwrap()
+        };
+        self.go(1);
+        self.draw().unwrap();
+        self.click_visible(("quality", 2));
+        assert_eq!(self.visible_accounts(), [0, 1, 2, 3, 4, 6, 7, 8]);
+        self.click_visible(("resetOrder", 1));
+        snapshot(self, "library-countdown");
+        assert_eq!(first(self), 6);
+        self.click_visible(("select", 6));
+        self.click_visible(("layout", 1));
+        snapshot(self, "library-countdown-list");
+        assert_eq!(first(self), 6);
+        self.click_visible(("resetOrder", 2));
+        self.draw().unwrap();
+        assert_eq!(first(self), 0);
+        assert_eq!(self.selected, HashSet::from([6]));
+        self.click_visible(("filter", 2));
+        assert!(self.selected.is_empty());
+        self.submit(("tags", 0), vec!["工作".into()]).unwrap();
+        assert_eq!(self.visible_accounts(), [3, 6]);
+        self.draw().unwrap();
+        assert_eq!(first(self), 3);
+        self.click_visible(("all", 0));
+        assert_eq!(self.batch(), [3, 6]);
+        self.click_visible(("quality", 1));
+        assert_eq!(self.visible_accounts(), [5]);
+        self.click_visible(("filter", 1));
+        self.draw().unwrap();
+        assert!(self.visible_accounts().is_empty());
+        self.click_visible(("clearFilters", 0));
+        assert_eq!(self.visible_accounts().len(), accounts.len());
+        self.click_visible(("resetOrder", 0));
+        self.click_visible(("layout", 0));
+        self.draw().unwrap();
+        assert_eq!(first(self), 0);
+        self.data.accounts[0]
+            .quota
+            .as_mut()
+            .unwrap()
+            .weekly_percentage = 0;
+        self.data.accounts[1]
+            .quota
+            .as_mut()
+            .unwrap()
+            .hourly_reset_time = Some(at - 1);
+        self.data.accounts[1].updated = at - 86400;
+        self.data.accounts[2].quota = None;
+        self.data.accounts[2].updated = 0;
+        snapshot(self, "library-reset-states");
+        self.click_visible(("riskList", 0));
+        assert_eq!(self.visible_accounts(), [5]);
+        self.click_visible(("quality", 0));
+        assert_eq!(self.visible_accounts().len(), accounts.len());
+        self.submit(("tags", 0), vec!["降智".into()]).unwrap();
+        assert_eq!(self.visible_accounts(), [5]);
+        self.click_visible(("quality", 2));
+        assert_eq!(self.visible_accounts().len(), accounts.len() - 1);
+        self.data.accounts = accounts;
+        self.go(0);
+    }
+
     pub(crate) fn verify_rules(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let has = |a: &App, action: Action| a.canvas.hits.iter().any(|(_, k)| *k == action);
         for key in [
@@ -1226,7 +1309,7 @@ impl App {
         self.tick();
         assert!(self.idle() && self.popup.is_none() && self.test_batches.is_empty());
         assert!(self.test_history.is_none());
-        assert_eq!((self.page, self.filter), (1, 2));
+        assert_eq!((self.page, self.filter.group), (1, 2));
         assert_eq!(self.selected, HashSet::from([0, 2]));
 
         // Old single-account records cannot be grouped or given a guessed prompt.

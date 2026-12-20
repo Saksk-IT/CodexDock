@@ -7,7 +7,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
@@ -173,7 +173,10 @@ pub fn failure(error: &anyhow::Error) -> Failure {
 
 // Use a separate lock file so rollover and export see the same two generations,
 // including when the user restarts the manager while instances keep running.
-fn guard(dir: &Path) -> io::Result<File> {
+fn guard(dir: &Path) -> io::Result<(File, MutexGuard<'static, ()>)> {
+    // Queue local readers and writers so a busy thread cannot exhaust another
+    // thread's file-lock retries. Drop the file before admitting the next one.
+    static LOCAL: Mutex<()> = Mutex::new(());
     fs::create_dir_all(dir)?;
     let file = File::options()
         .create(true)
@@ -182,11 +185,13 @@ fn guard(dir: &Path) -> io::Result<File> {
         .write(true)
         .open(dir.join("writer.lock"))?;
     for _ in 0..10 {
+        let local = LOCAL.lock().unwrap_or_else(|e| e.into_inner());
         match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(()) => return Ok((file, local)),
+            Err(fs::TryLockError::WouldBlock) => drop(local),
             Err(fs::TryLockError::Error(err)) => return Err(err),
         }
+        std::thread::sleep(Duration::from_millis(2));
     }
     Err(io::ErrorKind::WouldBlock.into())
 }
@@ -312,12 +317,31 @@ mod tests {
     }
 
     #[test]
+    fn busy_log_file_still_returns_would_block_then_recovers() -> io::Result<()> {
+        let temp = Sandbox::new();
+        let dir = temp.0.join("logs");
+        fs::create_dir_all(&dir)?;
+        let other = File::create(dir.join("writer.lock"))?;
+        other.try_lock().unwrap();
+        let err = append(&dir, "busy", LIMIT).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        other.unlock()?;
+        append(&dir, "resumed", LIMIT)?;
+        let text = fs::read_to_string(dir.join(CURRENT))?;
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.trim_end().ends_with("resumed"));
+        Ok(())
+    }
+
+    #[test]
     fn concurrent_writers_leave_valid_separate_events() {
         let temp = Sandbox::new();
         let dir = temp.0.join("logs");
+        let start = std::sync::Barrier::new(3);
         std::thread::scope(|scope| {
             for _ in 0..3 {
                 scope.spawn(|| {
+                    start.wait();
                     for _ in 0..8 {
                         append(&dir, "proxy.ready unit=2", LIMIT).unwrap();
                     }
