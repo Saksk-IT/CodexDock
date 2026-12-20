@@ -24,7 +24,17 @@ fn temporary_socket(target: &Path, root: &Path) -> bool {
 mod native {
     use super::*;
     use anyhow::{ensure, Context, Result};
-    use std::{fs, io, path::PathBuf};
+    use std::{
+        fs, io,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::{
+                ffi::OsStrExt,
+                fs::{FileTypeExt, MetadataExt},
+            },
+        },
+        path::PathBuf,
+    };
 
     const BUSY: &str = "无法核对桌面锁。请正常退出该实例的桌面版和 Skydive，保留原目录后重试。";
 
@@ -48,6 +58,62 @@ mod native {
         );
         let len = buf.iter().position(|&b| b == 0).context(BUSY)?;
         Ok(std::str::from_utf8(&buf[..len]).context(BUSY)?.into())
+    }
+
+    // Electron can leave a socket inode after a forced quit. Only ECONNREFUSED
+    // on that same local socket proves it is stale. Never unlink the markers.
+    fn stale_socket(path: &Path) -> Result<bool> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return Ok(e.kind() == io::ErrorKind::NotFound),
+        };
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let parent = fs::symlink_metadata(path.parent().context(BUSY)?)?;
+        if !metadata.file_type().is_socket()
+            || !parent.is_dir()
+            || metadata.uid() != uid
+            || parent.uid() != uid
+            || parent.mode() & 0o022 != 0
+        {
+            return Ok(false);
+        }
+        // SAFETY: sockaddr_un has only integer and byte fields. The complete
+        // NUL-terminated pathname is checked against the system buffer size.
+        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.len() >= addr.sun_path.len() {
+            return Ok(false);
+        }
+        addr.sun_family = libc::AF_UNIX as _;
+        addr.sun_len = std::mem::size_of_val(&addr) as _;
+        for (out, &byte) in addr.sun_path.iter_mut().zip(bytes) {
+            *out = byte as _;
+        }
+        // SAFETY: the fd belongs to this scope until OwnedFd drops. No data is
+        // sent. A full accept queue, permission error or timeout never means idle.
+        let refused = unsafe {
+            let raw = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            if raw < 0 {
+                return Ok(false);
+            }
+            let fd = OwnedFd::from_raw_fd(raw);
+            if libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) < 0 {
+                return Ok(false);
+            }
+            libc::connect(
+                fd.as_raw_fd(),
+                std::ptr::addr_of!(addr).cast(),
+                addr.sun_len.into(),
+            ) < 0
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ECONNREFUSED)
+        };
+        Ok(refused
+            && fs::symlink_metadata(path).is_ok_and(|next| {
+                next.file_type().is_socket()
+                    && next.dev() == metadata.dev()
+                    && next.ino() == metadata.ino()
+            }))
     }
 
     pub(in crate::macos) fn check(desktop: &Path) -> Result<()> {
@@ -80,8 +146,10 @@ mod native {
                 "原桌面进程已退出，但通信路径无法核实。请重新打开并正常退出此实例后重试。"
             );
             ensure!(
-                fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
-                "原桌面进程已退出，但通信端点仍存在或无法读取。请退出相关 Skydive 和客户端后重新检查。"
+                stale_socket(&path).context(BUSY)?
+                    && marker(desktop.join("SingletonLock"))?.as_ref() == Some(&link)
+                    && marker(desktop.join("SingletonSocket"))?.as_ref() == Some(&path),
+                "桌面通信仍有监听或无法核实归属。请检查此实例的客户端后重试。"
             );
         }
         Ok(())
@@ -89,7 +157,7 @@ mod native {
 
     #[cfg(test)]
     #[test]
-    fn only_a_dead_local_owner_and_missing_socket_are_stale() -> Result<()> {
+    fn dead_owner_accepts_missing_or_refused_socket_but_not_a_live_listener() -> Result<()> {
         use crate::macos::tests::Sandbox;
         use std::{os::unix::fs::symlink, process};
         let dir = Sandbox::new();
@@ -112,13 +180,25 @@ mod native {
         child.wait()?;
         symlink(format!("{host}-{pid}"), &lock)?;
         check(&dir.0)?;
-        let other = Sandbox::new();
+        // Darwin limits sun_path to 104 bytes; normal test homes are longer.
+        let root =
+            std::env::temp_dir().join(format!("cd-{}", &uuid::Uuid::new_v4().to_string()[..12]));
+        fs::create_dir(&root)?;
+        let other = Sandbox(root);
         let destination = other.0.join("SingletonSocket");
         symlink(&destination, &socket)?;
         check(&dir.0)?;
         assert!(lock.is_symlink() && socket.is_symlink());
         fs::write(&destination, [])?;
         assert!(check(&dir.0).is_err());
+        fs::remove_file(&destination)?;
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+        fs::set_permissions(&other.0, fs::Permissions::from_mode(0o700))?;
+        let listener = UnixListener::bind(&destination)?;
+        assert!(check(&dir.0).is_err());
+        drop(listener);
+        check(&dir.0)?;
+        assert!(destination.exists() && lock.is_symlink() && socket.is_symlink());
         fs::remove_file(&destination)?;
         fs::remove_file(&lock)?;
         assert!(check(&dir.0).is_err());

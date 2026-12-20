@@ -62,7 +62,7 @@ pub(super) fn desktop_lock(home: &Path) -> Result<Lease> {
     Ok(Lease(file))
 }
 
-pub(super) fn idle(home: &Path) -> Result<[Lease; 3]> {
+fn leases(home: &Path) -> Result<[Lease; 3]> {
     let desktop = desktop_lock(home)?;
     let job = job_lock(home)?;
     let client = lock_file(home, ".dock-client")?;
@@ -74,8 +74,13 @@ pub(super) fn idle(home: &Path) -> Result<[Lease; 3]> {
             anyhow::Error::new(e).context("无法核对终端占用，请检查实例目录权限")
         }
     })?;
-    super::desktop_state::check(&home.join("desktop"))?;
     Ok([desktop, job, Lease(client)])
+}
+
+pub(super) fn idle(home: &Path) -> Result<[Lease; 3]> {
+    let locks = leases(home)?;
+    super::desktop_state::check(&home.join("desktop"))?;
+    Ok(locks)
 }
 
 fn move_login(from: &Path, to: &Path) -> Result<()> {
@@ -94,10 +99,25 @@ fn move_login(from: &Path, to: &Path) -> Result<()> {
 // only live copy. Re-opening the catalog reconstructs links even after a crash
 // between the two renames (both accounts are then safely unbound).
 pub(super) fn bind(store: &Store, id: Uuid, request: &serde_json::Value) -> Result<()> {
+    change(store, id, request, false)
+}
+
+// Check the same login stamps, ownership and leases before asking the UI to
+// close a running desktop. No input parameter can waive the final idle check.
+pub(super) fn preflight(store: &Store, id: Uuid, request: &serde_json::Value) -> Result<()> {
+    ensure!(request.get("account").is_some(), "请先选择账号");
+    change(store, id, request, true)
+}
+
+fn change(store: &Store, id: Uuid, request: &serde_json::Value, check_only: bool) -> Result<()> {
     let unit = store.get(id)?;
     ensure!(!unit.options.archived, "请先恢复实例");
     let home = store.prepare_home(id)?;
-    let mut locks = vec![idle(&home)?];
+    let mut locks = vec![if check_only {
+        leases(&home)?
+    } else {
+        idle(&home)?
+    }];
     let live = home.join("auth.json");
     let proof = binding(&home)?;
     ensure!(
@@ -155,6 +175,9 @@ pub(super) fn bind(store: &Store, id: Uuid, request: &serde_json::Value) -> Resu
         );
         None
     };
+    if check_only {
+        return Ok(());
+    }
     if let Some(path) = &old {
         move_login(&live, path)?;
     }

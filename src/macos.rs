@@ -3,6 +3,7 @@
 mod apps;
 mod automatic;
 mod catalog;
+mod clients;
 mod desktop_state;
 mod engine;
 mod launch;
@@ -48,6 +49,7 @@ fn list(store: &Store, search: &Search) {
                 "binding":transfer::binding(&home).ok().flatten().map(|b|b.stamp),
                 "home": home, "workdir": store.workdir(item), "options":item.options, "hasLogin":home.join("auth.json").is_file(),
                 "pid": running.get(&home.join("desktop")).map(|r| r.0),
+                "started": running.get(&home.join("desktop")).map(|r| r.1),
             })
         })
         .collect();
@@ -158,6 +160,31 @@ pub(super) fn run() -> Result<()> {
             let project = args.get(index + 1).map(PathBuf::from);
             println!("{}", store.save(prior, &args[index], project)?);
         }
+        "desktop-clients" | "switch-plan" if args.len() == 2 => {
+            let target = id(&args[1])?;
+            let item = store.get(target)?;
+            let home = store.prepare_home(target)?;
+            if args[0] == "switch-plan" {
+                switch::preflight(&store, target, &input()?)?;
+            }
+            let app = search.desktop().ok();
+            let clients = match &app {
+                Some(desktop) => clients::inspect(desktop, &home)?,
+                None => clients::Clients::default(),
+            };
+            if args[0] == "switch-plan" {
+                if clients.idle() {
+                    desktop_state::check(&home.join("desktop"))?;
+                } else {
+                    store.prepare(item)?;
+                }
+            }
+            drop(store);
+            if !clients.idle() && args[0] == "switch-plan" {
+                app.context("找不到实例的桌面版")?.verify()?;
+            }
+            println!("{}", serde_json::to_string(&clients)?);
+        }
         "binding-status" if args.len() == 2 => {
             let target = id(&args[1])?;
             let unit = store.get(target)?;
@@ -166,7 +193,7 @@ pub(super) fn run() -> Result<()> {
             drop(store);
             if let Ok(app) = search.desktop() {
                 ensure!(
-                    !launch::running(&app).contains_key(&home.join("desktop")),
+                    clients::inspect(&app, &home)?.idle(),
                     "桌面版仍在运行，请先保存工作并退出对应窗口和 Skydive。"
                 );
             }
@@ -177,7 +204,7 @@ pub(super) fn run() -> Result<()> {
             let req = input()?;
             if let Ok(desktop) = search.desktop() {
                 ensure!(
-                    !launch::running(&desktop).contains_key(&store.home(target).join("desktop")),
+                    clients::inspect(&desktop, &store.home(target))?.idle(),
                     "请先退出此实例及 Skydive"
                 );
             }
@@ -398,6 +425,7 @@ pub(super) fn run() -> Result<()> {
             println!("{result}");
         }
         action @ ("desktop"
+        | "desktop-bound"
         | "cli"
         | "resume"
         | "resume-here"
@@ -427,8 +455,18 @@ pub(super) fn run() -> Result<()> {
                 } else {
                     store.prepare(item)?
                 };
-            if action == "desktop" {
+            if matches!(action, "desktop" | "desktop-bound") {
                 let _launch = switch::desktop_lock(&home)?;
+                if action == "desktop-bound" {
+                    let expected = input()?;
+                    let account = id(expected["account"].as_str().context("请选择账号")?)?;
+                    ensure!(
+                        store.bound(item.id).is_some_and(|row| row.id == account)
+                            && transfer::binding(&home)?
+                                .is_some_and(|proof| expected["second"] == proof.stamp),
+                        "绑定已变更，已取消自动启动。请核对账号后手动启动。"
+                    );
+                }
                 let project = item.project.is_some();
                 let proxy = item.options.proxy.clone();
                 drop(store);
