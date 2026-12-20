@@ -89,6 +89,97 @@ pub(super) fn idle(home: &Path) -> Result<[Exclusive; 3]> {
     Ok([desktop, job, Exclusive(client)])
 }
 
+fn move_login(from: &Path, to: &Path) -> Result<()> {
+    check_file(from)?;
+    check_file(to)?;
+    let source = CString::new(from.as_os_str().as_bytes())?;
+    let dest = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: valid NUL-terminated names. An unexpected destination is never overwritten.
+    if unsafe { libc::renamex_np(source.as_ptr(), dest.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("无法转移登录，已保留原文件");
+    }
+    Ok(())
+}
+
+// Standalone accounts own their login until bound. The instance then owns the
+// only live copy. Re-opening the catalog reconstructs links even after a crash
+// between the two renames (both accounts are then safely unbound).
+pub(super) fn bind(store: &Store, id: Uuid, request: &serde_json::Value) -> Result<()> {
+    let unit = store.get(id)?;
+    ensure!(!unit.options.archived, "请先恢复实例");
+    let home = store.prepare_home(id)?;
+    let mut locks = vec![idle(&home)?];
+    let live = home.join("auth.json");
+    let proof = binding(&home)?;
+    ensure!(
+        live.try_exists()? == proof.is_some(),
+        "当前登录无法核实，保留原文件"
+    );
+    let current = store.bound(id);
+    ensure!(
+        proof.is_some() == current.is_some()
+            && request["first"].as_str() == proof.as_ref().map(|b| b.stamp.as_str()),
+        "原登录已变化或重复，请刷新后再试"
+    );
+    let old = if let (Some(row), Some(p)) = (current, proof) {
+        ensure!(
+            row.key.as_ref() == Some(&super::catalog::identity_key(&p.identity)),
+            "原账号不匹配"
+        );
+        let path = store.own_home(row);
+        super::storage::private_dir(&path)?;
+        locks.push(idle(&path)?);
+        let target = path.join("auth.json");
+        ensure!(!target.try_exists()?, "原账号已有另一份登录，未覆盖");
+        Some(target)
+    } else {
+        None
+    };
+    let incoming = if let Some(key) = request.get("account") {
+        let aid: Uuid = serde_json::from_value(key.clone())?;
+        let row = store.account(aid)?;
+        ensure!(
+            row.owner.is_none() && !row.options.archived,
+            "账号已绑定或已归档，请先解绑或恢复"
+        );
+        if request["automatic"] == true {
+            ensure!(
+                !row.options.flagged
+                    && !unit.options.flagged
+                    && current.is_some_and(|a| !a.options.flagged),
+                "已标记降智，停止自动切换"
+            );
+        }
+        let dir = store.prepare_home(aid)?;
+        locks.push(idle(&dir)?);
+        let p = binding(&dir)?.context("请先完成账号授权并刷新额度")?;
+        ensure!(
+            row.key.as_ref() == Some(&super::catalog::identity_key(&p.identity))
+                && request["second"] == p.stamp,
+            "备用账号身份或登录已变化，请刷新"
+        );
+        Some(dir.join("auth.json"))
+    } else {
+        ensure!(
+            request["unbind"] == true && old.is_some(),
+            "请明确选择账号或解除绑定"
+        );
+        None
+    };
+    if let Some(path) = &old {
+        move_login(&live, path)?;
+    }
+    if let Some(path) = incoming {
+        if let Err(error) = move_login(&path, &live) {
+            if let Some(previous) = old {
+                move_login(&previous, &live).context("原登录仍保存在账号库，请刷新后重新绑定")?;
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Result<()> {
     ensure!(a != b, "请选择不同实例");
     let mut guards = Vec::new();

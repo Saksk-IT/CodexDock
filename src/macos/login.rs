@@ -50,6 +50,11 @@ pub(super) fn authorize(cli: &Path, home: &Path, options: Options, input: Value)
     let mut user = service::run("authorize", cli, &pending.0, options, json!({}))?;
     let proof = transfer::binding(&pending.0)?.context("未能确认文件登录，已保留原登录")?;
     ensure!(
+        input["expectedKey"].is_null()
+            || input["expectedKey"] == super::catalog::identity_key(&proof.identity),
+        "工作区不匹配，未覆盖登录"
+    );
+    ensure!(
         user["binding"] == proof.stamp && (email.is_empty() || proof.identity.0 == email),
         "授权账号与预期邮箱不符，未保存登录"
     );

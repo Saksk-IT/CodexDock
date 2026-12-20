@@ -13,6 +13,7 @@ use crate::portable::{
 #[derive(Default)]
 pub(super) struct Entry {
     pub name: String,
+    pub email: Option<String>,
     pub tags: Vec<String>,
     pub group: String,
     pub note: String,
@@ -53,6 +54,7 @@ pub(super) fn contacts(text: &str) -> Result<Vec<Entry>> {
         ensure!(rows.len() < 500, "每次最多输入 500 个邮箱");
         let name = email_address(raw).with_context(|| format!("第 {} 行无效", line + 1))?;
         rows.push(Entry {
+            email: Some(name.clone()),
             name,
             ..Entry::default()
         });
@@ -61,7 +63,7 @@ pub(super) fn contacts(text: &str) -> Result<Vec<Entry>> {
     Ok(rows)
 }
 
-fn email_address(raw: &str) -> Result<String> {
+pub(super) fn email_address(raw: &str) -> Result<String> {
     let email = raw.trim().to_lowercase();
     ensure!(
         email.chars().count() <= 64
@@ -128,6 +130,7 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
     .all(|k| row[k].is_null())
     {
         entry.name = email_address(&supplied.context("缺少邮箱或完整的 ChatGPT 授权")?)?;
+        entry.email = Some(entry.name.clone());
         return Ok(entry);
     }
     let (tokens, account) = extract_codex_tokens_from_value(row)
@@ -146,6 +149,10 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
             &["chatgpt_account_id"],
         )
     });
+    entry.email = claimed
+        .as_ref()
+        .or(supplied.as_ref())
+        .map(|s| s.trim().to_lowercase());
     let name = details
         .account_name
         .or_else(|| read_json_string(row, &["name"]))

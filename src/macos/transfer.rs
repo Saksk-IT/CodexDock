@@ -1,6 +1,7 @@
 //! Only explicitly selected files and private, per-instance Codex homes participate.
+use super::catalog::{identity_key, AccountRecord, Instance};
 use super::records::{self, identity, Entry};
-use super::storage::{check_file, write_private, Instance, Options, Store};
+use super::storage::{check_file, write_private, Options, Store};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -84,9 +85,11 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
     let mut accounts = HashSet::new();
     let mut names = HashSet::new();
     let mut emails = HashSet::new();
-    for item in &store.instances {
+    for item in &store.accounts {
         names.insert(item.name.clone());
-        emails.insert(item.name.to_lowercase());
+        if let Some(email) = &item.email {
+            emails.insert(email.to_lowercase());
+        }
         let file = store.home(item.id).join("auth.json");
         super::skydive::check_storage(&store.home(item.id))?;
         if let Ok(raw) = read(&file) {
@@ -103,11 +106,15 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
     }
     // A login takes precedence over a pending entry for the same email in this batch.
     entries.sort_by_key(|entry| entry.auth.is_none());
-    let before = store.instances.len();
+    let before = store.accounts.len();
+    let mut filled = Vec::new();
+    let mut imported = Vec::new();
+    let mut guards = Vec::new();
     let total = entries.len();
     let result = (|| -> Result<()> {
         for Entry {
             name: label,
+            email,
             auth,
             group,
             note,
@@ -122,6 +129,7 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
                 flagged,
                 ..Options::default()
             };
+            let identity = auth.as_ref().and_then(identity);
             if let Some(auth) = &auth {
                 let key = auth["tokens"]["access_token"]
                     .as_str()
@@ -129,13 +137,38 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
                 if !seen.insert(key.to_owned()) {
                     continue;
                 }
-                if let Some(account) = identity(auth) {
+                if let Some(account) = identity.clone() {
                     emails.insert(account.0.clone());
                     if !accounts.insert(account) {
                         continue;
                     }
                 }
-                emails.insert(label.to_lowercase());
+                if let Some(email) = &email {
+                    emails.insert(email.clone());
+                    if let Some(index) = store.accounts.iter().position(|a| {
+                        a.email.as_ref() == Some(email)
+                            && a.key.is_none()
+                            && a.owner.is_none()
+                            && !a.options.archived
+                    }) {
+                        let home = store.prepare_home(store.accounts[index].id)?;
+                        let path = home.join("auth.json");
+                        if !path.try_exists()? {
+                            guards.push(super::switch::idle(&home)?);
+                            let mut file = fs::File::options()
+                                .write(true)
+                                .create_new(true)
+                                .mode(0o600)
+                                .open(&path)?;
+                            filled.push((index, path));
+                            file.write_all(&serde_json::to_vec(auth)?)?;
+                            file.sync_all()?;
+                            store.accounts[index].key = identity.as_ref().map(identity_key);
+                            imported.push(store.accounts[index].id);
+                            continue;
+                        }
+                    }
+                }
             } else if !emails.insert(label.clone()) {
                 continue;
             }
@@ -146,35 +179,48 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
                 name = format!("{label} ({n})");
             }
             let id = Uuid::new_v4();
-            fs::DirBuilder::new().mode(0o700).create(store.home(id))?;
-            store.instances.push(Instance {
-                id,
-                name,
-                options,
-                project: None,
-            });
+            let account = AccountRecord {
+                profile: Instance {
+                    id,
+                    name,
+                    options,
+                    project: None,
+                },
+                email,
+                key: identity.as_ref().map(identity_key),
+                legacy_home: false,
+                owner: None,
+            };
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(store.own_home(&account))?;
+            store.accounts.push(account);
+            imported.push(id);
             let home = store.prepare_home(id)?;
             if let Some(auth) = auth {
                 write_private(&home.join("auth.json"), &serde_json::to_vec(&auth)?, 0o600)?;
             }
         }
-        if before < store.instances.len() {
+        if !imported.is_empty() {
             store.commit()?;
         }
         Ok(())
     })();
     if let Err(error) = result {
-        for item in store.instances.drain(before..).collect::<Vec<_>>() {
-            let home = store.home(item.id);
+        for (index, path) in filled {
+            store.accounts[index].key = None;
+            let _ = fs::remove_file(path);
+        }
+        for item in store.accounts.drain(before..).collect::<Vec<_>>() {
+            let home = store.own_home(&item);
             let _ = fs::remove_file(home.join("auth.json"));
-            let _ = fs::remove_dir(home.join("desktop"));
             let _ = fs::remove_dir(home);
         }
         return Err(error);
     }
-    let count = store.instances.len() - before;
+    let count = imported.len();
     Ok(
-        json!({"message":format!("已导入 {count} 个账号，跳过 {} 个重复项。请登录或刷新额度核对身份。",total-count)}),
+        json!({"imported":imported,"message":format!("已导入 {count} 个账号，跳过 {} 个重复项。",total-count)}),
     )
 }
 
@@ -183,7 +229,7 @@ pub(super) fn export(store: &Store, ids: &[Uuid], path: &Path) -> Result<Value> 
     ensure!(ids.len() <= 500, "每次最多导出 500 个账号");
     let mut out = vec![];
     for id in ids {
-        let item = store.get(*id)?;
+        let item = store.account(*id)?;
         let home = store.prepare_home(*id)?;
         let raw =
             read(&home.join("auth.json")).context("所选实例缺少可导出的本地登录，请先授权")?;

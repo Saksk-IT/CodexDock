@@ -355,11 +355,7 @@ fn command(cli: &Path, home: &Path, options: &Options) -> Result<Command> {
 }
 
 fn login_key(binding: &super::transfer::Binding) -> String {
-    use sha2::{Digest, Sha256};
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{}\0{}", binding.identity.0, binding.identity.1))
-    )
+    super::catalog::identity_key(&binding.identity)
 }
 
 async fn resume(

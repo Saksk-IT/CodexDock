@@ -2,6 +2,7 @@
 //! argument arrays. Interactive CLI sessions replace the helper via exec.
 mod apps;
 mod automatic;
+mod catalog;
 mod engine;
 mod launch;
 mod login;
@@ -42,6 +43,8 @@ fn list(store: &Store, search: &Search) {
             let home = store.home(item.id);
             json!({
                 "id": item.id, "name": item.name, "project": item.project,
+                "accountId":store.bound(item.id).map(|a|a.id),
+                "binding":transfer::binding(&home).ok().flatten().map(|b|b.stamp),
                 "home": home, "workdir": store.workdir(item), "options":item.options, "hasLogin":home.join("auth.json").is_file(),
                 "pid": running.get(&home.join("desktop")).map(|r| r.0),
             })
@@ -51,6 +54,14 @@ fn list(store: &Store, search: &Search) {
         "{}",
         json!({
             "instances": instances,
+            "library": store.accounts.iter().map(|a|{
+                let home=store.home(a.id);
+                json!({"id":a.id,"name":a.name,"home":home,"workdir":home,"project":null,"email":a.email,
+                    "ownerId":a.owner,"options":a.options,"legacyHome":a.legacy_home,"isAccount":true,
+                    "binding":transfer::binding(&home).ok().flatten().map(|b|b.stamp),
+                    "hasLogin":home.join("auth.json").is_file(),
+                    "pid":a.owner.and_then(|_|running.get(&home.join("desktop")).map(|r|r.0))})
+            }).collect::<Vec<_>>(),
             "models":upstream::TEST_MODELS, "efforts":upstream::TEST_EFFORTS.iter().map(|e|e.0).collect::<Vec<_>>(),
             "desktop": app.map(|d| &d.bundle),
             "desktopError": desktop.as_ref().err().map(ToString::to_string),
@@ -108,7 +119,7 @@ pub(super) fn run() -> Result<()> {
             );
         }
         "route" if args.len() == 2 => {
-            let options = &store.get(id(&args[1])?)?.options;
+            let options = store.effective(id(&args[1])?)?;
             println!(
                 "{}",
                 json!({"client":options.proxy,"task":options.background_route()})
@@ -146,6 +157,40 @@ pub(super) fn run() -> Result<()> {
             let project = args.get(index + 1).map(PathBuf::from);
             println!("{}", store.save(prior, &args[index], project)?);
         }
+        "bind" | "classify" if args.len() == 2 => {
+            let target = id(&args[1])?;
+            let req = input()?;
+            if let Ok(desktop) = search.desktop() {
+                ensure!(
+                    !launch::running(&desktop).contains_key(&store.home(target).join("desktop")),
+                    "请先退出此实例及 Skydive"
+                );
+            }
+            if args[0] == "bind" {
+                switch::bind(&store, target, &req)?;
+            } else {
+                ensure!(
+                    req["email"].is_string() || req["restore"] == true,
+                    "请选择整理方式"
+                );
+                store.classify(target, req["email"].as_str())?;
+            }
+        }
+        "save-account" if args.len() == 1 => {
+            #[derive(serde::Deserialize)]
+            struct AccountDraft {
+                id: Option<Uuid>,
+                name: String,
+                email: String,
+                #[serde(default)]
+                options: storage::Options,
+            }
+            let draft: AccountDraft = serde_json::from_value(input()?)?;
+            println!(
+                "{}",
+                store.save_account(draft.id, &draft.name, &draft.email, draft.options)?
+            );
+        }
         "configure" if args.len() == 1 => {
             #[derive(serde::Deserialize)]
             struct Draft {
@@ -176,7 +221,7 @@ pub(super) fn run() -> Result<()> {
             store.change(&change, &ids)?;
             println!(
                 "{}",
-                json!({"message":format!("已更新 {} 个实例。",ids.len())})
+                json!({"message":format!("已更新 {} 条记录。",ids.len())})
             );
         }
         "import" | "contacts" | "export" if args.len() == 1 => {
@@ -221,7 +266,7 @@ pub(super) fn run() -> Result<()> {
             )?;
         }
         "check-proxy" | "proxy-ip" if (2..=3).contains(&args.len()) => {
-            let options = &store.get(id(&args[1])?)?.options;
+            let options = store.effective(id(&args[1])?)?;
             let route = match args.get(2).map(String::as_str) {
                 None | Some("client") => options.proxy.as_str(),
                 Some("task") => options.background_route(),
@@ -244,10 +289,24 @@ pub(super) fn run() -> Result<()> {
         }
         "web-login" if args.len() == 2 => {
             ensure!(env::var_os("CODEXDOCK_JOB").is_some(), "请从工作台授权");
-            let item = store.get(id(&args[1])?)?;
+            let item = store.profile(id(&args[1])?)?;
             ensure!(!item.options.archived, "请先恢复归档");
             let home = store.prepare_home(item.id)?;
-            let options = item.options.clone();
+            let options = store.effective(item.id)?;
+            let mut request = input()?;
+            if let Ok(row) = store.account(item.id) {
+                if let Some(mail) = &row.email {
+                    ensure!(
+                        request["email"]
+                            .as_str()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case(mail)),
+                        "邮箱与账号库不一致，请编辑对应账号"
+                    );
+                }
+                if request.is_object() {
+                    request["expectedKey"] = json!(row.key);
+                }
+            }
             if let Ok(app) = search.desktop() {
                 ensure!(
                     !launch::running(&app).contains_key(&home.join("desktop")),
@@ -256,16 +315,30 @@ pub(super) fn run() -> Result<()> {
             }
             let _idle = switch::idle(&home)?;
             drop(store);
-            let result = login::authorize(&verified_cli(&search)?, &home, options, input()?)?;
+            let result = login::authorize(&verified_cli(&search)?, &home, options, request)?;
             println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
         | "watch-turn" | "continue-turn" | "authorize")
             if args.len() == 2 =>
         {
-            let item = store.get(id(&args[1])?)?;
+            let target = id(&args[1])?;
+            let item = if matches!(action, "account" | "test" | "wake" | "redeem") {
+                store.profile(target)?
+            } else {
+                store.get(target)?
+            };
             let home = store.prepare_home(item.id)?;
-            let mut options = item.options.clone();
+            let mut options = store.effective(target)?;
+            if let Ok(a) = store.account(target) {
+                if let Some(key) = &a.key {
+                    ensure!(
+                        transfer::binding(&home)?
+                            .is_some_and(|p| &catalog::identity_key(&p.identity) == key),
+                        "账号登录已变化或失效，请重新授权"
+                    );
+                }
+            }
             if matches!(action, "watch-turn" | "continue-turn") {
                 ensure!(
                     !options.flagged && !options.archived,
@@ -383,5 +456,7 @@ pub(super) fn run() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod catalog_tests;
 #[cfg(test)]
 mod tests;

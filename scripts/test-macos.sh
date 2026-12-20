@@ -143,9 +143,14 @@ two.write_text('{"email":"second@example.invalid"}\n'
 call("import", paths=paths)
 call("import", path=str(two))
 call("contacts", text="FIRST@example.invalid\r\n\nfourth@example.invalid")
-rows = call("list")["instances"]
-assert rows[:2] == before and len(rows) == 6
-new = {item["name"]: item for item in rows[2:]}
+snapshot=call("list")
+rows = snapshot["library"]
+assert snapshot["instances"] == before and len(rows) == 4
+assert all(row["isAccount"] and not row["ownerId"] for row in rows)
+for command in ("desktop", "threads", "cli"):
+    attempt = subprocess.run([exe,command,rows[0]["id"]],input="{}",capture_output=True,text=True,timeout=10)
+    assert attempt.returncode != 0
+new = {item["name"]: item for item in rows}
 assert new["first@example.invalid"]["options"]["group"] == "A"
 assert all(item["hasLogin"] == (name == "third") for name, item in new.items())
 out = sandbox / "迁移 文件.json"
@@ -160,7 +165,7 @@ call("batch", ids=ids, action="setGroup", value="演示")
 call("batch", ids=ids, action="setTaskProxy", value="localhost:9091")
 call("batch", ids=ids, action="setProxy", value="http://invalid/path", ok=False)
 call("batch", ids=ids+[ids[0]], action="archive", ok=False)
-for row in call("list")["instances"][2:]:
+for row in call("list")["library"]:
     options = row["options"]
     assert options["tags"] == ["已迁移"] and options["group"] == "演示"
     assert options["taskProxy"] == "localhost:9091" and not options["proxy"] and not options["archived"]
@@ -169,9 +174,9 @@ call("export", path=str(copy), ids=[new["third"]["id"]])
 tagged = json.loads(copy.read_text(encoding="utf8"))[0]
 assert tagged["tags"] == ["已迁移"] and "taskProxy" not in tagged
 call("batch", ids=ids, action="archive")
-assert all(row["options"]["archived"] for row in call("list")["instances"][2:])
+assert all(row["options"]["archived"] for row in call("list")["library"])
 call("batch", ids=ids, action="restore")
-assert not any(row["options"]["archived"] for row in call("list")["instances"][2:])
+assert not any(row["options"]["archived"] for row in call("list")["library"])
 yaml = sandbox / "节点.yaml"
 yaml.write_text('proxies:\n  - {name: example, type: http, server: localhost, port: 7890}\nallow-lan: true\n', encoding="utf8")
 node = call("node-import", path=str(yaml))["nodes"][0]
@@ -179,7 +184,7 @@ config = call("node-config",value=node["value"],port=30303)
 assert not config["allow-lan"] and config["mixed-port"] == 30303 and config["rules"][-1] == "MATCH,REJECT"
 assert config["proxies"][0]["name"] == "dock-node"
 call("batch", ids=ids, action="setProxy",value="node:"+ids[0])
-assert call("list")["instances"][2]["options"]["proxy"].startswith("node:")
+assert call("list")["library"][0]["options"]["proxy"].startswith("node:")
 PY
 python3 - "$runtime" "$b" <<'PY'
 import json, pathlib, os, subprocess, sys
@@ -226,5 +231,22 @@ def resume(**change):
 assert not resume(email="other@example.invalid") and not resume(week=90)
 assert not resume(turn="other") and not resume(project="changed") and not watch()["sent"]
 assert resume() and watch()["sent"] and not resume()
+def state():
+    return json.loads(subprocess.check_output([exe,"list"]))
+def assign(data, valid):
+    p = subprocess.run([exe,"bind",profile],input=json.dumps(data),text=True,capture_output=True,timeout=10)
+    assert (p.returncode==0)==valid and "fixture-access" not in p.stdout+p.stderr
+owner = next(a for a in state()["library"] if a["ownerId"]==profile)
+assert owner["email"]=="demo@example.invalid"
+login = auth.read_bytes()
+assign({"first":"stale","unbind":True},False)
+assert auth.read_bytes()==login
+assign({"first":owner["binding"],"unbind":True},True)
+pool = next(a for a in state()["library"] if a["id"]==owner["id"])
+assert not pool["ownerId"] and not auth.exists()
+assert (pathlib.Path(pool["home"])/"auth.json").read_bytes()==login
+assign({"account":pool["id"],"second":pool["binding"]},True)
+assert auth.read_bytes()==login and watch()["sent"]
+assert len(state()["instances"])==2
 PY
 echo 'Apple Silicon bundle checks passed'

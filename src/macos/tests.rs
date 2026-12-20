@@ -159,15 +159,16 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
         json!({"account_name":"demo","tokens":{"id_token":"example","access_token":"fixture-two"}});
     fs::write(&import, format!("{a}\n{{}}"))?;
     assert!(transfer::import(&mut store, std::slice::from_ref(&import)).is_err());
-    assert!(store.instances.is_empty());
+    assert!(store.accounts.is_empty());
     fs::write(&import, format!("{a}\n{b}"))?;
     transfer::import(&mut store, std::slice::from_ref(&import))?;
     transfer::import(&mut store, std::slice::from_ref(&import))?;
-    assert_eq!(store.instances.len(), 2);
-    assert!(store.instances[0].options.flagged);
-    assert_eq!(store.instances[0].options.group, "开发");
-    assert_ne!(store.instances[0].name, store.instances[1].name);
-    let ids: Vec<_> = store.instances.iter().map(|i| i.id).collect();
+    assert!(store.instances.is_empty());
+    assert_eq!(store.accounts.len(), 2);
+    assert!(store.accounts[0].options.flagged);
+    assert_eq!(store.accounts[0].options.group, "开发");
+    assert_ne!(store.accounts[0].name, store.accounts[1].name);
+    let ids: Vec<_> = store.accounts.iter().map(|i| i.id).collect();
     let path = store.home(ids[0]).join("auth.json");
     assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
     transfer::export(&store, &ids, &export)?;
@@ -175,10 +176,10 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     assert!(transfer::export(&store, &ids, &export).is_err());
     let mut other = Store::open(&tmp.0.join("Library"))?;
     transfer::import(&mut other, &[export])?;
-    assert_eq!(other.instances.len(), 2);
+    assert_eq!(other.accounts.len(), 2);
     assert_eq!(
         fs::read(path)?,
-        fs::read(other.home(other.instances[0].id).join("auth.json"))?
+        fs::read(other.home(other.accounts[0].id).join("auth.json"))?
     );
     Ok(())
 }
@@ -233,16 +234,17 @@ fn mixed_contact_and_file_import_validates_every_row_before_creating_homes() -> 
     fs::write(&second, "{")?;
     let paths = [first, second];
     assert!(transfer::import(&mut store, &paths).is_err());
-    assert!(store.instances.is_empty());
+    assert!(store.accounts.is_empty());
     fs::write(
         &paths[1],
         r#"{"accounts":[{"email":"two@example.invalid","group":"新项目"}]}"#,
     )?;
     transfer::import(&mut store, &paths)?;
     transfer::contacts(&mut store, "ONE@example.invalid\nthree@example.invalid")?;
-    assert_eq!(store.instances.len(), 3);
-    assert_eq!(store.instances[1].options.group, "新项目");
-    for item in &store.instances {
+    assert!(store.instances.is_empty());
+    assert_eq!(store.accounts.len(), 3);
+    assert_eq!(store.accounts[1].options.group, "新项目");
+    for item in &store.accounts {
         assert!(!store.home(item.id).join("auth.json").exists());
     }
     Ok(())
