@@ -1,12 +1,12 @@
 #requires -Version 7.2
-# Exercise the shipped task scripts against two independent clones and a local bare remote.
+# Isolated LOCALAPPDATA, stub Cargo, worktrees and a bare remote. No real key or network.
 $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('dock-flow-'+[guid]::NewGuid().ToString('N'))
 $start = (Get-Location).Path
 $localAppData = $env:LOCALAPPDATA
 New-Item -ItemType Directory -Path $root | Out-Null
 function Invoke-TestGit {
-    git @args
+    git -c user.name=Fixture -c user.email=fixture@localhost @args
     if ($LASTEXITCODE) { throw "git $($args[0]) failed" }
 }
 function Assert-Rejected([scriptblock]$Action,[string]$Reason) {
@@ -18,118 +18,114 @@ function Assert-Rejected([scriptblock]$Action,[string]$Reason) {
 }
 try {
     Set-Location -LiteralPath $root
-    Invoke-TestGit init --bare --initial-branch=main remote.git
-    Invoke-TestGit init --initial-branch=main first
+    $env:LOCALAPPDATA = Join-Path $root 'fixture-data'
+    $packages = "$env:LOCALAPPDATA/CodexDock/releases"
+    $baseDir = Join-Path $root 'first'
+    $featureDir = Join-Path $root 'feature work'
+    Invoke-TestGit init --quiet --initial-branch=main first
     Copy-Item -LiteralPath $PSScriptRoot -Destination first/scripts -Recurse
-    # Exercise the real merge and release entry points without recursive tests or a real signer.
-    Copy-Item -LiteralPath "$PSScriptRoot/../release.ps1" -Destination first
-    Set-Content -LiteralPath first/scripts/test-workflow.ps1,first/scripts/test-release.ps1 -Value '# fixture'
-    Set-Content -LiteralPath first/Cargo.toml -Value 'version = "1.0.1"'
-    New-Item -ItemType Directory -Path first/docs/releases | Out-Null
-    Set-Content -LiteralPath first/docs/releases/1.0.1.md -Value 'fixture'
+    foreach ($file in 'merge.ps1','test.ps1','release.ps1') {
+        Copy-Item -LiteralPath "$PSScriptRoot/../$file" -Destination first
+    }
+    Set-Location -LiteralPath $baseDir
+    Invoke-TestGit config core.autocrlf input
+    Set-Content -LiteralPath scripts/test-workflow.ps1,scripts/test-release.ps1 -Value '# fixture'
+    Set-Content -LiteralPath Cargo.toml -Value 'version = "1.0.0"'
+    Set-Content -LiteralPath Cargo.lock -Value @('name = "codexdock"','version = "1.0.0"','name = "other"','version = "1.0.0"')
+    Set-Content -LiteralPath .gitignore -Value '/target/'
+    New-Item -ItemType Directory -Path docs/releases | Out-Null
+    Set-Content -LiteralPath docs/releases/1.0.0.md -Value 'first'
+    Add-Content -LiteralPath scripts/release-common.ps1 -Value 'function Assert-DockBinary { }'
+    Add-Content -LiteralPath scripts/release-github.ps1 -Value 'function Assert-DockOrigin { $transport.Add("attempt"); throw "fixture offline" }'
     @'
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$CargoArgs)
 $command = $CargoArgs -join ' '
 $calls.Add($command)
 if ($command -eq $failAt) { exit 1 }
+if ($command -eq 'build --release --locked') {
+    New-Item -ItemType Directory -Path target/release -Force | Out-Null
+    Set-Content -LiteralPath target/release/codexdock.exe -Value 'MZ-fixture'
+}
+if ($command -like 'run * -- publish *') {
+    $dir = $CargoArgs[-2]
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $v = Get-DockVersion
+    Copy-Item -LiteralPath target/release/codexdock.exe -Destination "$dir/CodexDock-windows-x86_64-$v.exe"
+    Set-Content -LiteralPath "$dir/latest.json" -Value (@{version=$v} | ConvertTo-Json)
+}
+if ($command -like 'run * -- promote *') {
+    $dir = $CargoArgs[-3]
+    $v = $CargoArgs[-2]
+    $dest = Get-DockReleaseRoot
+    Copy-Item -LiteralPath "$dir/latest.json","$dir/CodexDock-windows-x86_64-$v.exe" -Destination $dest
+}
 exit 0
-'@ | Set-Content -LiteralPath first/dev.ps1
-    @'
-function Assert-DockOrigin {
-    if ((Invoke-DockGit remote get-url origin) -notlike '*remote.git') { throw 'local git only' }
-}
-function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[switch]$AllowMissing) {
-    $db = Join-Path $root 'pr.json'
-    if ($Path -eq 'issues/7') { return @{title='Test';state='open';labels=@()} }
-    if ($Path -eq 'issues/7/labels') { return @{name=$Data.labels[-1]} }
-    if ($Path -eq 'pulls/8/merge' -and $Method -eq 'PUT') {
-        if ($Data.sha -ne (Get-DockRemoteHead 'codex/7')) { throw 'wrong merge commit' }
-        if (!$simulateMerge) { throw 'fixture reached merge' }
-        Invoke-DockGit "--git-dir=$root/remote.git" update-ref refs/heads/main $Data.sha
-        return @{merged=$true;sha=$Data.sha}
-    }
-    if ($Path -eq 'releases/latest') {
-        return @{tag_name='v1.0.0';assets=@(Get-DockAssets "$env:LOCALAPPDATA/CodexDock/releases" '1.0.0')}
-    }
-    if ($Path -in 'releases?per_page=100','releases/tags/v1.0.1') { return }
-    if ($Path -notlike 'pulls*') { throw "Unexpected API $Path" }
-    if ($Method -ne 'GET') { [IO.File]::WriteAllText($db,$Data.body) }
-    if (Test-Path -LiteralPath $db) {
-        [pscustomobject]@{number=8;body=[IO.File]::ReadAllText($db);head=@{
-            ref='codex/7';repo=@{full_name=$DockRepo};sha=(Get-DockRemoteHead 'codex/7')}}
-    }
-}
-'@ | Add-Content -LiteralPath first/scripts/github.ps1
-    Set-Location first
-    Invoke-TestGit config --local user.name Tests
-    Invoke-TestGit config --local user.email tests@localhost
-    Invoke-TestGit add scripts dev.ps1 release.ps1 Cargo.toml docs
-    Invoke-TestGit commit -qm fixture
-    $remote = Join-Path $root remote.git
-    Invoke-TestGit remote add origin $remote
-    Invoke-TestGit push origin main
-    Invoke-TestGit clone --quiet $remote ../second
-    & ./scripts/task-start.ps1 -Issue 7
-    $a = Join-Path $root 'first/.claude/worktrees/7'
-    $b = Join-Path $root 'second/.claude/worktrees/7'
-    Assert-Rejected { & "$root/second/scripts/task-resume.ps1" -Issue 7 } '未确认已暂停'
-    Set-Location -LiteralPath $a
-    $progress = @{Done='界面完成';Tests='单元测试通过';Next='验证升级'}
-    Set-Content -LiteralPath auth.json -Value '{}'
-    Assert-Rejected { & ./scripts/task-sync.ps1 @progress -Files auth.json } '不允许公开'
-    Invoke-TestGit restore --staged -- auth.json
-    Remove-Item -LiteralPath auth.json
-    Set-Content -LiteralPath hello.txt -Value 'ok'
-    & ./scripts/task-sync.ps1 -State Paused -Files hello.txt @progress
-    $paused = git rev-parse HEAD
-    & ./scripts/task-sync.ps1 -Retry
-    if ($paused -ne (git rev-parse HEAD)) { throw 'retry created an extra commit' }
-    & "$root/second/scripts/task-resume.ps1" -Issue 7
-    if (!(Test-Path -LiteralPath "$b/hello.txt")) { throw 'missing file on second device' }
-    Assert-Rejected { & "$a/scripts/task-sync.ps1" @progress } 'Git merge-base'
-    Set-Location -LiteralPath $b
-    & ./scripts/task-sync.ps1 -State Paused @progress
-    & "$a/scripts/task-resume.ps1" -Issue 7
-    if ((git -C $a rev-parse HEAD) -ne (git -C $remote rev-parse refs/heads/codex/7)) { throw 'handoff mismatch' }
-    Write-Host 'PASS two-clone handoff, paused retry, stale writer, sensitive file exclusion'
-
-    # Any request for an Actions run fails in the mock above. Local failures must still stop both commands.
-    Set-Location -LiteralPath $a
-    & ./scripts/task-sync.ps1 -State Ready @progress
+'@ | Set-Content -LiteralPath dev.ps1
+    Invoke-TestGit add -- .gitignore scripts release.ps1 test.ps1 dev.ps1 merge.ps1 Cargo.toml Cargo.lock docs
+    Invoke-TestGit commit --quiet -m 'first'
+    Invoke-TestGit tag v1.0.0
+    $initial = Invoke-TestGit rev-parse HEAD
+    Invoke-TestGit worktree add --quiet -b codex/offline $featureDir
+    Set-Location -LiteralPath $featureDir
+    Set-Content -LiteralPath change -Value 'work'
+    Invoke-TestGit add -- change
+    Invoke-TestGit commit --quiet -m 'feat: offline'
     $calls = [Collections.Generic.List[string]]::new()
+    $transport = [Collections.Generic.List[string]]::new()
     $failAt = 'test --locked'
-    Assert-Rejected { & ./scripts/task-finish.ps1 -Merge } '本机验证失败'
-    $calls.Clear()
+    Assert-Rejected { & ./merge.ps1 } 'Cargo test 失败'
+    if ((Invoke-TestGit rev-parse main) -ne $initial) { throw 'test failure changed main' }
     $failAt = ''
-    Assert-Rejected { & ./scripts/task-finish.ps1 -Merge } 'fixture reached merge'
-    if (($calls -join ',') -ne 'test --locked,test --locked --example publish,build --locked') { throw 'missing merge tests' }
-
-    Set-Location -LiteralPath "$root/first"
-    Add-Content -LiteralPath .git/info/exclude -Value '/.claude/worktrees/'
-    $env:LOCALAPPDATA = Join-Path $root 'fixture-data'
-    $packages = "$env:LOCALAPPDATA/CodexDock/releases"
-    $publisher = "$env:LOCALAPPDATA/CodexDockPublisher"
-    New-Item -ItemType Directory -Path $packages,$publisher | Out-Null
-    Set-Content -LiteralPath "$packages/CodexDock-windows-x86_64-1.0.0.exe","$packages/latest.json","$publisher/signing-key.dpapi" -Value 'fixture'
-    $failAt = 'test --locked --example publish'
-    Assert-Rejected { & ./release.ps1 -FromVersion 1.0.0 } 'Cargo test 失败'
-    $calls.Clear()
-    $failAt = 'build --release --locked'
-    Assert-Rejected { & ./release.ps1 -FromVersion 1.0.0 } 'Cargo build 失败'
-    if (($calls -join ',') -ne "test --locked,test --locked --example publish,$failAt") { throw 'missing release tests' }
-    Write-Host 'PASS local test failures stop merge and release, passing tests proceed without Actions'
-
-    Set-Location -LiteralPath $a
-    Assert-Rejected { & ./scripts/task-finish.ps1 -PublishFrom 1.0.0 } '同时指定'
-    Assert-Rejected { & ./scripts/task-finish.ps1 -Merge -PublishFrom 1.0.1 } '更高的版本'
-    $simulateMerge = $true
-    $calls.Clear()
-    Assert-Rejected { & ./scripts/task-finish.ps1 -Merge -PublishFrom 1.0.0 } 'Cargo build 失败'
-    if ((git -C "$root/first" rev-parse main) -ne (git -C $a rev-parse HEAD) -or
-        ($calls -join ',') -ne "test --locked,test --locked --example publish,build --locked,test --locked,test --locked --example publish,$failAt") {
-        throw 'merged checkout or local checks did not match'
+    Set-Content -LiteralPath "$baseDir/other" -Value 'other session'
+    Assert-Rejected { & ./merge.ps1 } '未提交'
+    if ((Get-Content -LiteralPath "$baseDir/other") -ne 'other session') { throw 'overwrote other files' }
+    Invoke-TestGit -C $baseDir add -- other
+    Invoke-TestGit -C $baseDir commit --quiet -m 'work on main'
+    & ./merge.ps1
+    if ((Invoke-TestGit rev-parse main) -ne (Invoke-TestGit rev-parse HEAD) -or
+        !(Test-Path -LiteralPath "$baseDir/change") -or !(Test-Path -LiteralPath other)) { throw 'incomplete local merge' }
+    Write-Host 'PASS offline merge, divergent main, dirty checkout and failed test'
+    if ($IsWindows) {
+        $before = Invoke-TestGit rev-parse main
+        $failAt = 'test --locked --example publish'
+        Assert-Rejected { & ./release.ps1 -LocalOnly } 'Cargo test 失败'
+        if ((Invoke-TestGit rev-parse main) -ne $before -or (Test-Path -LiteralPath $packages)) { throw 'published before tests' }
+        $failAt = ''
+        $status = & ./release.ps1 -LocalOnly
+        $archive = "$packages/versions/1.0.1"
+        if (!$status.local -or $status.published -or $status.version -ne '1.0.1' -or $transport.Count -or
+            (Invoke-TestGit rev-parse v1.0.1) -ne (Invoke-TestGit rev-parse main) -or
+            (Get-Content -LiteralPath Cargo.lock)[3] -ne 'version = "1.0.0"' -or
+            (Get-Content -Raw -LiteralPath docs/releases/1.0.1.md) -notmatch 'feat: offline') { throw 'bad offline package' }
+        Set-Location -LiteralPath $baseDir
+        $status = & ./release.ps1 -Version 1.2.0 -WarningAction SilentlyContinue
+        if (!$status.local -or $status.pushed -or $status.version -ne '1.2.0' -or $transport.Count -ne 1 -or
+            (Invoke-TestGit branch --show-current) -ne 'main') { throw 'GitHub failure blocked local release' }
+        $calls.Clear()
+        $status = & ./release.ps1 -Retry -WarningAction SilentlyContinue
+        $stored = & ./release.ps1 -Retry -Package $archive -WarningAction SilentlyContinue
+        if ($calls.Count -ne 2 -or ($calls | Where-Object { $_ -notlike 'run * -- verify *' }) -or
+            $stored.version -ne '1.0.1' -or $status.version -ne '1.2.0' -or $transport.Count -ne 3) { throw 'retry rebuilt or lost package' }
+        Write-Host 'PASS automatic version, explicit version, offline publication and archive-only retry'
     }
-    Write-Host 'PASS merge continues into local release at the tested commit without a second command'
+    Set-Location -LiteralPath $baseDir
+    . ./scripts/release-github.ps1
+    Invoke-TestGit init --quiet --bare --initial-branch=main "$root/remote.git"
+    Invoke-TestGit remote add origin "$root/remote.git"
+    Invoke-TestGit push --quiet origin "$($initial):refs/heads/main"
+    $head = Invoke-TestGit rev-parse main
+    Sync-DockCommit $head 'v2.0.0'
+    Sync-DockCommit $head 'v2.0.0'
+    Assert-Rejected { Sync-DockCommit $initial 'v2.0.0' } '禁止覆盖'
+    Assert-Rejected { Assert-DockLatest @{tag_name='v2.0.1'} '2.0.0' } '更高版本'
+    Invoke-TestGit clone --quiet "$root/remote.git" "$root/second"
+    Invoke-TestGit -C "$root/second" commit --allow-empty --quiet -m 'remote work'
+    Invoke-TestGit -C "$root/second" push --quiet origin main
+    Invoke-TestGit commit --allow-empty --quiet -m 'local work'
+    $ours = Invoke-TestGit rev-parse main
+    Assert-Rejected { Sync-DockCommit $ours 'v2.0.1' } '分叉'
+    if ((Get-DockTag 'v2.0.1') -or (Invoke-TestGit rev-parse main) -ne $ours) { throw 'changed local or remote refs' }
+    Write-Host 'PASS atomic sync, retry, tag conflict and two-machine divergence'
 } finally {
     $env:LOCALAPPDATA = $localAppData
     Set-Location -LiteralPath $start
@@ -139,7 +135,4 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[switch]$Allow
         Remove-Item -LiteralPath $real -Recurse -Force
     }
 }
-
-# The last expected build failure leaves LASTEXITCODE at 1. Report success to
-# the Actions PowerShell wrapper only after every assertion and cleanup passed.
 exit 0

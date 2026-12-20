@@ -1,8 +1,8 @@
 #requires -Version 7.2
-. "$PSScriptRoot/release-common.ps1"
+. "$PSScriptRoot/release-github.ps1"
 
 # Parse all entry points, including the production-only signing and verification paths.
-foreach ($file in Get-ChildItem -Path "$PSScriptRoot/*.ps1","$DockRoot/release.ps1") {
+foreach ($file in Get-ChildItem -Path "$PSScriptRoot/*.ps1","$DockRoot/*.ps1") {
     $errors = $null
     [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$null,[ref]$errors) | Out-Null
     if ($errors) { throw "$($file.Name) $($errors.Message)" }

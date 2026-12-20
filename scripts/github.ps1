@@ -1,15 +1,8 @@
 #requires -Version 7.2
 # Dot-source from a checkout. Never write GitHub credentials to the repository or command line.
-$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/local.ps1"
 $DockRepo = 'Saksk-IT/CodexDock'
-$DockRoot = Split-Path $PSScriptRoot -Parent
 $DockHeaders = $null
-
-function Invoke-DockGit {
-    $out = git -c core.quotePath=false @args
-    if ($LASTEXITCODE -ne 0) { throw "Git $($args[0]) 失败，请核对当前工作区与远端状态" }
-    $out
-}
 
 function Assert-DockOrigin {
     foreach ($url in @((Invoke-DockGit remote get-url origin), (Invoke-DockGit remote get-url --push origin))) {
@@ -79,12 +72,6 @@ function Get-DockRemoteHead([string]$Branch) {
     $ref = "refs/heads/$Branch"
     $line = Invoke-DockGit ls-remote --heads origin $ref
     if ($line) { return $line.Split()[0] }
-}
-
-function Assert-DockClean {
-    if (Invoke-DockGit status --porcelain --untracked-files=all) {
-        throw '有未提交或未跟踪文件，请先核对任务归属并完成同步'
-    }
 }
 
 function Set-DockStatus([int]$Issue, [string]$Status) {

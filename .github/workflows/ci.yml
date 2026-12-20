@@ -35,7 +35,7 @@ jobs:
           } else {
             Get-Command gcc.exe, windres.exe -ErrorAction Stop
           }
-      - name: Task handoff between two clones
+      - name: Offline development, merge and publication
         run: ./scripts/test-workflow.ps1
       - name: Release integrity and retry
         run: ./scripts/test-release.ps1
