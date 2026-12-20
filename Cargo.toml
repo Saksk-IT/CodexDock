@@ -52,7 +52,7 @@ windows = { version = "0.58", features = [
 kurbo = "0.12"
 png = "0.18"
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
 argon2 = { version = "0.5.3", features = ["zeroize"] }
 chacha20poly1305 = "0.10.1"
 rpassword = "7"

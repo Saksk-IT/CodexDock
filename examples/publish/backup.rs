@@ -1,4 +1,4 @@
-//! Password-protected transfer between Windows users. Only encrypted bytes reach disk.
+//! Password-protected publisher backup. Only encrypted bytes reach disk.
 use super::*;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{aead::AeadInPlace, KeyInit, XChaCha20Poly1305};
@@ -16,6 +16,7 @@ fn cipher(password: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
     Ok(XChaCha20Poly1305::new((&*key).into()))
 }
 
+#[cfg(windows)]
 pub(super) fn load(private: &Path, public: &str) -> Result<Zeroizing<[u8; 32]>> {
     let key: Protected = serde_json::from_slice(
         &read_file(private, 8192).context("本机尚未配置签名，请使用 import-key.ps1")?,
@@ -23,6 +24,35 @@ pub(super) fn load(private: &Path, public: &str) -> Result<Zeroizing<[u8; 32]>> 
     let seed = Zeroizing::new(key.open::<[u8; 32]>(TARGET)?);
     check(&seed, public)?;
     Ok(seed)
+}
+
+// A Mac signs directly from the encrypted Windows export. Never pass the
+// passphrase through argv, the environment, a file, or a release record.
+#[cfg(target_os = "macos")]
+pub(super) fn load(private: &Path, public: &str) -> Result<Zeroizing<[u8; 32]>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(private)
+        .context("请将原电脑导出的 CodexDock.dockkey 放在 Mac 个人主目录")?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.len() == LENGTH as u64
+            && !private
+                .canonicalize()?
+                .starts_with(Path::new(".").canonicalize()?),
+        "请在仓库外使用原始的加密备份文件"
+    );
+    let mut data = [0; LENGTH];
+    file.read_exact(&mut data)?;
+    ensure!(data.starts_with(HEADER), "密钥备份格式不符");
+    let password = Zeroizing::new(rpassword::prompt_password(
+        "请输入备份密码（输入时不显示） ",
+    )?);
+    decrypt(&data, &password, public)
 }
 
 fn check(seed: &[u8; 32], public: &str) -> Result<()> {
@@ -33,6 +63,7 @@ fn check(seed: &[u8; 32], public: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn encrypt(seed: &[u8; 32], password: &str) -> Result<Vec<u8>> {
     ensure!(
         password.trim().chars().count() >= 12,
@@ -65,6 +96,7 @@ fn decrypt(data: &[u8], password: &str, public: &str) -> Result<Zeroizing<[u8; 3
     Ok(seed)
 }
 
+#[cfg(windows)]
 fn install(private: &Path, data: &[u8], password: &str, public: &str) -> Result<()> {
     ensure!(!private.try_exists()?, "本机已有签名密钥，拒绝覆盖");
     let seed = decrypt(data, password, public)?;
@@ -75,6 +107,7 @@ fn install(private: &Path, data: &[u8], password: &str, public: &str) -> Result<
     Ok(())
 }
 
+#[cfg(windows)]
 pub(super) fn transfer(private: &Path, file: &Path, export: bool) -> Result<()> {
     let public = fs::read_to_string(PUBLIC)?;
     ensure!(
@@ -108,6 +141,7 @@ pub(super) fn transfer(private: &Path, file: &Path, export: bool) -> Result<()> 
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn protected_transfer_checks_password_integrity_identity_and_existing_key() -> Result<()> {
     let path = env::temp_dir().join(format!("dock-test-{}", uuid::Uuid::new_v4()));
@@ -135,5 +169,25 @@ fn protected_transfer_checks_password_integrity_identity_and_existing_key() -> R
     assert_eq!(*load(&dest, &public)?, seed);
     assert!(install(&dest, &data, password, &public).is_err());
     fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_accepts_only_the_matching_encrypted_windows_backup() -> Result<()> {
+    let seed = [83; 32];
+    let public = STANDARD.encode(SigningKey::from_bytes(&seed).verifying_key().as_bytes());
+    let password = "synthetic passphrase";
+    let mut bytes = encrypt(&seed, password)?;
+    let opened = decrypt(&bytes, password, &public)?;
+    let signer = SigningKey::from_bytes(&opened);
+    let message = mac_message("1.0.1", b"PK\x03\x04fixture")?;
+    signer
+        .verifying_key()
+        .verify_strict(message.as_bytes(), &signer.sign(message.as_bytes()))?;
+    assert!(decrypt(&bytes, password, "other").is_err());
+    assert!(decrypt(&bytes, "wrong", &public).is_err());
+    bytes[LENGTH - 1] ^= 1;
+    assert!(decrypt(&bytes, password, &public).is_err());
     Ok(())
 }

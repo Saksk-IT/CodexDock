@@ -1,5 +1,4 @@
 //! Offline release signer. The desktop binary contains only the public key.
-#[cfg(windows)]
 #[path = "publish/backup.rs"]
 mod backup;
 #[path = "../src/update/manifest.rs"]
@@ -8,12 +7,10 @@ mod manifest;
 #[path = "../src/protected.rs"]
 mod protected;
 
-#[cfg(windows)]
 use anyhow::Context;
 use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
-#[cfg(windows)]
 use ed25519_dalek::{Signer, SigningKey};
 #[cfg(windows)]
 use manifest::TARGET;
@@ -21,14 +18,12 @@ use manifest::{Manifest, MAX_MANIFEST};
 #[cfg(windows)]
 use protected::Protected;
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
 use std::io::Write;
 use std::{
     env, fs,
     io::Read,
     path::{Path, PathBuf},
 };
-#[cfg(windows)]
 use zeroize::Zeroizing;
 
 const PUBLIC: &str = "assets/update.pub";
@@ -42,7 +37,6 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(windows)]
 fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = fs::File::create_new(path)?;
     f.write_all(bytes)?;
@@ -203,13 +197,10 @@ fn mac_signature(directory: &Path, version: &str, signer: Option<&Path>) -> Resu
     let path = directory.join(format!("{name}.sig"));
     let public = fs::read_to_string(PUBLIC)?;
     if let Some(private) = signer {
-        #[cfg(windows)]
         if !path.try_exists()? {
             let signing = SigningKey::from_bytes(&*backup::load(private, &public)?);
             save_new(&path, &signing.sign(message.as_bytes()).to_bytes())?;
         }
-        #[cfg(not(windows))]
-        let _ = private;
     }
     let key = VerifyingKey::try_from(STANDARD.decode(public.trim())?.as_slice())?;
     let sig = Signature::from_slice(&read_file(&path, 64)?)?;
@@ -218,7 +209,6 @@ fn mac_signature(directory: &Path, version: &str, signer: Option<&Path>) -> Resu
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
 fn mac_zip_binds_target_version_and_contents() -> Result<()> {
     let signer = SigningKey::from_bytes(&[7; 32]);
@@ -248,6 +238,14 @@ fn main() -> Result<()> {
     let rest = args
         .map(|s| s.into_string().map_err(|_| anyhow::anyhow!("参数无效")))
         .collect::<Result<Vec<_>>>()?;
+    #[cfg(target_os = "macos")]
+    if action == "sign-mac" && rest.len() == 1 {
+        let dir = folder.context("缺少 Mac 目录")?;
+        let backup = env::home_dir()
+            .context("无法定位用户目录")?
+            .join("CodexDock.dockkey");
+        return mac_signature(&dir, &rest[0], Some(&backup));
+    }
     if action == "verify-mac" && rest.len() == 1 {
         let dir = folder.ok_or_else(|| anyhow::anyhow!("缺少 Mac 目录"))?;
         return mac_signature(&dir, &rest[0], None);
@@ -287,7 +285,7 @@ fn main() -> Result<()> {
             _ => {}
         }
     }
-    bail!("请使用 release.ps1 或密钥迁移脚本，签名需要 Windows")
+    bail!("请使用 release.ps1 或密钥迁移脚本")
 }
 
 #[cfg(windows)]
