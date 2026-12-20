@@ -8,7 +8,7 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 
 ## macOS · Apple Silicon
 
-支持 macOS 14 及以上的 M 系列 Mac。用 **⌘N** 新建实例，**⌘1** 管理账号，在 **设置** 中指定客户端、调整额度提醒和检查更新。Skydive 从对应实例的 ChatGPT 侧栏打开。
+支持 macOS 14 及以上的 M 系列 Mac。用 **⌘N** 新建实例，**⌘1** 按分组和标签筛选、批量管理账号，**⌘2** 分别配置客户端和后台任务的代理，**⌘3** 查看任务记录。在“会话”里可一次选择多个项目，核对后在终端恢复。Skydive 从对应实例的 ChatGPT 侧栏打开。
 
 [macOS 使用指南](docs/macOS.md)介绍 DMG 和 ZIP 安装、数据迁移、签名与构建方法。[发布页](https://github.com/Saksk-IT/CodexDock/releases)中带有 `macos-arm64` 的附件适用于 Mac。分支构建包使用临时签名，对外分发需要 Developer ID 签名和 Apple 公证。下文介绍 Windows 正式版。
 
