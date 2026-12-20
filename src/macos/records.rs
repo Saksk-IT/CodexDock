@@ -13,6 +13,7 @@ use crate::portable::{
 #[derive(Default)]
 pub(super) struct Entry {
     pub name: String,
+    pub tags: Vec<String>,
     pub group: String,
     pub note: String,
     pub flagged: bool,
@@ -104,7 +105,9 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
             .collect(),
         flagged: details
             .tags
+            .as_ref()
             .is_some_and(|tags| tags.iter().any(|t| t == "降智")),
+        tags: super::settings::normalize_tags(details.tags.unwrap_or_default())?,
         ..Entry::default()
     };
     let supplied = read_json_string(row, &["email", "account_email", "accountEmail"]);
@@ -219,9 +222,10 @@ mod tests {
     #[test]
     fn pending_imports_have_no_login_and_partial_credentials_are_rejected() -> Result<()> {
         let rows = parse(
-            r#"{"accounts":[{"email":"a@example.invalid","group":"开发","tags":["降智"],"note":"A"}]}"#,
+            r#"{"accounts":[{"email":"a@example.invalid","group":"开发","tags":["降智","项目 A","TEAM","team"],"note":"A"}]}"#,
         )?;
         assert_eq!(rows[0].group, "开发");
+        assert_eq!(rows[0].tags, ["项目 A", "TEAM"]);
         assert_eq!(rows[0].note, "A");
         assert!(rows[0].flagged && rows[0].auth.is_none());
         for bad in [

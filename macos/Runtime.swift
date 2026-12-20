@@ -6,7 +6,9 @@ import UserNotifications
 struct Options: Codable {
     var group = ""
     var note = ""
+    var tags: [String] = []
     var proxy = ""
+    var taskProxy = ""
     var favorite = false
     var flagged = false
     var archived = false
@@ -16,6 +18,14 @@ struct Options: Codable {
         case "": return "跟随系统"
         case "direct": return "直连"
         default: return proxy
+        }
+    }
+
+    var taskRoute: String {
+        switch taskProxy {
+        case "": return "跟随客户端"
+        case "direct": return "直连"
+        default: return taskProxy
         }
     }
 }
@@ -264,7 +274,7 @@ final class Workspace: ObservableObject {
                     let id = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     if previous?.instances.contains(where: { $0.id == id }) != true { selection = id }
                 }
-                if let action = arguments.first, ["import", "contacts", "export", "check-proxy"].contains(action) {
+                if let action = arguments.first, ["import", "contacts", "export", "batch", "proxy-ip", "check-proxy"].contains(action) {
                     notice = try JSONDecoder().decode([String: String].self, from: result)["message"]
                     if action == "import" || action == "contacts" { selection = "library" }
                 }
@@ -323,9 +333,23 @@ final class Workspace: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func configure(_ draft: Draft) {
-        do { run(["configure"], input: try JSONEncoder().encode(draft)) }
-        catch { self.error = error.localizedDescription }
+    func configure(_ draft: Draft, completion: ((String?) -> Void)? = nil) {
+        do { run(["configure"], input: try JSONEncoder().encode(draft), completion: completion) }
+        catch {
+            if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
+        }
+    }
+
+    func change(_ items: [Instance], action: String, value: String = "", completion: ((String?) -> Void)? = nil) {
+        do {
+            if action == "archive", items.contains(where: { item in
+                item.pid != nil || jobs[item.id] != nil || batch.contains(where: { $0.id == item.id })
+            }) { throw LaunchError(message: "有实例仍在运行或排队，请先完成任务并退出客户端。") }
+            let fields: [String: Any] = ["ids": items.map(\.id), "action": action, "value": value]
+            run(["batch"], input: try JSONSerialization.data(withJSONObject: fields), completion: completion)
+        } catch {
+            if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
+        }
     }
 
     func update(_ item: Instance, change: (inout Options) -> Void) {

@@ -111,12 +111,14 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
             auth,
             group,
             note,
+            tags,
             flagged,
         } in entries
         {
             let options = Options {
                 group,
                 note,
+                tags,
                 flagged,
                 ..Options::default()
             };
@@ -204,8 +206,12 @@ pub(super) fn export(store: &Store, ids: &[Uuid], path: &Path) -> Result<Value> 
         auth["account_name"] = json!(item.name);
         auth["group_name"] = json!(item.options.group);
         auth["account_note"] = json!(item.options.note);
+        let mut tags = item.options.tags.clone();
         if item.options.flagged {
-            auth["tags"] = json!(["降智"]);
+            tags.push("降智".into());
+        }
+        if !tags.is_empty() {
+            auth["tags"] = json!(tags);
         }
         out.push(auth);
     }

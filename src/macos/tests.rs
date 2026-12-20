@@ -247,3 +247,35 @@ fn mixed_contact_and_file_import_validates_every_row_before_creating_homes() -> 
     }
     Ok(())
 }
+
+#[test]
+fn batch_changes_are_atomic_and_archive_checks_client_locks() -> Result<()> {
+    let tmp = Sandbox::new();
+    let mut store = Store::open(&tmp.0)?;
+    let first = store.save(None, "A", None)?;
+    let second = store.save(None, "B", None)?;
+    let mut req = settings::Change {
+        ids: vec![first, second],
+        action: settings::Action::AddTag,
+        value: "项目组".into(),
+    };
+    let ids = req.targets()?;
+    let extra = std::collections::HashSet::from([first, Uuid::new_v4()]);
+    assert!(store.change(&req, &extra).is_err());
+    assert!(store.get(first)?.options.tags.is_empty());
+    store.change(&req, &ids)?;
+    let lease = switch::cli_lock(&store.prepare_home(second)?)?;
+    req.action = settings::Action::Archive;
+    assert!(store.change(&req, &ids).is_err());
+    assert!(!store.get(first)?.options.archived);
+    drop(lease);
+    store.change(&req, &ids)?;
+    drop(store);
+    let store = Store::open(&tmp.0)?;
+    for id in ids {
+        let opts = &store.get(id)?.options;
+        assert_eq!(opts.tags, ["项目组"]);
+        assert!(opts.archived);
+    }
+    Ok(())
+}

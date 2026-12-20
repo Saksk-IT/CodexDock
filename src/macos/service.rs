@@ -328,7 +328,7 @@ async fn prompt(mut cmd: Command, test: Option<(&str, &str)>, input: &Value) -> 
 }
 
 fn command(cli: &Path, home: &Path, options: &Options) -> Result<Command> {
-    let mut cmd = Command::from(launch::cli(cli, home, home, &options.proxy)?);
+    let mut cmd = Command::from(launch::cli(cli, home, home, options.background_route())?);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

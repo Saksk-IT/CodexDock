@@ -6,6 +6,7 @@ mod launch;
 mod profile;
 mod records;
 mod service;
+mod settings;
 #[path = "launch/skydive.rs"]
 mod skydive;
 mod storage;
@@ -112,6 +113,25 @@ pub(super) fn run() -> Result<()> {
                 store.configure(draft.id, &draft.name, draft.project, draft.options)?
             );
         }
+        "batch" if args.len() == 1 => {
+            let change: settings::Change = serde_json::from_value(input()?)?;
+            let ids = change.targets()?;
+            if change.action == settings::Action::Archive {
+                if let Ok(app) = search.desktop() {
+                    let running = launch::running(&app);
+                    ensure!(
+                        !ids.iter()
+                            .any(|id| running.contains_key(&store.home(*id).join("desktop"))),
+                        "请先退出所选实例的桌面版"
+                    );
+                }
+            }
+            store.change(&change, &ids)?;
+            println!(
+                "{}",
+                json!({"message":format!("已更新 {} 个实例。",ids.len())})
+            );
+        }
         "import" | "contacts" | "export" if args.len() == 1 => {
             let req = input()?;
             let result = if args[0] == "contacts" {
@@ -153,15 +173,26 @@ pub(super) fn run() -> Result<()> {
                 ],
             )?;
         }
-        "check-proxy" if args.len() == 2 => {
-            let endpoint = launch::endpoint(&store.get(id(&args[1])?)?.options.proxy)?;
+        "check-proxy" | "proxy-ip" if (2..=3).contains(&args.len()) => {
+            let options = &store.get(id(&args[1])?)?.options;
+            let route = match args.get(2).map(String::as_str) {
+                None | Some("client") => options.proxy.as_str(),
+                Some("task") => options.background_route(),
+                _ => bail!("代理范围无效"),
+            };
+            let endpoint = launch::endpoint(route)?;
             drop(store);
             let start = std::time::Instant::now();
-            std::net::TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(6))
-                .context("无法连接代理端口")?;
+            let status = if args[0] == "proxy-ip" {
+                format!("出口 IP {}", launch::exit_ip(endpoint)?)
+            } else {
+                std::net::TcpStream::connect_timeout(&endpoint, std::time::Duration::from_secs(6))
+                    .context("无法连接代理端口")?;
+                "已连接代理端口".into()
+            };
             println!(
                 "{}",
-                json!({"message":format!("已连接代理端口，耗时 {} 毫秒", start.elapsed().as_millis())})
+                json!({"message":format!("{status}，耗时 {} 毫秒", start.elapsed().as_millis())})
             );
         }
         action @ ("account" | "threads" | "turns" | "test" | "wake" | "redeem" | "authorize")

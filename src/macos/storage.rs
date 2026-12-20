@@ -9,29 +9,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct Options {
-    pub group: String,
-    pub note: String,
-    pub proxy: String,
-    pub favorite: bool,
-    pub flagged: bool,
-    pub archived: bool,
-}
-
-impl Options {
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.group.chars().count() <= 48 && self.note.chars().count() <= 500,
-            "分组最多 48 个字符，备注最多 500 个字符"
-        );
-        if !matches!(self.proxy.as_str(), "" | "direct") {
-            super::launch::endpoint(&self.proxy)?;
-        }
-        Ok(())
-    }
-}
+pub(super) use super::settings::Options;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Instance {
@@ -157,7 +135,7 @@ impl Store {
         project: Option<PathBuf>,
         options: Options,
     ) -> Result<Uuid> {
-        options.validate()?;
+        let options = options.validated()?;
         let name = name.trim();
         ensure!(
             !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control),
@@ -191,6 +169,39 @@ impl Store {
         }
         self.commit()?;
         Ok(saved)
+    }
+
+    pub fn change(
+        &mut self,
+        change: &super::settings::Change,
+        ids: &std::collections::HashSet<Uuid>,
+    ) -> Result<()> {
+        // Validate the entire selection before replacing the single settings file.
+        let mut changes = Vec::new();
+        let mut leases = Vec::new();
+        for (index, item) in self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| ids.contains(&i.id))
+        {
+            if change.action == super::settings::Action::Archive {
+                let home = self.prepare_home(item.id)?;
+                leases.push(super::switch::idle(&home)?);
+            }
+            changes.push((index, change.apply(&item.options)?));
+        }
+        ensure!(changes.len() == ids.len(), "实例列表已变化，请刷新后重试");
+        for (index, options) in &mut changes {
+            std::mem::swap(&mut self.instances[*index].options, options);
+        }
+        if let Err(error) = self.commit() {
+            for (index, original) in changes {
+                self.instances[index].options = original;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn commit(&self) -> Result<()> {

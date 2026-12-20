@@ -55,6 +55,21 @@ pub(super) fn cli_lock(home: &Path) -> Result<File> {
     Ok(file)
 }
 
+pub(super) fn idle(home: &Path) -> Result<[Exclusive; 2]> {
+    let job = job_lock(home)?;
+    let client = lock_file(home, ".dock-client")?;
+    client.try_lock().context("请先退出所选实例的终端客户端")?;
+    // Electron's singleton may be a dangling link. Do not use exists().
+    for marker in ["SingletonLock", "SingletonSocket"] {
+        ensure!(
+            fs::symlink_metadata(home.join("desktop").join(marker))
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound),
+            "请先完整退出桌面实例和 Skydive"
+        );
+    }
+    Ok([job, Exclusive(client)])
+}
+
 pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Result<()> {
     ensure!(a != b, "请选择不同实例");
     let mut guards = Vec::new();
@@ -67,18 +82,7 @@ pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Resu
             "已归档或标记降智的实例不参与切换"
         );
         let home = store.prepare_home(id)?;
-        guards.push(job_lock(&home)?);
-        let client = lock_file(&home, ".dock-client")?;
-        client.try_lock().context("请先退出两个实例的终端客户端")?;
-        guards.push(Exclusive(client));
-        // Electron's singleton may be a dangling link. Do not use exists().
-        for marker in ["SingletonLock", "SingletonSocket"] {
-            ensure!(
-                fs::symlink_metadata(home.join("desktop").join(marker))
-                    .is_err_and(|e| e.kind() == ErrorKind::NotFound),
-                "请先完整退出两个桌面实例和 Skydive"
-            );
-        }
+        guards.push(idle(&home)?);
         let proof = binding(&home)?.context("无法确认本机文件登录，请重新授权并刷新")?;
         ensure!(
             proof.stamp == expected[i],

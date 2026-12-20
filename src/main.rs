@@ -4,8 +4,10 @@
 mod macos;
 
 #[cfg(all(test, windows))]
-#[path = "macos/records.rs"]
-mod macos_records;
+mod macos {
+    mod records;
+    mod settings;
+}
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {

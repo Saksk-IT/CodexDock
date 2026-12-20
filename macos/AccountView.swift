@@ -123,6 +123,10 @@ struct AccountView: View {
                     NSWorkspace.shared.open(URL(fileURLWithPath: item.home, isDirectory: true))
                 }.disabled(!FileManager.default.fileExists(atPath: item.home))
             }.foregroundStyle(.secondary)
+            if !item.options.tags.isEmpty {
+                Label(item.options.tags.joined(separator: " · "), systemImage: "tag")
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+            }
             if !item.options.note.isEmpty {
                 Text(item.options.note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }

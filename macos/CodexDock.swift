@@ -174,10 +174,7 @@ struct Dashboard: View {
             }
         }
         .sheet(item: $editor) { draft in
-            InstanceEditor(draft: draft, existing: workspace.state?.instances ?? []) { arguments in
-                editor = nil
-                workspace.configure(arguments)
-            }
+            InstanceEditor(draft: draft, workspace: workspace)
         }
         .sheet(item: $workspace.report) { event in ReplyView(event: event) }
         .alert("操作未完成", isPresented: Binding(
@@ -221,7 +218,7 @@ struct Dashboard: View {
                                 workspace.update(item) { $0.favorite.toggle() }
                             }
                             Button("刷新额度") { workspace.enqueue([item]) }
-                            Button("归档实例") { workspace.update(item) { $0.archived = true } }
+                            Button("归档实例") { workspace.change([item], action: "archive") }
                                 .disabled(item.pid != nil || workspace.jobs[item.id] != nil)
                         }
                     }
@@ -401,14 +398,22 @@ struct Draft: Identifiable, Encodable {
 private struct InstanceEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: Draft
-    let existing: [Instance]
-    let save: (Draft) -> Void
+    @ObservedObject var workspace: Workspace
+    @State private var problem: String?
+    @State private var tagText = ""
+    @State private var clientProxy = false
+    @State private var backgroundProxy = false
+    private var missingRoute: Bool {
+        (clientProxy && draft.options.proxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
+        (backgroundProxy && draft.options.taskProxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    private var existing: [Instance] { workspace.state?.instances ?? [] }
 
     private var name: String { draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var duplicate: Bool { existing.contains { $0.id != draft.original && $0.name == name } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(draft.original == nil ? "新建实例" : "编辑实例").font(.title2.bold())
             TextField("实例名称", text: $draft.name)
             if duplicate { Text("此名称已被使用").foregroundStyle(.red) }
@@ -431,30 +436,28 @@ private struct InstanceEditor: View {
                 Toggle("置顶", isOn: $draft.options.favorite)
                 Toggle("标记降智", isOn: $draft.options.flagged)
             }
-            Picker("网络", selection: Binding(
-                get: { draft.options.proxy.isEmpty ? 0 : (draft.options.proxy == "direct" ? 1 : 2) },
-                set: { draft.options.proxy = ["", "direct", "127.0.0.1:7890"][$0] }
-            )) {
-                Text("跟随系统").tag(0)
-                Text("直连").tag(1)
-                Text("HTTP 代理").tag(2)
-            }.pickerStyle(.segmented)
-            if !draft.options.proxy.isEmpty && draft.options.proxy != "direct" {
-                TextField("IP:端口 或 localhost:端口", text: $draft.options.proxy)
-            }
-            Text("桌面版与 CLI 共用此实例的登录和会话。更换项目会保留资料，代理更改在下次启动客户端时生效。")
+            TagEditor(tags: $draft.options.tags, text: $tagText)
+            RouteEditor(title: "客户端", inherit: "跟随系统", address: $draft.options.proxy, custom: $clientProxy)
+            RouteEditor(title: "后台任务", inherit: "跟随客户端", address: $draft.options.taskProxy, custom: $backgroundProxy)
+            Text("客户端代理在下次启动时生效。后台代理用于额度、授权和账号任务，浏览器使用自身的网络设置。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存") {
                     draft.name = name
                     draft.options.proxy = draft.options.proxy.trimmingCharacters(in: .whitespacesAndNewlines)
-                    save(draft)
+                    draft.options.taskProxy = draft.options.taskProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    workspace.configure(draft) { message in
+                        if let message { problem = message } else { dismiss() }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.isEmpty || name.unicodeScalars.count > 64 || duplicate || draft.options.group.count > 48 || draft.options.note.count > 500)
+                .disabled(name.isEmpty || name.unicodeScalars.count > 64 || duplicate || draft.options.group.unicodeScalars.count > 48 ||
+                          draft.options.note.unicodeScalars.count > 500 || !tagText.isEmpty || missingRoute)
             }
-        }.padding(24).frame(width: 460)
+        }.padding(24).frame(width: 500).disabled(workspace.busy)
+            .interactiveDismissDisabled(workspace.busy)
     }
 }

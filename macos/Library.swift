@@ -5,7 +5,9 @@ struct LibraryView: View {
     @ObservedObject var workspace: Workspace
     let edit: (Draft) -> Void
     @State private var search = ""
-    @State private var filter = 0
+    @State private var scope = LibraryScope()
+    @State private var managing = false
+    @State private var managed: [Instance] = []
     @State private var sort = 0
     @State private var marked: Set<String> = []
     @State private var exporting = false
@@ -16,24 +18,18 @@ struct LibraryView: View {
         let matching = (workspace.state?.instances ?? []).filter { item in
             let info = workspace.accounts[item.id]
             let terms = [item.name, item.options.group, item.options.note, info?.email ?? "",
-                         info?.plan ?? "", info?.workspace ?? ""]
+                         info?.plan ?? "", info?.workspace ?? ""] + item.options.tags
             guard search.isEmpty || terms.contains(where: { $0.localizedCaseInsensitiveContains(search) }) else { return false }
-            if filter == 4 { return item.options.archived }
-            if item.options.archived { return false }
-            switch filter {
-            case 1: return item.options.flagged
-            case 2: return !item.options.flagged
-            case 3: return (info?.limits?.short ?? 100) <= 10 || (info?.limits?.week ?? 100) <= 10
-            case 5: return !item.hasLogin && info == nil
-            default: return true
-            }
+            return scope.matches(item, info: info, failed: workspace.issues[item.id] != nil)
         }
         if sort == 0 { return matching.sorted { $0.options.favorite && !$1.options.favorite } }
+        let now = Date().timeIntervalSince1970
         func key(_ item: Instance) -> Double {
             let limits = workspace.accounts[item.id]?.limits
             switch sort {
-            case 1: return limits?.shortReset ?? .infinity
-            case 2: return limits?.shortReset.map { -$0 } ?? .infinity
+            case 1, 2:
+                guard let reset = limits?.shortReset, reset > now else { return .infinity }
+                return sort == 1 ? reset : -reset
             case 3: return limits?.short.map { -$0 } ?? .infinity
             default: return limits?.week.map { -$0 } ?? .infinity
             }
@@ -44,7 +40,7 @@ struct LibraryView: View {
     var body: some View {
         let visible = rows
         let selected = visible.filter { marked.contains($0.id) }
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("账号库").font(.largeTitle.bold())
                 Text("\(visible.count)").foregroundStyle(.secondary)
@@ -57,13 +53,15 @@ struct LibraryView: View {
                 Button("添加账号") { edit(Draft()) }.buttonStyle(.borderedProminent)
             }
             HStack {
-                TextField("搜索名称、邮箱、分组、备注", text: $search).textFieldStyle(.roundedBorder)
-                Picker("筛选", selection: $filter) {
+                TextField("搜索名称、邮箱、标签或备注", text: $search).textFieldStyle(.roundedBorder)
+                Picker("状态", selection: $scope.status) {
                     Text("全部账号").tag(0)
-                    Text("已标记降智").tag(1)
-                    Text("未标记降智").tag(2)
+                    Text("桌面运行中").tag(1)
+                    Text("已验证空闲").tag(2)
                     Text("低额度").tag(3)
                     Text("待登录").tag(5)
+                    Text("刷新异常").tag(6)
+                    Text("已置顶").tag(7)
                     Text("已归档").tag(4)
                 }.labelsHidden().frame(width: 120)
                 Picker("排序", selection: $sort) {
@@ -74,6 +72,7 @@ struct LibraryView: View {
                     Text("周额度剩余").tag(4)
                 }.labelsHidden().frame(width: 130)
             }
+            LibraryFilters(scope: $scope, items: workspace.state?.instances ?? [])
             HStack {
                 Button(!visible.isEmpty && selected.count == visible.count ? "取消全选" : "全选") {
                     marked = selected.count == visible.count ? [] : Set(visible.map(\.id))
@@ -81,10 +80,11 @@ struct LibraryView: View {
                 Text("已选 \(selected.count) 个").foregroundStyle(.secondary)
                 Spacer()
                 if !workspace.batch.isEmpty {
-                    Button("停止排队（\(workspace.batch.count)）") { workspace.batch.removeAll() }
+                    Button("停止排队") { workspace.batch.removeAll() }.help("取消 \(workspace.batch.count) 个排队任务")
                 }
-                if !selected.isEmpty && filter != 4 {
-                    Button("批量任务…") { tasks = true }
+                if !selected.isEmpty {
+                    Button("批量管理…") { managed = selected; managing = true }
+                    if scope.status != 4 { Button("批量任务…") { tasks = true } }
                 }
                 Button(selected.isEmpty ? "刷新当前列表" : "刷新所选") {
                     workspace.enqueue(selected.isEmpty ? visible : selected)
@@ -105,12 +105,15 @@ struct LibraryView: View {
             }
         }
         .padding(24).disabled(workspace.busy)
+        .sheet(isPresented: $managing) {
+            BatchEditor(workspace: workspace, items: managed) { marked.removeAll() }
+        }
         .sheet(isPresented: $tasks) { TaskComposer(workspace: workspace, items: selected) }
         .sheet(isPresented: $addingEmails) {
             EmailImportView(workspace: workspace) { showImported() }
         }
         .onChange(of: search) { marked.removeAll() }
-        .onChange(of: filter) { marked.removeAll() }
+        .onChange(of: scope) { marked.removeAll() }
         .confirmationDialog("导出 \(selected.count) 个账号的明文登录凭据？", isPresented: $exporting, titleVisibility: .visible) {
             Button("选择新文件…") {
                 let panel = NSSavePanel()
@@ -130,7 +133,7 @@ struct LibraryView: View {
 
     private func showImported() {
         search = ""
-        filter = 0
+        scope = LibraryScope()
         marked.removeAll()
     }
 
@@ -228,6 +231,9 @@ private struct LibraryRow: View {
                     }
                     Text(workspace.jobs[item.id] ?? workspace.issues[item.id] ?? info?.email ??
                          (item.hasLogin ? "待刷新" : "待登录")).lineLimit(1).foregroundStyle(.secondary)
+                    if !item.options.tags.isEmpty {
+                        Text(item.options.tags.joined(separator: " · ")).font(.caption).lineLimit(1).foregroundStyle(Color.accentColor)
+                    }
                     if let info {
                         Text("更新于 \(Date(timeIntervalSince1970: info.updated).formatted())").font(.caption).foregroundStyle(.secondary)
                     }
@@ -240,7 +246,7 @@ private struct LibraryRow: View {
                     }
                 }
                 if item.options.archived {
-                    Button("恢复") { workspace.update(item) { $0.archived = false } }
+                    Button("恢复") { workspace.change([item], action: "restore") }
                 } else {
                     Button("打开") { workspace.selection = item.id }
                 }
@@ -249,7 +255,7 @@ private struct LibraryRow: View {
                     Button("刷新额度") { workspace.enqueue([item]) }
                     Button(item.options.flagged ? "取消降智标记" : "标记降智") { workspace.update(item) { $0.flagged.toggle() } }
                     if !item.options.archived {
-                        Button("归档") { workspace.update(item) { $0.archived = true } }
+                        Button("归档") { workspace.change([item], action: "archive") }
                             .disabled(item.pid != nil || workspace.jobs[item.id] != nil)
                     }
                 } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
@@ -261,22 +267,70 @@ private struct LibraryRow: View {
 struct RoutesView: View {
     @ObservedObject var workspace: Workspace
     let edit: (Instance) -> Void
+    @State private var search = ""
+    @State private var pending: [String] = []
+    @State private var confirming = false
+    @State private var running: Set<String> = []
+    @State private var results: [String: String] = [:]
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("代理管理").font(.largeTitle.bold())
-            Text("桌面版、CLI 和后台查询共用实例的网络设置。端口测试只检查 TCP 连接。更改后请重启已打开的客户端。")
+            Text("端口测试只检查连接。出口检测通过所选 HTTP 代理访问 api.ipify.org。更改客户端代理后请重启实例。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            List(workspace.active) { item in
-                HStack {
-                    Text(item.name).lineLimit(1)
-                    Spacer()
-                    Text(item.options.route).foregroundStyle(.secondary).textSelection(.enabled)
-                    if !item.options.proxy.isEmpty && item.options.proxy != "direct" {
-                        Button("测试端口") { workspace.run(["check-proxy", item.id]) }
+            TextField("搜索名称、分组或代理地址", text: $search).textFieldStyle(.roundedBorder)
+            List(workspace.active.filter { item in
+                search.isEmpty || [item.name, item.options.group, item.options.route, item.options.taskRoute]
+                    .contains(where: { $0.localizedCaseInsensitiveContains(search) })
+            }) { item in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(item.name).font(.headline).lineLimit(1)
+                        Spacer()
+                        Button("配置…") { edit(item) }
                     }
-                    Button("配置…") { edit(item) }
-                }.padding(.vertical, 6)
+                    route(item, "客户端", "client", item.options.route, item.options.proxy)
+                    route(item, "后台任务", "task", item.options.taskRoute, item.options.taskProxy)
+                }.padding(.vertical, 8)
             }.listStyle(.inset)
         }.padding(24).disabled(workspace.busy)
+        .confirmationDialog("通过所选节点检测出口 IP？", isPresented: $confirming, titleVisibility: .visible) {
+            Button("检测出口") { check(pending) }
+        } message: {
+            Text("会通过代理访问 api.ipify.org，服务方可看到出口地址。请求不携带账号或登录信息。")
+        }
+    }
+
+    private func route(_ item: Instance, _ title: String, _ scope: String, _ label: String, _ value: String) -> some View {
+        let key = item.id + scope + value
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).frame(width: 72, alignment: .leading)
+                Text(label).lineLimit(1).foregroundStyle(.secondary).textSelection(.enabled)
+                Spacer()
+                if running.contains(key) {
+                    ProgressView().controlSize(.small)
+                } else if !value.isEmpty && value != "direct" {
+                    Button("测试端口") { check(["check-proxy", item.id, scope, key]) }
+                    Button("检测出口…") { pending = ["proxy-ip", item.id, scope, key]; confirming = true }
+                }
+            }
+            if let result = results[key] {
+                Text(result).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func check(_ request: [String]) {
+        guard request.count == 4, let key = request.last, running.insert(key).inserted else { return }
+        let arguments = Array(request.prefix(3))
+        results[key] = nil
+        Task {
+            defer { running.remove(key) }
+            do {
+                let result = try await Task.detached { try Runtime.call(arguments) }.value
+                results[key] = try JSONDecoder().decode([String: String].self, from: result)["message"]
+            } catch { results[key] = error.localizedDescription }
+        }
     }
 }

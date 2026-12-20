@@ -28,20 +28,35 @@ fn command(program: &Path, home: &Path, work: &Path) -> Command {
     cmd
 }
 
-pub(super) fn endpoint(value: &str) -> Result<std::net::SocketAddr> {
-    let addr = value.strip_prefix("http://").unwrap_or(value);
-    let addr = addr
-        .strip_prefix("localhost:")
-        .map(|port| format!("127.0.0.1:{port}"))
-        .unwrap_or_else(|| addr.to_string());
-    let socket: std::net::SocketAddr = addr
+pub(super) use super::settings::endpoint;
+
+// Only an explicit user action may send an IP check. Ignore curlrc and the
+// inherited proxy/no_proxy environment so a bad proxy can never fall back.
+pub(super) fn exit_ip(addr: std::net::SocketAddr) -> Result<std::net::IpAddr> {
+    let out = Command::new("/usr/bin/curl")
+        .env_clear()
+        .args([
+            "--disable",
+            "--silent",
+            "--fail",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "12",
+            "--max-filesize",
+            "128",
+            "--noproxy",
+            "",
+            "--proxy",
+        ])
+        .arg(format!("http://{addr}"))
+        .arg("https://api.ipify.org")
+        .output()?;
+    ensure!(out.status.success(), "代理出口检测失败，请检查节点和网络");
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
         .parse()
-        .context("HTTP 代理请输入 IP:端口 或 localhost:端口，不支持密码和路径")?;
-    ensure!(
-        socket.port() != 0 && !socket.ip().is_unspecified(),
-        "代理地址或端口无效"
-    );
-    Ok(socket)
+        .context("出口服务没有返回有效的 IP 地址")
 }
 
 fn route(cmd: &mut Command, proxy: &str, desktop: bool) -> Result<Option<String>> {

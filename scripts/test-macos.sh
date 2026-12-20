@@ -140,5 +140,19 @@ assert not out.exists()
 call("export", path=str(out), ids=[new["third"]["id"]])
 assert stat.S_IMODE(out.stat().st_mode) == 0o600
 assert json.loads(out.read_text(encoding="utf8"))[0]["access_token"] == "fixture-access"
+ids = [row["id"] for row in new.values()]
+call("batch", ids=ids, action="addTag", value="已迁移")
+call("batch", ids=ids, action="setGroup", value="演示")
+call("batch", ids=ids, action="setTaskProxy", value="localhost:9091")
+call("batch", ids=ids, action="setProxy", value="http://invalid/path", ok=False)
+call("batch", ids=ids+[ids[0]], action="archive", ok=False)
+for row in call("list")["instances"][2:]:
+    options = row["options"]
+    assert options["tags"] == ["已迁移"] and options["group"] == "演示"
+    assert options["taskProxy"] == "localhost:9091" and not options["proxy"] and not options["archived"]
+copy = sandbox / "带标签.json"
+call("export", path=str(copy), ids=[new["third"]["id"]])
+tagged = json.loads(copy.read_text(encoding="utf8"))[0]
+assert tagged["tags"] == ["已迁移"] and "taskProxy" not in tagged
 PY
 echo 'Apple Silicon bundle checks passed'
