@@ -20,6 +20,7 @@ struct ClientSettings: View {
     @State private var permissions = false
     @State private var confirmClear = false
     @State private var clearError = false
+    @State private var retryAllowed = false
     @AppStorage("offerForceQuit") private var offerForceQuit = false
 
     var body: some View {
@@ -111,6 +112,12 @@ struct ClientSettings: View {
                     Spacer()
                     Button("清除诊断日志…") { confirmClear = true }
                 }
+                Button("重试钥匙串访问") {
+                    LocalSecrets.settings.allowRetry()
+                    retryAllowed = true
+                }
+                Text(retryAllowed ? "下次使用续跑或代理时会重新请求访问。" : "续跑设置和代理节点各自授权一次，退出应用后清除内存中的密钥。拒绝后暂停请求。")
+                    .font(.callout).foregroundStyle(.secondary)
                 Toggle("手动退出或重启超时后，询问是否强制退出", isOn: $offerForceQuit)
                 Text("强制退出可能丢失未保存的工作。自动换号始终只尝试正常退出。")
                     .foregroundStyle(.secondary).font(.callout)

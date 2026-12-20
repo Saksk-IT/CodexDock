@@ -115,7 +115,7 @@ final class ProxyEngine: @unchecked Sendable {
         try prepare()
         var items = try nodes()
         var names = Set(items.map(\.name))
-        let key = try LocalSecrets.key("nodes-v1", create: items.isEmpty)
+        let key = try LocalSecrets.key(.nodes, create: items.isEmpty)
         var added = 0
         for row in rows {
             guard let name = row["name"] as? String, let kind = row["kind"] as? String, let value = row["value"],
@@ -161,7 +161,7 @@ final class ProxyEngine: @unchecked Sendable {
         guard let node = try nodes().first(where: { $0.id == id }) else {
             throw LaunchError(message: "已分配的节点不存在，请重新选择。")
         }
-        let key = try LocalSecrets.key("nodes-v1", create: false)
+        let key = try LocalSecrets.key(.nodes, create: false)
         let opened = try AES.GCM.open(AES.GCM.SealedBox(combined: node.sealed), using: key, authenticating: Data(id.utf8))
         let process = Process(), pipe = Pipe(), response = Pipe(), errors = Pipe()
         process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")

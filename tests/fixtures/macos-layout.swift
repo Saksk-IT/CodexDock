@@ -64,6 +64,20 @@ enum LayoutTest {
     }
 
     static func verifyManagement(live: Instance, idle: Instance, state: Snapshot?) throws {
+        let cache = SettingsKeys()
+        var reads = 0
+        for _ in 1...12 {
+            _ = try cache.access(.recovery) { reads += 1; return SymmetricKey(size: .bits256) }
+            _ = try? cache.access(.nodes) { reads += 1; throw CancellationError() }
+        }
+        guard reads == 2 else { throw LaunchError(message: "同一设置密钥重复请求授权") }
+        cache.allowRetry()
+        _ = try cache.access(.nodes) { reads += 1; return SymmetricKey(size: .bits256) }
+        _ = try cache.access(.recovery) { throw CancellationError() }
+        guard reads == 3 else { throw LaunchError(message: "钥匙串重试没有生效") }
+        _ = try CredentialImport([ImportedCredential(email: "name@example.invalid", password: nil, seed: nil)]) { _ in
+            throw LaunchError(message: "仅导入邮箱不应请求钥匙串")
+        }
         let seed = "JBSWY3DPEHPK3PXP"
         let first = "First@example.invalid---- pass ! ----" + seed
         let rows = try ImportedCredential.parseList("\u{feff}" + first + "\r\n\n" + first + "\n" + "next@example.invalid----test----" + seed)

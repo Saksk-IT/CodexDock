@@ -3,7 +3,40 @@ import Security
 import CryptoKit
 import AppKit
 
+// Only the two settings encryption keys live for the app's lifetime. Never
+// cache account passwords, TOTP seeds or the user's macOS password here.
+final class SettingsKeys: @unchecked Sendable {
+    enum Item: String { case recovery = "recovery-v1", nodes = "nodes-v1" }
+    private let lock = NSLock()
+    private var keys: [Item: SymmetricKey] = [:]
+    private var declined = Set<Item>()
+
+    func access(_ item: Item, read: () throws -> SymmetricKey) throws -> SymmetricKey {
+        lock.lock()
+        defer { lock.unlock() }
+        if let key = keys[item] { return key }
+        guard !declined.contains(item) else {
+            throw LaunchError(message: "钥匙串访问已暂停。请在设置 → 常规中点“重试钥匙串访问”。")
+        }
+        do {
+            let key = try read()
+            keys[item] = key
+            return key
+        } catch {
+            declined.insert(item)
+            throw error
+        }
+    }
+
+    func allowRetry() {
+        lock.lock()
+        defer { lock.unlock() }
+        declined.removeAll()
+    }
+}
+
 enum LocalSecrets {
+    static let settings = SettingsKeys()
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "io.github.saksk-it.CodexDock.private",
@@ -40,12 +73,24 @@ enum LocalSecrets {
         guard status == errSecSuccess else { throw LaunchError(message: "无法保存到本机钥匙串。") }
     }
 
-    static func key(_ name: String, create: Bool) throws -> SymmetricKey {
-        if let data = try get(name), data.count == 32 { return SymmetricKey(data: data) }
-        guard create else { throw LaunchError(message: "钥匙串中缺少解密密钥，原文件已保留。") }
-        let key = SymmetricKey(size: .bits256)
-        try put(key.withUnsafeBytes { Data($0) }, name: name)
-        return key
+    static func key(_ item: SettingsKeys.Item, create: Bool) throws -> SymmetricKey {
+        try settings.access(item) {
+            let name = item.rawValue
+            if let data = try get(name) {
+                guard data.count == 32 else { throw LaunchError(message: "钥匙串密钥格式异常，已保留原记录。") }
+                return SymmetricKey(data: data)
+            }
+            guard create else { throw LaunchError(message: "钥匙串中缺少解密密钥，原文件已保留。") }
+            let key = SymmetricKey(size: .bits256)
+            var fields = query(name)
+            fields[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+            fields[kSecAttrLabel as String] = item == .recovery ? "CodexDock 续跑设置" : "CodexDock 代理节点"
+            // Another process may have added its own key after our lookup.
+            guard SecItemAdd(fields as CFDictionary, nil) == errSecSuccess else {
+                throw LaunchError(message: "无法新建设置密钥，请在设置中重试钥匙串访问。")
+            }
+            return key
+        }
     }
 }
 

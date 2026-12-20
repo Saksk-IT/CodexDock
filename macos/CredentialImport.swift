@@ -58,6 +58,7 @@ struct CredentialImport {
                   !(row.seed ?? "").contains("\0") else {
                 throw LaunchError(message: "导入文件中的密码或 2FA 密钥过长。")
             }
+            guard row.password?.isEmpty == false || row.seed?.isEmpty == false else { continue }
             let old = try load(row.email)
             var fields = old ?? LoginFields()
             var passwordChanged = false

@@ -33,12 +33,12 @@ struct RecoveryPlan: Codable {
     static func load(_ id: String) throws -> Self? {
         guard let data = UserDefaults.standard.data(forKey: key(id)) else { return nil }
         let box = try AES.GCM.SealedBox(combined: data)
-        let bytes = try AES.GCM.open(box, using: LocalSecrets.key("recovery-v1", create: false), authenticating: Data(id.utf8))
+        let bytes = try AES.GCM.open(box, using: LocalSecrets.key(.recovery, create: false), authenticating: Data(id.utf8))
         return try JSONDecoder().decode(Self.self, from: bytes)
     }
 
     func save(_ id: String) throws {
-        let box = try AES.GCM.seal(JSONEncoder().encode(self), using: LocalSecrets.key("recovery-v1", create: true),
+        let box = try AES.GCM.seal(JSONEncoder().encode(self), using: LocalSecrets.key(.recovery, create: true),
                                    authenticating: Data(id.utf8))
         guard let data = box.combined else { throw LaunchError(message: "无法加密续跑设置。") }
         UserDefaults.standard.set(data, forKey: Self.key(id))
