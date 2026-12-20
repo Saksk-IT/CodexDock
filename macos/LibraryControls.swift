@@ -5,28 +5,36 @@ struct RouteEditor: View {
     let inherit: String
     @Binding var address: String
     @Binding var custom: Bool
+    @State private var nodes: [ProxyNode] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title).frame(width: 70, alignment: .leading)
                 Picker(title, selection: Binding(
-                    get: { custom || (!address.isEmpty && address != "direct") ? 2 : (address.isEmpty ? 0 : 1) },
+                    get: { address.hasPrefix("node:") ? 3 : (custom || (!address.isEmpty && address != "direct") ? 2 : (address.isEmpty ? 0 : 1)) },
                     set: { choice in
                         custom = choice == 2
-                        address = ["", "direct", "127.0.0.1:7890"][choice]
+                        address = choice == 3 ? (nodes.first?.route ?? "") : ["", "direct", "127.0.0.1:7890"][choice]
                     }
                 )) {
                     Text(inherit).tag(0)
                     Text("直连").tag(1)
                     Text("HTTP 代理").tag(2)
+                    if !nodes.isEmpty || address.hasPrefix("node:") { Text("节点").tag(3) }
                 }.pickerStyle(.segmented).labelsHidden()
             }
-            if custom || (!address.isEmpty && address != "direct") {
+            if address.hasPrefix("node:") {
+                Picker("选择节点", selection: $address) {
+                    if !nodes.contains(where: { $0.route == address }) { Text("节点缺失").tag(address) }
+                    ForEach(nodes) { node in Text(node.name).tag(node.route) }
+                }.padding(.leading, 78)
+            } else if custom || (!address.isEmpty && address != "direct") {
                 TextField("IP:端口 或 localhost:端口", text: $address)
                     .autocorrectionDisabled().padding(.leading, 78)
             }
-        }.onAppear { custom = !address.isEmpty && address != "direct" }
+        }.onAppear { custom = !address.isEmpty && address != "direct" && !address.hasPrefix("node:") }
+        .task { nodes = await Task.detached { (try? ProxyEngine.shared.status().nodes) ?? [] }.value }
     }
 }
 

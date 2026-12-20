@@ -258,6 +258,11 @@ private struct LibraryRow: View {
                 }
                 Menu {
                     Button("编辑…", action: edit)
+                    if !item.options.archived {
+                        Button(workspace.loginWindows[item.id] == nil ? "授权窗口…" : "返回授权窗口") {
+                            workspace.openLogin(item)
+                        }.disabled(item.pid != nil || workspace.state?.cli == nil)
+                    }
                     Button("刷新额度") { workspace.enqueue([item]) }
                     Button(item.options.flagged ? "取消降智标记" : "标记降智") { workspace.update(item) { $0.flagged.toggle() } }
                     if !item.options.archived {
@@ -278,10 +283,15 @@ struct RoutesView: View {
     @State private var confirming = false
     @State private var running: Set<String> = []
     @State private var results: [String: String] = [:]
+    @State private var manager = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("代理管理").font(.largeTitle.bold())
+            HStack {
+                Text("代理管理").font(.largeTitle.bold())
+                Spacer()
+                Button("内核与节点…") { manager = true }.buttonStyle(.borderedProminent)
+            }
             Text("端口测试只检查连接。出口检测通过所选 HTTP 代理访问 api.ipify.org。更改客户端代理后请重启实例。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("搜索名称、分组或代理地址", text: $search).textFieldStyle(.roundedBorder)
@@ -300,6 +310,7 @@ struct RoutesView: View {
                 }.padding(.vertical, 8)
             }.listStyle(.inset)
         }.padding(24).disabled(workspace.busy)
+        .sheet(isPresented: $manager) { NodeManager() }
         .confirmationDialog("通过所选节点检测出口 IP？", isPresented: $confirming, titleVisibility: .visible) {
             Button("检测出口") { check(pending) }
         } message: {

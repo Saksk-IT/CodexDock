@@ -172,5 +172,33 @@ call("batch", ids=ids, action="archive")
 assert all(row["options"]["archived"] for row in call("list")["instances"][2:])
 call("batch", ids=ids, action="restore")
 assert not any(row["options"]["archived"] for row in call("list")["instances"][2:])
+yaml = sandbox / "节点.yaml"
+yaml.write_text('proxies:\n  - {name: example, type: http, server: localhost, port: 7890}\nallow-lan: true\n', encoding="utf8")
+node = call("node-import", path=str(yaml))["nodes"][0]
+config = call("node-config",value=node["value"],port=30303)
+assert not config["allow-lan"] and config["mixed-port"] == 30303 and config["rules"][-1] == "MATCH,REJECT"
+assert config["proxies"][0]["name"] == "dock-node"
+call("batch", ids=ids, action="setProxy",value="node:"+ids[0])
+assert call("list")["instances"][2]["options"]["proxy"].startswith("node:")
+PY
+python3 - "$runtime" "$b" <<'PY'
+import json, pathlib, os, subprocess, sys
+exe, profile = sys.argv[1:]
+home = pathlib.Path(os.environ["EXPECTED_HOME"])
+auth = home / "auth.json"
+for email, valid in [("other", False), ("demo", True), ("other", False), ("demo",True)]:
+    old = auth.read_bytes() if auth.exists() else None
+    with subprocess.Popen([exe, "web-login", profile], env=dict(os.environ, CODEXDOCK_JOB="1", FIXTURE_STAGED="1"),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as job:
+        job.stdin.write(json.dumps({"email":email+"@example.invalid"})+"\n")
+        job.stdin.flush()
+        assert job.wait(timeout=12) == 0 if valid else job.wait(timeout=12) != 0
+        out = job.stdout.read()
+        assert "fixture-access" not in out + job.stderr.read()
+        if valid:
+            assert "binding" in json.loads(out.splitlines()[-1])
+        else:
+            assert old == (auth.read_bytes() if auth.exists() else None)
+        assert not list(home.glob(".login-*"))
 PY
 echo 'Apple Silicon bundle checks passed'

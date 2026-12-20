@@ -70,13 +70,14 @@ struct AccountView: View {
                         if let job {
                             ProgressView().controlSize(.small)
                             Text(job)
-                            if job != "使用重置卡" { Button("取消") { workspace.cancel(item.id) } }
+                            if let panel = workspace.loginWindows[item.id] {
+                                Button("返回授权") { panel.show() }
+                            } else if job != "使用重置卡" { Button("取消") { workspace.cancel(item.id) } }
                         } else {
                             Button("刷新额度") { workspace.enqueue([item]) }.disabled(offline)
                             Menu("授权") {
-                                Button("在浏览器登录 ChatGPT…") {
-                                    Task { await workspace.execute("authorize", item: item) }
-                                }.disabled(item.hasLogin)
+                                Button(item.hasLogin ? "重新授权…" : "打开授权窗口…") { workspace.openLogin(item) }
+                                    .disabled(item.pid != nil)
                                 Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }
                                 Button("与其他实例互换账号…") { swapping = true }
                                 Divider()

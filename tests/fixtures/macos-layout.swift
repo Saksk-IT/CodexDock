@@ -17,6 +17,32 @@ enum LayoutTest {
     static var frames = [String: CGRect]()
 
     static func verifyManagement(live: Instance, idle: Instance) throws {
+        let fields = LoginFields(seed: "gezdgnbv gy3tqojq gezdgnbv gy3tqojq")
+        for (seconds, expected) in [(59.0,"287082"),(1111111109.0,"081804"),(1234567890.0,"005924")] {
+            guard try fields.code(at: Date(timeIntervalSince1970: seconds)) == expected else {
+                throw LaunchError(message: "验证器测试向量异常")
+            }
+        }
+        guard (try? LoginFields(seed: "bad!").code()) == nil,
+              let start = URL(string: "https://auth.openai.com/login?state=sample&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"),
+              let callback = URL(string: "http://localhost:1455/auth/callback?state=sample&code=test"),
+              LoginNavigation.callback(callback, for: start),
+              !LoginNavigation.callback(URL(string: callback.absoluteString + "&state=sample")!, for: start),
+              !LoginNavigation.callback(URL(string: "http://localhost:1457/auth/callback?state=sample&code=test")!, for: start),
+              !LoginNavigation.trusted(URL(string: "https://auth.openai.com.example.invalid/")!)
+        else { throw LaunchError(message: "授权回调隔离异常") }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clip = LoginClipboard(board: board)
+        try clip.copy("sample")
+        guard board.string(forType: .string) == "sample" else { throw LaunchError(message: "复制失败") }
+        board.clearContents()
+        board.setString("later", forType: .string)
+        clip.clear()
+        guard board.string(forType: .string) == "later" else { throw LaunchError(message: "错误清除了其他剪贴板内容") }
+        try clip.copy("sample")
+        clip.clear()
+        guard board.string(forType: .string) == nil else { throw LaunchError(message: "未清除临时内容") }
         let name = "io.github.saksk-it.CodexDock.check." + UUID().uuidString
         guard let prefs = UserDefaults(suiteName: name) else { throw LaunchError(message: "无法创建临时设置") }
         defer { prefs.removePersistentDomain(forName: name) }
@@ -153,6 +179,9 @@ enum LayoutTest {
                             size: NSSize(width: 470, height: 365))
             try await panel(BatchEditor(workspace: workspace, items: [a, b], saved: {}), page: "batch",
                             size: NSSize(width: 460, height: 250))
+            try await panel(LoginPage(panel: LoginPanel(item: b, owner: workspace)), page: "login",
+                            size: NSSize(width: 760, height: 550))
+            try await panel(NodeManager(), page: "nodes", size: NSSize(width: 610, height: 464))
             exit(0)
         } catch {
             print(error.localizedDescription)

@@ -62,6 +62,9 @@ struct DockApp: App {
                 .task { await LayoutTest.run(workspace) }
                 #else
                 .onAppear { workspace.restoreHistory(); workspace.run() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    ProxyEngine.shared.stop()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     guard NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                     workspace.run()

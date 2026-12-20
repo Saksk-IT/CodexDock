@@ -17,7 +17,7 @@ struct Options: Codable {
         switch proxy {
         case "": return "跟随系统"
         case "direct": return "直连"
-        default: return proxy
+        default: return ProxyEngine.label(proxy)
         }
     }
 
@@ -25,7 +25,7 @@ struct Options: Codable {
         switch taskProxy {
         case "": return "跟随客户端"
         case "direct": return "直连"
-        default: return taskProxy
+        default: return ProxyEngine.label(taskProxy)
         }
     }
 }
@@ -161,7 +161,8 @@ enum Runtime {
     }
 
     // Pass account identities, file selections and notes over stdin, never in argv.
-    static func call(_ arguments: [String], input: Data? = nil, control: JobControl? = nil) throws -> Data {
+    static func call(_ arguments: [String], input: Data? = nil, control: JobControl? = nil,
+                     onLogin: ((URL, String) throws -> Void)? = nil) throws -> Data {
         guard (input?.count ?? 0) + (control == nil ? 0 : 1) < 256 * 1024 else {
             throw LaunchError(message: "操作内容过长，请分批提交。")
         }
@@ -169,6 +170,8 @@ enum Runtime {
         task.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")
         task.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
+        for key in environment.keys.filter({ $0.hasPrefix("CODEXDOCK_NODE_") }) { environment[key] = nil }
+        let route = try ProxyEngine.shared.connection(arguments, environment: &environment)
         for key in ["CODEXDOCK_DESKTOP", "CODEXDOCK_CLI"] {
             if let path = UserDefaults.standard.string(forKey: key), !path.isEmpty {
                 environment[key] = path
@@ -189,7 +192,7 @@ enum Runtime {
         } else {
             try request.fileHandleForWriting.close()
         }
-        if arguments.first == "authorize" {
+        if arguments.first == "authorize" || arguments.first == "web-login" {
             var line = Data()
             while let byte = try pipe.fileHandleForReading.read(upToCount: 1)?.first, byte != 10 {
                 line.append(byte)
@@ -197,8 +200,11 @@ enum Runtime {
             }
             if !line.isEmpty {
                 let url = try loginURL(line)
-                let opened = DispatchQueue.main.sync { NSWorkspace.shared.open(url) }
-                guard opened else { throw LaunchError(message: "无法打开默认浏览器。") }
+                if let onLogin { try onLogin(url, route) }
+                else {
+                    let opened = DispatchQueue.main.sync { NSWorkspace.shared.open(url) }
+                    guard opened else { throw LaunchError(message: "无法打开默认浏览器。") }
+                }
             }
         }
         let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -232,6 +238,7 @@ final class Workspace: ObservableObject {
     @Published var accounts: [String: Account] = [:]
     @Published var issues: [String: String] = [:]
     @Published var jobs: [String: String] = [:]
+    @Published var loginWindows: [String: LoginPanel] = [:]
     @Published var activities: [Activity] = []
     @Published private(set) var rememberReplies = false
     private var historyLoaded = false
@@ -264,6 +271,7 @@ final class Workspace: ObservableObject {
     }
 
     func cancel(_ id: String) {
+        if let panel = loginWindows[id] { panel.close(); return }
         if batch.contains(where: { $0.id == id && $0.automatic }) { refresh.postpone(id) }
         batch.removeAll { $0.id == id }
         if controls[id] != nil { cancelled.insert(id) }

@@ -1,7 +1,9 @@
 //! Rust runtime for the macOS workspace. The app invokes this helper with
 //! argument arrays. Interactive CLI sessions replace the helper via exec.
 mod apps;
+mod engine;
 mod launch;
+mod login;
 #[path = "launch/profile.rs"]
 mod profile;
 mod records;
@@ -89,6 +91,21 @@ pub(super) fn run() -> Result<()> {
     let id = |s: &str| Uuid::parse_str(s).context("无效的实例编号");
     match args[0].as_str() {
         "list" if args.len() == 1 => list(&store, &search),
+        "node-run" if args.len() == 1 => {
+            drop(store);
+            return engine::serve(&user, input()?);
+        }
+        "node-probe" if args.len() == 2 => {
+            drop(store);
+            let port: u16 = args[1].parse()?;
+            ensure!(port > 1023, "节点端口无效");
+            let start = std::time::Instant::now();
+            let ip = launch::exit_ip(([127, 0, 0, 1], port).into())?;
+            println!(
+                "{}",
+                json!({"message":format!("出口 IP {ip}，耗时 {} 毫秒",start.elapsed().as_millis())})
+            );
+        }
         "route" if args.len() == 2 => {
             let options = &store.get(id(&args[1])?)?.options;
             println!(
@@ -223,6 +240,23 @@ pub(super) fn run() -> Result<()> {
                 "{}",
                 json!({"message":format!("{status}，耗时 {} 毫秒", start.elapsed().as_millis())})
             );
+        }
+        "web-login" if args.len() == 2 => {
+            ensure!(env::var_os("CODEXDOCK_JOB").is_some(), "请从工作台授权");
+            let item = store.get(id(&args[1])?)?;
+            ensure!(!item.options.archived, "请先恢复归档");
+            let home = store.prepare_home(item.id)?;
+            let options = item.options.clone();
+            if let Ok(app) = search.desktop() {
+                ensure!(
+                    !launch::running(&app).contains_key(&home.join("desktop")),
+                    "请先退出对应的桌面窗口和 Skydive"
+                );
+            }
+            let _idle = switch::idle(&home)?;
+            drop(store);
+            let result = login::authorize(&verified_cli(&search)?, &home, options, input()?)?;
+            println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
         | "authorize")

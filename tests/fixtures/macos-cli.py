@@ -4,7 +4,11 @@ import json
 import os
 import sys
 
-assert os.environ["CODEX_HOME"] == os.environ["EXPECTED_HOME"]
+if os.getenv("FIXTURE_STAGED"):
+    assert os.path.dirname(os.environ["CODEX_HOME"]) == os.environ["EXPECTED_HOME"]
+    assert os.path.basename(os.environ["CODEX_HOME"]).startswith(".login-")
+else:
+    assert os.environ["CODEX_HOME"] == os.environ["EXPECTED_HOME"]
 assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:7711"
 assert not os.environ.get("OPENAI_API_KEY")
 if sys.argv[1] == "resume":
@@ -53,6 +57,11 @@ for line in sys.stdin:
     print(json.dumps({"method": "ignore-this-notification"}))
     print(json.dumps({"id": request["id"], "result": replies[request["method"]]}), flush=True)
     if request["method"] == "account/login/start" and not os.getenv("FIXTURE_WAIT"):
+        if os.getenv("FIXTURE_STAGED"):
+            import base64
+            claims = base64.urlsafe_b64encode(json.dumps({"email":"demo@example.invalid"}).encode()).decode().rstrip("=")
+            with open(os.path.join(os.environ["CODEX_HOME"],"auth.json"),"w") as f:
+                json.dump({"tokens":{"id_token":"fixture."+claims+".test","access_token":"fixture-access","account_id":"fixture-workspace"}},f)
         for suffix in ["2", "1"]:
             print(json.dumps({"method": "account/login/completed", "params": {
                 "loginId": "10000000-0000-4000-8000-00000000000" + suffix, "success": suffix == "1"}}), flush=True)
