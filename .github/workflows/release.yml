@@ -1,0 +1,155 @@
+name: CodexDock release
+run-name: CodexDock ${{ inputs.mode }} v${{ inputs.version }} ${{ inputs.commit }} from[${{ inputs.previous }}] issue[${{ inputs.issue }}]
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [rehearse, probe, publish]
+        description: Rehearse without AWS, test KMS on the current stable release, or publish
+        default: rehearse
+        required: true
+      version:
+        type: string
+        description: Version in Cargo.toml
+        required: true
+      commit:
+        type: string
+        description: Full SHA of the approved main commit
+        required: true
+      previous:
+        type: string
+        description: Previous stable version for the upgrade test
+        default: ''
+      issue:
+        type: string
+        description: Merged task number for the release receipt
+        default: ''
+
+permissions: {}
+concurrency:
+  group: codexdock-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    outputs:
+      state: ${{ steps.plan.outputs.state }}
+      run: ${{ steps.plan.outputs.run }}
+      issue: ${{ steps.plan.outputs.issue }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: plan
+        working-directory: scripts/cloud
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -c "import signer; signer.plan()"
+
+  sign:
+    needs: plan
+    if: needs.plan.outputs.state != 'verify'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    uses: Saksk-IT/CodexDock/.github/workflows/sign.yml@45500c252593b90039058d4d73c5e98410410a2a
+
+  candidate:
+    needs: [plan, sign]
+    if: needs.plan.outputs.state == 'publish'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the actual Rust verifier to accept the signed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCK_PHASE: candidate
+          DOCK_RUN: ${{ needs.plan.outputs.run }}
+          DOCK_SIGNATURE: ${{ needs.sign.outputs.signature }}
+        run: python -B scripts/cloud/verify.py
+
+  publish:
+    needs: [plan, sign, candidate]
+    if: needs.plan.outputs.state == 'publish' && needs.candidate.result == 'success'
+    runs-on: ubuntu-latest
+    environment: codexdock-publish
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Publish the verified draft once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCK_RUN: ${{ needs.plan.outputs.run }}
+          DOCK_SIGNED_RUN: ${{ needs.sign.outputs.run }}
+          DOCK_SIGNATURE: ${{ needs.sign.outputs.signature }}
+          DOCK_DIGEST: ${{ needs.sign.outputs.digest }}
+        run: python3 -B scripts/cloud/publish.py
+
+  verify:
+    needs: [plan, sign, publish]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.state == 'verify' ||
+      (needs.plan.outputs.state == 'publish' && needs.publish.result == 'success') ||
+      ((needs.plan.outputs.state == 'rehearse' || needs.plan.outputs.state == 'probe') &&
+      needs.sign.result == 'success'))
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate on a disposable Windows host
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCK_PHASE: ${{ needs.plan.outputs.state }}
+          DOCK_RUN: ${{ needs.plan.outputs.run }}
+        run: python -B scripts/cloud/verify.py
+
+  report:
+    needs: [plan, verify]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      inputs.mode == 'publish' && needs.plan.outputs.issue != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Update and read back the task and merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCK_RESULT: ${{ needs.verify.result }}
+        run: python3 -B scripts/cloud/report.py

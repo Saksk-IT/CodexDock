@@ -1,7 +1,11 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$FromVersion)
-. "$PSScriptRoot/scripts/release-common.ps1"
+param(
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$FromVersion,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
+    [int]$Issue=0
+)
+. "$PSScriptRoot/scripts/cloud-release.ps1"
 Set-Location -LiteralPath $DockRoot
 Assert-DockOrigin
 Assert-DockClean
@@ -9,7 +13,17 @@ if ((Invoke-DockGit branch --show-current) -ne 'main') { throw '只能在 main �
 Invoke-DockGit fetch origin --prune --tags
 $sha = Invoke-DockGit rev-parse HEAD
 if ($sha -ne (Invoke-DockGit rev-parse origin/main)) { throw 'main 与远端不一致' }
-$version = Get-DockVersion
+$projectVersion = Get-DockVersion
+if ($Version -and $Version -cne $projectVersion) { throw '指定版本与项目不一致' }
+$mode = Get-DockCloudMode
+if ($mode -ceq 'enabled') {
+    if (!$Version) { throw '请传入明确获准的 -Version 和 -FromVersion' }
+    & "$PSScriptRoot/scripts/task-release.ps1" -Mode Publish -Version $Version -FromVersion $FromVersion -Issue $Issue
+    return
+}
+if ($mode -cne 'legacy') { throw '正在迁移签名密钥，已暂停正式发布' }
+if (!$IsWindows) { throw '云签名尚未启用，请在原签名机上发布' }
+$version = $projectVersion
 $tag = "v$version"
 $local = Join-Path $env:LOCALAPPDATA 'CodexDock/releases'
 if ([version]$version -le [version]$FromVersion -or
