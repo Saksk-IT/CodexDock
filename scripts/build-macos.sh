@@ -73,7 +73,20 @@ disk="CodexDock-macos-arm64-$version.dmg"
 mkdir "$stage/volume"
 ditto "$app" "$stage/volume/CodexDock.app"
 ln -s /Applications "$stage/volume/Applications"
-hdiutil create -quiet -volname CodexDock -srcfolder "$stage/volume" -fs HFS+ -format UDZO "$stage/$disk"
+# DiskImages occasionally returns success with an unreadable image. Rebuild
+# from the same signed bundle into a fresh directory before any notarization.
+for attempt in 1 2 3; do
+    candidate="$stage/image-$attempt/$disk"
+    mkdir "$stage/image-$attempt"
+    if hdiutil create -quiet -volname CodexDock -srcfolder "$stage/volume" -fs HFS+ -format UDZO "$candidate" &&
+        hdiutil verify "$candidate"; then
+        mv "$candidate" "$stage/$disk"
+        break
+    fi
+    echo "Disk image attempt $attempt failed verification" >&2
+    if [[ $attempt == 3 ]]; then exit 1; fi
+    sleep "$attempt"
+done
 if $distribution; then
     codesign --force --sign "$MACOS_SIGN_IDENTITY" --timestamp "$stage/$disk"
     codesign --verify --strict "$stage/$disk"
@@ -81,8 +94,8 @@ if $distribution; then
     xcrun stapler staple "$stage/$disk"
     xcrun stapler validate "$stage/$disk"
     spctl --assess --type open --context context:primary-signature --verbose "$stage/$disk"
+    hdiutil verify "$stage/$disk"
 fi
-hdiutil verify "$stage/$disk"
 (
     # A failed detach must never make the volume part of staging cleanup.
     mountpoint=$(mktemp -d "${TMPDIR:-/tmp}/codexdock-volume.XXXXXXXX")
