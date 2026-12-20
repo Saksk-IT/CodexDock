@@ -40,35 +40,35 @@ struct SessionView: View {
             }.disabled(workspace.state?.cli == nil)
             if hasRows {
                 HStack {
-                Picker("会话状态", selection: $status) {
-                    Text("全部会话").tag(0)
-                    Text("进行中").tag(1)
-                    Text("其他会话").tag(2)
-                }.labelsHidden().frame(width: 120)
-                Button(marked.isEmpty ? "选前 12 条" : "取消选择") {
-                    marked = marked.isEmpty ? Set(matching.filter { $0.status != "active" }.prefix(12).map(\.id)) : []
-                }.disabled(marked.isEmpty && !matching.contains { $0.status != "active" })
-                Spacer()
-                if loading { ProgressView().controlSize(.small) }
-                Button("检查并恢复（\(marked.count)）") {
-                    targets = matching.filter { marked.contains($0.id) }
-                    review = true
-                }.disabled(marked.isEmpty || loading)
+                    Picker("会话状态", selection: $status) {
+                        Text("全部会话").tag(0)
+                        Text("进行中").tag(1)
+                        Text("其他会话").tag(2)
+                    }.labelsHidden().frame(width: 120)
+                    Button(marked.isEmpty ? "选前 12 条" : "取消选择") {
+                        marked = marked.isEmpty ? Set(matching.filter { $0.status != "active" }.prefix(12).map(\.id)) : []
+                    }.disabled(marked.isEmpty && !matching.contains { $0.status != "active" })
+                    Spacer()
+                    if loading { ProgressView().controlSize(.small) }
+                    Button("检查并恢复（\(marked.count)）") {
+                        targets = matching.filter { marked.contains($0.id) }
+                        review = true
+                    }.disabled(marked.isEmpty || loading)
                 }
             }
             let enabled = RecoveryPlan.enabled(item.id)
             if hasRows || enabled {
                 HStack {
-                Button("自动换号续跑…", systemImage: "arrow.triangle.2.circlepath") { automatic = true }
-                    .disabled(loading || (!enabled && marked.isEmpty) || workspace.recoveryTasks[item.id] != nil)
-                Text(workspace.recoveryStatus[item.id] ?? (enabled ? "已启用" : "选择会话后可配置"))
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(2)
-                Spacer()
-                if enabled {
-                    Button("立即检查") { workspace.scheduleRecovery(item.id) }
-                        .disabled(workspace.jobs[item.id] != nil)
-                    Button("停用", role: .destructive) { workspace.disableRecovery(item.id) }
-                }
+                    Button("自动换号续跑…", systemImage: "arrow.triangle.2.circlepath") { automatic = true }
+                        .disabled(loading || (!enabled && marked.isEmpty) || workspace.recoveryTasks[item.id] != nil)
+                    Text(workspace.recoveryStatus[item.id] ?? (enabled ? "已启用" : "选择会话后可配置"))
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                    if enabled {
+                        Button("立即检查") { workspace.scheduleRecovery(item.id) }
+                            .disabled(workspace.jobs[item.id] != nil)
+                        Button("停用", role: .destructive) { workspace.disableRecovery(item.id) }
+                    }
                 }
             }
             if let error, hasRows { Text(error).foregroundStyle(.orange) }
@@ -368,8 +368,12 @@ struct MenuLabel: View {
     @AppStorage("menuWeek") private var menuWeek = false
     var body: some View {
         let id = workspace.current?.id ?? workspace.active.first(where: { $0.pid != nil })?.id ?? workspace.active.first?.id ?? ""
+        let totals = workspace.sessionBadge
         if let limits = workspace.accounts[id]?.limits {
-            Text(menuWeek ? "5h \(percent(limits.short)) · 周 \(percent(limits.week))" : "5h \(percent(limits.short))")
+            let quota = menuWeek ? "5h \(percent(limits.short)) · 周 \(percent(limits.week))" : "5h \(percent(limits.short))"
+            Text(totals.isEmpty ? quota : quota + " · " + totals)
+        } else if !totals.isEmpty {
+            Text(totals)
         } else {
             Image(systemName: "rectangle.stack").accessibilityLabel("CodexDock")
         }
@@ -382,12 +386,22 @@ struct DockMenu: View {
 
     var body: some View {
         Button("显示工作台") { show() }
+        Button("账号库") { workspace.selection = "library"; show() }
         Button("会话总览") { workspace.selection = "sessions"; show() }
+        if workspace.menuTracking {
+            Button("刷新会话状态") { workspace.refreshMenuSessions(force: true) }
+                .disabled(workspace.state?.cli == nil || !workspace.active.contains { $0.pid != nil })
+        }
         Button("刷新全部额度") { workspace.enqueue(workspace.refreshTargets) }
+            .disabled(workspace.refreshTargets.isEmpty || workspace.state?.cli == nil)
         Divider()
         ForEach(workspace.active) { item in
             let limits = workspace.accounts[item.id]?.limits
-            Menu("\(item.name)    5h \(percent(limits?.short))    周 \(percent(limits?.week))") {
+            let status = item.hasLogin ? "5h \(percent(limits?.short))    周 \(percent(limits?.week))" : "未绑定"
+            Menu("\(item.name)    \(status)") {
+                if let counts = workspace.counts(for: item) {
+                    Text("待处理 \(counts.waiting)    进行中 \(counts.running)    \(counts.date.formatted(date: .omitted, time: .shortened))")
+                }
                 Button("查看账号与额度") { workspace.selection = item.id; workspace.detailTab = 0; show() }
                 Button("查看会话") { workspace.selection = item.id; workspace.detailTab = 1; show() }
                 Button(item.pid == nil ? "启动桌面版" : "显示桌面窗口") {
@@ -395,7 +409,8 @@ struct DockMenu: View {
                 }.disabled(workspace.state?.desktop == nil || workspace.busy || workspace.launching.contains(item.id))
                 Button("打开 CLI") { workspace.run(["terminal", item.id]) }
                     .disabled(workspace.state?.cli == nil || workspace.busy)
-                Button("刷新额度") { workspace.enqueue([item]) }.disabled(workspace.jobs[item.id] != nil)
+                Button("刷新额度") { workspace.enqueue([item]) }
+                    .disabled(!item.hasLogin || workspace.occupied(item) || workspace.state?.cli == nil)
             }
         }
         Divider()

@@ -68,7 +68,7 @@ struct DockApp: App {
         Window("CodexDock", id: "workspace") {
             Dashboard(workspace: workspace)
                 #if LAYOUT_TEST
-                .preferredColorScheme(workspace.selection == "library" ? .dark : .light)
+                .preferredColorScheme(workspace.layoutDark ? .dark : .light)
                 .task { await LayoutTest.run(workspace) }
                 #else
                 .onAppear { workspace.restoreHistory(); workspace.run() }
@@ -454,7 +454,7 @@ struct Draft: Identifiable, Encodable {
     }
 }
 
-private struct InstanceEditor: View {
+struct InstanceEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: Draft
     @ObservedObject var workspace: Workspace
@@ -473,8 +473,13 @@ private struct InstanceEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.original == nil ? "新建实例" : "编辑实例").font(.title2.bold())
-            TextField("实例名称", text: $draft.name)
+            Label(draft.original == nil ? "新建实例" : "编辑实例", systemImage: "rectangle.stack")
+                .font(.title2.bold())
+            if draft.original == nil {
+                Text("每个实例保留自己的项目和会话。创建后可从账号库绑定账号。")
+                    .foregroundStyle(.secondary)
+            }
+            TextField("实例名称", text: $draft.name).textFieldStyle(.roundedBorder)
             if duplicate { Text("此名称已被使用").foregroundStyle(.red) }
             HStack {
                 Text(draft.project ?? "使用独立工作目录").truncationMode(.middle).lineLimit(1)
@@ -489,8 +494,8 @@ private struct InstanceEditor: View {
                 }
             }
             Divider()
-            TextField("分组（可选）", text: $draft.options.group)
-            TextField("备注（可选）", text: $draft.options.note, axis: .vertical).lineLimit(2...4)
+            TextField("分组（可选）", text: $draft.options.group).textFieldStyle(.roundedBorder)
+            TextField("备注（可选）", text: $draft.options.note, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
             HStack {
                 Toggle("置顶", isOn: $draft.options.favorite)
                 Toggle("标记降智", isOn: $draft.options.flagged)

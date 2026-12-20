@@ -236,6 +236,9 @@ enum Runtime {
 
 @MainActor
 final class Workspace: ObservableObject {
+    #if LAYOUT_TEST
+    @Published var layoutDark = false
+    #endif
     @Published var state: Snapshot?
     @Published var detailTab = 0
     @Published var selection: String? {
@@ -256,6 +259,9 @@ final class Workspace: ObservableObject {
     @Published var jobs: [String: String] = [:]
     @Published var loginWindows: [String: LoginPanel] = [:]
     @Published var recoveryStatus = [String: String]()
+    @Published var menuCounts = [String: SessionCounts]()
+    var menuReader: JobControl?
+    var nextMenuRead = Date.distantPast
     @Published var recoveryTasks = [String: Task<Void, Never>]()
     var recoveryJobs = [String: JobControl]()
     var nextRecovery = [String: Date]()
@@ -275,7 +281,7 @@ final class Workspace: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.scheduleRecovery()
-                if self.refresh.enabled {
+                if self.refresh.enabled || self.menuTracking {
                     self.run()
                 } else {
                     Updates.shared.check(automatic: true)
@@ -479,7 +485,10 @@ final class Workspace: ObservableObject {
                         enqueue([item])
                     }
                 }
-                if arguments.isEmpty { refreshIfDue() }
+                if arguments.isEmpty {
+                    refreshIfDue()
+                    refreshMenuSessions()
+                }
                 completion?(nil)
             } catch {
                 if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
@@ -614,7 +623,10 @@ final class Workspace: ObservableObject {
         guard !draining else { return }
         draining = true
         Task {
-            defer { draining = false }
+            defer {
+                draining = false
+                if automatic { refreshMenuSessions() }
+            }
             while let next = batch.first {
                 batch.removeFirst()
                 guard let item = records.first(where: { $0.id == next.id }) else { continue }

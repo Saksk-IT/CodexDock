@@ -237,16 +237,23 @@ pub(super) fn export(store: &Store, ids: &[Uuid], path: &Path) -> Result<Value> 
         let item = store.account(*id)?;
         let home = store.prepare_home(*id)?;
         let raw =
-            read(&home.join("auth.json")).context("所选实例缺少可导出的本地登录，请先授权")?;
+            read(&home.join("auth.json")).context("所选账号缺少可导出的本地登录，请先授权")?;
         let row: Value = serde_json::from_str(&raw)
             .ok()
-            .context("无法解析所选实例的授权")?;
+            .context("无法解析所选账号的授权")?;
         let mut source = records::info(&row)?
             .auth
-            .context("所选实例缺少完整的本机授权")?;
+            .context("所选账号缺少完整的本机授权")?;
+        if let Some(expected) = &item.key {
+            ensure!(
+                identity(&source)
+                    .is_some_and(|pair| &super::catalog::identity_key(&pair) == expected),
+                "登录身份已变化，请刷新后重新选择账号"
+            );
+        }
         let email = identity(&source).map(|(email, _)| email);
         let mut auth = source["tokens"].take();
-        ensure!(auth.is_object(), "所选实例缺少完整的本机授权");
+        ensure!(auth.is_object(), "所选账号缺少完整的本机授权");
         auth["type"] = json!("codex");
         if let Some(email) = email {
             auth["email"] = json!(email);

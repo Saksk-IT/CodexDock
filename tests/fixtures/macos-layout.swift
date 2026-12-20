@@ -142,6 +142,13 @@ enum LayoutTest {
             let b = Instance(id: "b", name: "文档项目", project: nil, home: base + "b",
                 workdir: "/Applications", pid: nil, options: Options(flagged: true), hasLogin: false)
             try verifyManagement(live: a, idle: b)
+            let waiting = Session(id: "1", title: "", cwd: nil, status: "active", updated: nil, waiting: true)
+            let running = Session(id: "2", title: "", cwd: nil, status: "active", updated: nil)
+            let idle = Session(id: "3", title: "", cwd: nil, status: "notLoaded", updated: nil)
+            let counts = SessionCounts(pid: 1234, page: History(threads: [waiting, waiting, running, idle], cursor: nil))
+            guard counts.waiting == 1, counts.running == 1, counts.applies(to: a), !counts.applies(to: b),
+                  !counts.applies(to: a, now: counts.date.addingTimeInterval(120))
+            else { throw LaunchError(message: "菜单栏会话去重或过期处理异常") }
             let linked = Instance(id: "first", name: "个人账号", project: nil, home: a.home, workdir: a.home, pid: 1234,
                                   options: Options(group: "开发", favorite: true), hasLogin: true, isAccount: true,
                                   ownerId: a.id, email: "example@example.invalid", binding: "proof")
@@ -200,6 +207,7 @@ enum LayoutTest {
                 default: workspace.selection = tab == 2 || page == "account" ? a.id : page
                 }
                 workspace.detailTab = tab
+                workspace.layoutDark = page == "library"
                 NSApp.appearance = NSAppearance(named: page == "library" ? .darkAqua : .aqua)
                 window.appearance = NSApp.appearance
                 window.setContentSize(NSSize(width: width, height: height))
@@ -216,6 +224,8 @@ enum LayoutTest {
                 }
             }
             try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
+            try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
+            try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 500, height: 474))
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",
                             size: NSSize(width: 470, height: 365))
             try await panel(AccountEditor(draft: .account(), workspace: workspace), page: "new-account", size: NSSize(width: 500, height: 418))

@@ -96,7 +96,7 @@ struct LibraryView: View {
             if filters { LibraryFilters(scope: $scope, items: workspace.library) }
             else if scope.group != nil || scope.tag != nil || scope.quality != 0 {
                 HStack {
-                    Text([scope.group, scope.tag, scope.quality == 0 ? nil : (scope.quality == 1 ? "未标记" : "降智")]
+                    Text([scope.group.map { $0.isEmpty ? "未分组" : $0 }, scope.tag, scope.quality == 0 ? nil : (scope.quality == 1 ? "未标记" : "降智")]
                         .compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
                     Button("清除") { scope.group = nil; scope.tag = nil; scope.quality = 0 }.buttonStyle(.link)
                 }.font(.callout)
@@ -371,10 +371,28 @@ struct RoutesView: View {
     @State private var manager = false
     @State private var accountMode = false
 
+    // Match Store.effective so the endpoint tested is also the one shown.
+    private func background(_ item: Instance) -> (label: String, route: String) {
+        let account = item.isAccount == true ? item : workspace.related(item)
+        let unit = item.isAccount == true ? workspace.related(item) : item
+        let own = account?.options ?? Options()
+        let assigned = own.taskProxy.isEmpty ? own.proxy : own.taskProxy
+        let client = unit?.options ?? Options()
+        let inherited = client.taskProxy.isEmpty ? client.proxy : client.taskProxy
+        let value = assigned.isEmpty ? inherited : assigned
+        let prefix: String
+        if accountMode && assigned.isEmpty { prefix = unit == nil ? "" : "跟随实例 · " }
+        else if !accountMode && !assigned.isEmpty { prefix = "账号指定 · " }
+        else if !accountMode && client.taskProxy.isEmpty { prefix = "跟随客户端 · " }
+        else { prefix = "" }
+        let name = value.isEmpty ? "跟随系统" : (value == "direct" ? "直连" : ProxyEngine.label(value))
+        return (value.isEmpty ? name : prefix + name, value)
+    }
+
     private var routes: [Instance] {
         let all = accountMode ? workspace.library.filter { !$0.options.archived } : workspace.active
         return all.filter { item in
-            search.isEmpty || [item.name, item.email ?? "", item.options.group, item.options.route, item.options.taskRoute]
+            search.isEmpty || [item.name, item.email ?? "", item.options.group, item.options.route, background(item).label]
                 .contains { $0.localizedCaseInsensitiveContains(search) }
         }
     }
@@ -405,9 +423,8 @@ struct RoutesView: View {
                         Button("配置…") { edit(item) }
                     }
                     if item.isAccount != true { route(item, "客户端", "client", item.options.route, item.options.proxy) }
-                    let assigned = item.options.taskProxy.isEmpty && accountMode ? item.options.proxy : item.options.taskProxy
-                    let label = accountMode && assigned.isEmpty ? "跟随实例或系统" : (assigned.isEmpty ? "跟随客户端" : (assigned == "direct" ? "直连" : ProxyEngine.label(assigned)))
-                    route(item, accountMode ? "账号代理" : "后台任务", "task", label, assigned)
+                    let task = background(item)
+                    route(item, accountMode ? "账号代理" : "后台任务", "task", task.label, task.route)
                 }.padding(.vertical, 8)
             }.listStyle(.inset).overlay {
                 if routes.isEmpty { Text(search.isEmpty ? (accountMode ? "还没有账号" : "还没有实例") : "没有匹配的结果").foregroundStyle(.secondary) }

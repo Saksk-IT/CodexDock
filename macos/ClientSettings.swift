@@ -13,6 +13,7 @@ struct ClientSettings: View {
     @AppStorage("retryQuota") private var retryQuota = false
     @AppStorage("verifyImported") private var verifyImported = false
     @AppStorage("menuWeek") private var menuWeek = false
+    @AppStorage("menuSessions") private var menuSessions = false
     @AppStorage("lowQuotaThreshold") private var threshold = 0
     @State private var denied = false
 
@@ -73,6 +74,11 @@ struct ClientSettings: View {
             Section("常规") {
                 Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
                 Toggle("同时显示本周剩余", isOn: $menuWeek).disabled(!showMenuBar)
+                Toggle("显示待处理和进行中的会话数", isOn: $menuSessions).disabled(!showMenuBar)
+                if showMenuBar && menuSessions {
+                    Text("每分钟用 CLI 读取运行中实例的最近 50 条会话。菜单栏仅显示计数，实时状态以原窗口为准。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             Section("桌面版") {
                 picker($desktop, bundle: true)
@@ -92,6 +98,8 @@ struct ClientSettings: View {
         .formStyle(.grouped)
         .onChange(of: desktop) { workspace.run() }
         .onChange(of: cli) { workspace.run() }
+        .onChange(of: menuSessions) { workspace.refreshMenuSessions(force: true) }
+        .onChange(of: showMenuBar) { workspace.refreshMenuSessions(force: true) }
         .disabled(workspace.busy)
     }
 

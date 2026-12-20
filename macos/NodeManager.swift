@@ -30,27 +30,41 @@ struct NodeManager: View {
                 Spacer()
                 Button("刷新") { run { "" } }
             }
-            TextField("搜索节点名称或协议", text: $search).textFieldStyle(.roundedBorder)
-            List(state.nodes.filter { node in
-                search.isEmpty || node.name.localizedCaseInsensitiveContains(search) || node.kind.localizedCaseInsensitiveContains(search)
-            }) { node in
+            if !state.nodes.isEmpty {
                 HStack {
-                    VStack(alignment: .leading) {
-                        Text(node.name).lineLimit(1).help(node.name)
-                        Text(node.kind + (state.ports[node.id].map { "  ·  127.0.0.1:\($0)" } ?? "  ·  已停止"))
-                            .foregroundStyle(.secondary).font(.caption)
-                    }
-                    Spacer()
-                    if state.ports[node.id] == nil {
-                        Button("启动") {
-                            run { "已在本机端口 \(try ProxyEngine.shared.start(node.id)) 启动。" }
-                        }.disabled(!state.installed)
-                    } else { Button("停止…") { ask("停止内核", node) } }
-                    Button("检测出口…") { ask("检测出口", node) }.disabled(!state.installed)
-                    Button("删除…") { ask("删除节点", node) }
-                }.padding(.vertical, 5)
-            }.overlay {
-                if state.nodes.isEmpty { Text("导入节点后，在实例编辑或批量管理中分配。").foregroundStyle(.secondary) }
+                    TextField("搜索节点名称或协议", text: $search).textFieldStyle(.roundedBorder)
+                    Text("\(state.ports.count) / \(state.nodes.count) 运行中").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            let visible = state.nodes.filter { node in
+                search.isEmpty || node.name.localizedCaseInsensitiveContains(search) || node.kind.localizedCaseInsensitiveContains(search)
+            }
+            if visible.isEmpty {
+                ContentUnavailableView {
+                    Label(state.nodes.isEmpty ? "尚未导入节点" : "没有匹配的节点", systemImage: "network")
+                } description: {
+                    Text(state.nodes.isEmpty ? "导入 Clash 或 Mihomo YAML 后，可分别为实例和账号分配节点。" : "试试其他名称或协议。")
+                } actions: {
+                    if !state.nodes.isEmpty { Button("清除搜索") { search = "" } }
+                }
+            } else {
+                List(visible) { node in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(node.name).lineLimit(1).help(node.name)
+                            Text(node.kind + (state.ports[node.id].map { "  ·  127.0.0.1:\($0)" } ?? "  ·  已停止"))
+                                .foregroundStyle(.secondary).font(.caption)
+                        }
+                        Spacer()
+                        if state.ports[node.id] == nil {
+                            Button("启动") {
+                                run { "已在本机端口 \(try ProxyEngine.shared.start(node.id)) 启动。" }
+                            }.disabled(!state.installed)
+                        } else { Button("停止…") { ask("停止内核", node) } }
+                        Button("检测出口…") { ask("检测出口", node) }.disabled(!state.installed)
+                        Button("删除…") { ask("删除节点", node) }
+                    }.padding(.vertical, 5)
+                }
             }
             Text(info.isEmpty ? "节点配置加密保存在本机，密钥存入钥匙串。" : info)
                 .textSelection(.enabled).lineLimit(3).frame(minHeight: 36, alignment: .topLeading)
