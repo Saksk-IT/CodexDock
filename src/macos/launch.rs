@@ -106,6 +106,22 @@ pub(super) fn cli(path: &Path, home: &Path, work: &Path, proxy: &str) -> Result<
     Ok(cmd)
 }
 
+// The helper owns the instance/session locks until the foreground CLI exits.
+// Rust's close-on-exec descriptors keep them out of the CLI and its daemons.
+// A terminal sends interrupts to the entire foreground process group. Use a
+// caught (not ignored) disposition: exec restores the default in the child.
+pub(super) fn interactive(cmd: &mut Command) -> Result<std::process::ExitStatus> {
+    extern "C" fn handled_by_client(_: libc::c_int) {}
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+        // SAFETY: the handler is an empty C function with static lifetime.
+        // This is the final command of a dedicated, single-use helper.
+        let old =
+            unsafe { libc::signal(signal, handled_by_client as *const () as libc::sighandler_t) };
+        ensure!(old != libc::SIG_ERR, "无法准备终端信号处理");
+    }
+    cmd.status().context("无法运行 Codex CLI")
+}
+
 fn shell_word(path: &Path) -> Result<String> {
     let s = path.to_str().context("终端程序路径编码无效")?;
     Ok(format!("'{}'", s.replace('\'', "'\\''")))

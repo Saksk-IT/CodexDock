@@ -7,6 +7,7 @@ mod macos;
 mod macos {
     mod automatic;
     mod catalog;
+    mod desktop_state;
     mod records;
     mod recovery;
     mod settings;

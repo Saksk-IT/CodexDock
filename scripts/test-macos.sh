@@ -49,6 +49,50 @@ export EXPECTED_HOME="$base/instances/$a" EXPECTED_DIR="$project"
 [[ "$("$runtime" resume "$a")" == resume ]]
 export EXPECTED_HOME="$base/instances/$b" EXPECTED_DIR="$base/workspaces/$b"
 [[ "$("$runtime" cli "$b")" == cli ]]
+python3 - "$runtime" "$b" "$sandbox" <<'PY'
+import os, pathlib, subprocess, sys, time
+exe, instance, directory = sys.argv[1:]
+root = pathlib.Path(directory)
+fake = root / "foreground-cli"
+fake.write_text("""#!/usr/bin/env python3
+import os, pathlib, subprocess, sys, time
+root = pathlib.Path(__file__).parent
+if len(sys.argv) > 1:
+    (root / 'alive').touch()
+    for _ in range(500):
+        if (root / 'done').exists(): break
+        time.sleep(0.02)
+    (root / 'exited').touch()
+    sys.exit()
+subprocess.Popen([sys.executable, __file__, 'background'], close_fds=False,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+for _ in range(400):
+    if (root / 'quit').exists(): break
+    time.sleep(0.02)
+sys.exit(7)
+""")
+fake.chmod(0o700)
+def wait_for(name):
+    for _ in range(200):
+        if (root / name).exists(): return
+        time.sleep(.02)
+    raise AssertionError(name)
+def check():
+    return subprocess.run([exe, 'binding-status', instance], capture_output=True, text=True, timeout=5)
+cli = subprocess.Popen([exe, 'cli', instance], env=dict(os.environ, CODEXDOCK_CLI=str(fake)))
+try:
+    wait_for('alive')
+    occupied = check()
+    assert occupied.returncode != 0 and '终端' in occupied.stderr and 'would block' not in occupied.stderr
+    (root / 'quit').touch()
+    assert cli.wait(5) == 7
+    assert check().returncode == 0 and not (root / 'exited').exists()
+finally:
+    (root / 'quit').touch()
+    (root / 'done').touch()
+    cli.wait(5)
+wait_for('exited')
+PY
 [[ -d "$base/instances/$a/desktop" && -d "$base/instances/$b/desktop" ]]
 "$ui" --smoke-test | grep -F 'CodexDock UI OK (2)'
 if "$runtime" desktop "$a" 2>"$sandbox/error"; then

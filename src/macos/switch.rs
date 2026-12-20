@@ -7,9 +7,8 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::CString,
-    fs::{self, File},
-    io::ErrorKind,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawFd},
+    fs::File,
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
 };
 use uuid::Uuid;
@@ -26,7 +25,7 @@ fn lock_file(home: &Path, name: &str) -> Result<File> {
 
 // Release each lock explicitly. Closing the descriptor alone may leave
 // the lock alive until the last duplicate (e.g. a child between fork and exec)
-// is closed. Successful exec replaces this process and never runs Drop.
+// is closed.
 pub(super) struct Lease(File);
 
 impl Drop for Lease {
@@ -41,8 +40,7 @@ pub(super) fn job_lock(home: &Path) -> Result<Lease> {
     Ok(Lease(file))
 }
 
-// Unlike the short-lived launcher, the interactive CLI runs after exec.
-// Keep just this descriptor open so switching waits for its actual lifetime.
+// Keep the shared lease in the waiting helper, never in the client process.
 pub(super) fn cli_lock(home: &Path) -> Result<Lease> {
     let file = lock_file(home, ".dock-client")?;
     file.try_lock_shared()
@@ -54,19 +52,6 @@ pub(super) fn thread_lock(home: &Path, id: Uuid) -> Result<Lease> {
     let file = lock_file(home, &format!(".dock-thread-{id}"))?;
     file.try_lock().context("此会话已在本机终端打开")?;
     Ok(Lease(file))
-}
-
-impl Lease {
-    // Only the final interactive client should inherit these descriptors.
-    // Session checks and helper subprocesses must still use close-on-exec.
-    pub(super) fn keep_for_exec(&self) -> Result<()> {
-        // SAFETY: the lease owns a live descriptor. Only change the descriptor flags.
-        let status = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETFD, 0) };
-        if status < 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(())
-    }
 }
 
 // The slow LaunchServices handshake must not hold the global instance store.
@@ -81,15 +66,15 @@ pub(super) fn idle(home: &Path) -> Result<[Lease; 3]> {
     let desktop = desktop_lock(home)?;
     let job = job_lock(home)?;
     let client = lock_file(home, ".dock-client")?;
-    client.try_lock().context("请先退出所选实例的终端客户端")?;
-    // Electron's singleton may be a dangling link. Do not use exists().
-    for marker in ["SingletonLock", "SingletonSocket"] {
-        ensure!(
-            fs::symlink_metadata(home.join("desktop").join(marker))
-                .is_err_and(|e| e.kind() == ErrorKind::NotFound),
-            "请先完整退出桌面实例和 Skydive"
-        );
-    }
+    client.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => anyhow::anyhow!(
+            "终端或后台客户端仍占用该实例。请在对应终端退出 Codex，等待相关任务结束后重新检查。"
+        ),
+        std::fs::TryLockError::Error(e) => {
+            anyhow::Error::new(e).context("无法核对终端占用，请检查实例目录权限")
+        }
+    })?;
+    super::desktop_state::check(&home.join("desktop"))?;
     Ok([desktop, job, Lease(client)])
 }
 

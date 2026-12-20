@@ -1,8 +1,9 @@
 //! Rust runtime for the macOS workspace. The app invokes this helper with
-//! argument arrays. Interactive CLI sessions replace the helper via exec.
+//! argument arrays. Interactive CLI sessions keep a lock-owning parent.
 mod apps;
 mod automatic;
 mod catalog;
+mod desktop_state;
 mod engine;
 mod launch;
 mod login;
@@ -27,7 +28,7 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use apps::Search;
 use serde_json::json;
-use std::{env, os::unix::process::CommandExt, path::PathBuf};
+use std::{env, path::PathBuf};
 use storage::Store;
 use uuid::Uuid;
 
@@ -156,6 +157,20 @@ pub(super) fn run() -> Result<()> {
             let prior = if edit { Some(id(&args[1])?) } else { None };
             let project = args.get(index + 1).map(PathBuf::from);
             println!("{}", store.save(prior, &args[index], project)?);
+        }
+        "binding-status" if args.len() == 2 => {
+            let target = id(&args[1])?;
+            let unit = store.get(target)?;
+            ensure!(!unit.options.archived, "请先在侧栏恢复已归档的实例");
+            let home = store.prepare_home(target)?;
+            drop(store);
+            if let Ok(app) = search.desktop() {
+                ensure!(
+                    !launch::running(&app).contains_key(&home.join("desktop")),
+                    "桌面版仍在运行，请先保存工作并退出对应窗口和 Skydive。"
+                );
+            }
+            let _locks = switch::idle(&home)?;
         }
         "bind" | "classify" if args.len() == 2 => {
             let target = id(&args[1])?;
@@ -400,7 +415,7 @@ pub(super) fn run() -> Result<()> {
                 ) && args.len() == 3) =>
         {
             let item = store.get(id(&args[1])?)?;
-            ensure!(!item.options.archived, "请先在账号库恢复已归档的实例");
+            ensure!(!item.options.archived, "请先在侧栏恢复已归档的实例");
             let verb = action
                 .strip_prefix("terminal-")
                 .unwrap_or(if action == "terminal" { "cli" } else { action });
@@ -457,11 +472,16 @@ pub(super) fn run() -> Result<()> {
             if let Some(thread) = thread {
                 cmd.arg(thread.to_string());
             }
-            lease.keep_for_exec()?;
-            if let Some(lock) = &thread_lock {
-                lock.keep_for_exec()?;
+            let status = launch::interactive(&mut cmd)?;
+            drop((thread_lock, lease));
+            if !status.success() {
+                use std::os::unix::process::ExitStatusExt;
+                std::process::exit(
+                    status
+                        .code()
+                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)),
+                );
             }
-            return Err(cmd.exec()).context("无法运行 Codex CLI");
         }
         _ => bail!("参数无效，请运行 codexdock --help"),
     }
