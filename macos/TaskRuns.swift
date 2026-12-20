@@ -147,7 +147,10 @@ struct RunSummary: View {
                         }.font(.callout).monospacedDigit()
                     }
                     Spacer()
-                    Button("汇总查看") { comparing = true }.disabled(run.events.isEmpty)
+                    Button("汇总查看") {
+                        Journal.shared.add("batch-summary", "open", batch: run.id)
+                        comparing = true
+                    }.disabled(run.events.isEmpty)
                 }.padding(.vertical, 8)
             }
             .onAppear { expanded = run.active || !search.isEmpty || filter != 0 }
@@ -174,6 +177,7 @@ private struct RunReplies: View {
                     let text = events.map { "\($0.name)\n\($0.reply ?? $0.message)" }.joined(separator: "\n\n")
                     NSPasteboard.general.clearContents()
                     copied = NSPasteboard.general.setString(text, forType: .string)
+                    Journal.shared.add("batch-copy", copied ? "ok" : "failed", batch: run.id)
                 }.help("复制本批账号名称、回复和失败原因")
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }

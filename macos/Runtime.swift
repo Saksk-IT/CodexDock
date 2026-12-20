@@ -360,6 +360,7 @@ final class Workspace: ObservableObject {
     }
 
     func cancel(_ id: String) {
+        Journal.shared.add("task-cancel", profile: id, batch: executing[id]?.runID ?? batch.first(where: { $0.id == id })?.runID)
         if recoveryTasks[id] != nil { disableRecovery(id); return }
         if let panel = loginWindows[id] { panel.close(); return }
         if let task = batch.first(where: { $0.id == id }) { cancelQueued(task) }
@@ -412,6 +413,7 @@ final class Workspace: ObservableObject {
         do {
             if enabled { try archive.save(activities) } else { try archive.clear() }
             rememberReplies = enabled
+            Journal.shared.add("archive")
             UserDefaults.standard.set(enabled, forKey: "rememberReplies")
         } catch { self.error = "无法更改本机回复存档，请检查文件权限和可用空间。" }
     }
@@ -420,6 +422,7 @@ final class Workspace: ObservableObject {
         do {
             try archive.clear()
             activities.removeAll()
+            Journal.shared.add("clear-history")
         } catch { self.error = "无法清除本机回复存档，已保留记录。" }
     }
 
@@ -866,7 +869,9 @@ final class Workspace: ObservableObject {
             if action == .show { launchDesktop(item) }
             return
         }
-        let title = action == .restart ? "重启桌面版" : "退出桌面版"
+        let title = action == .show ? "显示窗口" : (action == .restart ? "重启桌面版" : "退出桌面版")
+        let operation = confirmed == nil ? title : "desktop-force-quit"
+        Journal.shared.add(operation, "start", profile: item.id)
         if action != .show {
             desktopProgress[item.id] = action == .restart ? .closingForRestart : .quitting
         }
@@ -894,6 +899,7 @@ final class Workspace: ObservableObject {
                     } else {
                         guard app.terminate() else { throw LaunchError(message: "请先在桌面版中保存工作并退出。") }
                     }
+                    if confirmed != nil { Journal.shared.add(operation, profile: item.id) }
                     for _ in 0..<20 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
                     state = try await Task.detached { try Runtime.read() }.value
                     guard app.isTerminated else {
@@ -918,8 +924,11 @@ final class Workspace: ObservableObject {
                     }
                 } else if !app.activate(options: [.activateAllWindows]) {
                     throw LaunchError(message: "无法显示此窗口，请刷新后重试。")
+                } else {
+                    Journal.shared.add(title, profile: item.id)
                 }
             } catch {
+                Journal.shared.add(operation, "failed", error: error.localizedDescription, profile: item.id)
                 if action != .show {
                     record(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
                 }

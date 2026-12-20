@@ -12,6 +12,7 @@ extension Workspace {
         if ids.contains(where: { issues[$0] != nil }) { return "刷新异常" }
         if item.options.archived { return "已归档" }
         if !item.hasLogin { return item.isAccount == true ? "待授权" : "未绑定" }
+        if quotaInfo(item)?.limits?.allowed == false { return "额度受限" }
         if quotaInfo(item)?.limits == nil { return "待刷新" }
         return ""
     }

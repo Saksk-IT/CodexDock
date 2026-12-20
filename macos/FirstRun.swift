@@ -50,7 +50,7 @@ struct AccessGuide: View {
                 Button("完成") { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }.padding(22).frame(width: 510)
-        .task { await read() }
+        .task { Journal.shared.add("access-guide", "open"); await read() }
     }
 
     private func read() async {

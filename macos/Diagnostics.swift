@@ -24,6 +24,9 @@ final class Journal: @unchecked Sendable {
         "terminal-resume","terminal-resume-here","overview","library","routes","activities","sessions",
         "recovery","instance","startup","ui","update-check","update-download","update-install","permissions",
         "client-update","proxy-engine","task","queue","archive","clear-history","clear-log","diagnostics",
+        "node-status","node-start","node-stop","node-remove","node-install","node-download","node-check",
+        "login-panel","login-embedded","login-browser","login-callback","login-copy","desktop-force-quit",
+        "batch-summary","batch-copy","access-guide","task-cancel",
         "启动桌面版","重启桌面版","退出桌面版","显示窗口","启动 CLI","恢复会话","终端登录","终端退出登录",
         "浏览器授权","刷新额度","账号测智","唤醒","使用重置卡","互换并恢复","跨项目恢复","账号绑定","自动换号续跑"
     ]
@@ -33,7 +36,9 @@ final class Journal: @unchecked Sendable {
         ("desktop_pid_alive", ["PID "]), ("foreign_or_invalid_lock", ["其他主机","占用标记格式"]),
         ("socket_without_owner", ["缺少对应进程"]), ("socket_unverified", ["通信路径","通信端点"]),
         ("permission", ["权限","无权","不允许","permission"]), ("operation_busy", ["后台操作","正在执行","排队中"]),
-        ("desktop_busy", ["桌面","Skydive"]), ("http_502", ["502"]),
+        ("http_502", ["502"]), ("http_429", ["429"]), ("http_403", ["403"]),
+        ("clipboard", ["剪贴板","粘贴板","复制"]), ("keychain", ["钥匙串"]),
+        ("callback", ["回调"]), ("desktop_busy", ["桌面","Skydive"]),
         ("timeout", ["超时","timed out"]), ("signature", ["签名","摘要","校验"]),
         ("offline", ["网络","离线","offline"]), ("proxy", ["代理","节点"]), ("quota", ["额度"]),
         ("identity", ["身份","登录已变化","不匹配"]), ("login", ["授权","登录"]),
@@ -114,7 +119,7 @@ final class Journal: @unchecked Sendable {
             add(operation, request: key, profile: profile, elapsed: ProcessInfo.processInfo.systemUptime - start)
             return result
         } catch {
-            add(operation, "failed", error: error.localizedDescription, request: key, profile: profile,
+            add(operation, error is CancellationError ? "cancelled" : "failed", error: error.localizedDescription, request: key, profile: profile,
                 elapsed: ProcessInfo.processInfo.systemUptime - start)
             throw error
         }

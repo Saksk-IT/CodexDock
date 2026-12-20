@@ -55,7 +55,9 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
     @Published var hasLink = false
     @Published var deadline: Date?
     @Published var host = ""
-    @Published var failure: String?
+    @Published var failure: String? {
+        didSet { if let failure { Journal.shared.add("login-panel", "failed", error: failure, profile: item.id) } }
+    }
 
     init(item: Instance, owner: Workspace) {
         self.item = item
@@ -65,6 +67,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
     }
 
     func show() {
+        Journal.shared.add("login-panel", "open", profile: item.id)
         if window == nil {
             let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 640),
                 styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
@@ -155,6 +158,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
 
     func external() {
         guard let url = started else { return }
+        Journal.shared.add("login-browser", "open", profile: item.id)
         web?.stopLoading()
         web = nil
         host = ""
@@ -164,6 +168,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
 
     func reopen() {
         guard let url = started else { return }
+        Journal.shared.add("login-embedded", "open", profile: item.id)
         web?.stopLoading()
         web?.navigationDelegate = nil
         let configuration = WKWebViewConfiguration()
@@ -230,7 +235,10 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         Task {
             defer { session.invalidateAndCancel() }
-            do { _ = try await session.data(from: url) }
+            do {
+                _ = try await session.data(from: url)
+                Journal.shared.add("login-callback", profile: item.id)
+            }
             catch { if self.started == start { failure = "本机回调提交失败，请重新授权。" } }
         }
     }
@@ -249,6 +257,7 @@ final class LoginPanel: NSObject, ObservableObject, NSWindowDelegate, WKNavigati
                 seconds = 30 - (Int(Date().timeIntervalSince1970) % 30)
             }
             try clipboard.copy(text, seconds: seconds)
+            Journal.shared.add("login-copy", profile: item.id)
             failure = nil
             status = "已复制到本机。\(seconds) 秒后清除，期间新复制的内容会保留。"
         } catch { failure = error.localizedDescription }

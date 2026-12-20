@@ -28,7 +28,7 @@ struct NodeManager: View {
                 Button("本地 GZ 安装…") { choose(yaml: false) }
                 Button("导入 YAML…") { choose(yaml: true) }
                 Spacer()
-                Button("刷新") { run { "" } }
+                Button("刷新") { run("node-status") { "" } }
             }
             if !state.nodes.isEmpty {
                 HStack {
@@ -58,7 +58,7 @@ struct NodeManager: View {
                         Spacer()
                         if state.ports[node.id] == nil {
                             Button("启动") {
-                                run { "已在本机端口 \(try ProxyEngine.shared.start(node.id)) 启动。" }
+                                run("node-start") { "已在本机端口 \(try ProxyEngine.shared.start(node.id)) 启动。" }
                             }.disabled(!state.installed)
                         } else { Button("停止…") { ask("停止内核", node) } }
                         Button("检测出口…") { ask("检测出口", node) }.disabled(!state.installed)
@@ -70,10 +70,10 @@ struct NodeManager: View {
                 .textSelection(.enabled).lineLimit(3).frame(minHeight: 36, alignment: .topLeading)
         }.frame(width: 566, height: 420).padding(22).disabled(working)
         .interactiveDismissDisabled(working)
-        .onAppear { run { "" } }
+        .onAppear { run("node-status") { "" } }
         .confirmationDialog("从 GitHub 下载 Mihomo v1.19.33？", isPresented: $downloading, titleVisibility: .visible) {
             Button("下载并校验") {
-                run {
+                run("node-download") {
                     let (file, response) = try await URLSession.shared.download(from: ProxyEngine.download)
                     defer { try? FileManager.default.removeItem(at: file) }
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LaunchError(message: "内核下载失败，请使用本地安装。") }
@@ -86,7 +86,7 @@ struct NodeManager: View {
             Button("确认\(operation)") {
                 guard let node = selection else { return }
                 let action = operation
-                run {
+                run(action == "删除节点" ? "node-remove" : (action == "停止内核" ? "node-stop" : "node-check")) {
                     if action == "删除节点" { try ProxyEngine.shared.remove(node); return "已删除。" }
                     if action == "停止内核" { ProxyEngine.shared.stop(node.id); return "已停止，请在重启客户端前重新启动节点。" }
                     let port = try ProxyEngine.shared.start(node.id)
@@ -110,16 +110,18 @@ struct NodeManager: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = yaml ? [.yaml] : [.gzip]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        run {
+        run(yaml ? "node-import" : "node-install") {
             if yaml { return try ProxyEngine.shared.addNodes(url) }
             try ProxyEngine.shared.install(url)
             return "安装完成，压缩包和内核摘要均已核对。"
         }
     }
 
-    private func run(_ action: @escaping @Sendable () async throws -> String) {
+    private func run(_ kind: String, _ action: @escaping @Sendable () async throws -> String) {
         guard !working else { return }
         working = true
+        let request = UUID(), start = ProcessInfo.processInfo.systemUptime
+        Journal.shared.add(kind, "start", request: request)
         Task {
             defer { working = false }
             do {
@@ -129,7 +131,12 @@ struct NodeManager: View {
                 }.value
                 state = next
                 info = message
-            } catch { info = error.localizedDescription }
+                Journal.shared.add(kind, request: request, elapsed: ProcessInfo.processInfo.systemUptime - start)
+            } catch {
+                info = error.localizedDescription
+                Journal.shared.add(kind, "failed", error: info, request: request,
+                                   elapsed: ProcessInfo.processInfo.systemUptime - start)
+            }
         }
     }
 }

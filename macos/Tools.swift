@@ -380,7 +380,10 @@ struct ActivitiesView: View {
             try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
             Journal.shared.add("diagnostics")
         }
-        catch { workspace.error = error.localizedDescription }
+        catch {
+            Journal.shared.add("diagnostics", "failed", error: error.localizedDescription)
+            workspace.error = error.localizedDescription
+        }
     }
 }
 
