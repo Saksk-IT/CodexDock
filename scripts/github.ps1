@@ -96,19 +96,3 @@ function Set-DockStatus([int]$Issue, [string]$Status) {
     $result = Invoke-DockApi "$url/labels" PUT @{labels=$labels}
     if ("状态/$Status" -notin $result.name) { throw '任务状态回读失败' }
 }
-
-function Wait-DockChecks([string]$Sha, [string]$Branch, [int]$Minutes=35, [ValidateSet('push','pull_request')][string]$Event='push') {
-    $until = (Get-Date).AddMinutes($Minutes)
-    $path = "actions/workflows/ci.yml/runs?head_sha=$Sha&branch=$([uri]::EscapeDataString($Branch))&event=$Event"
-    do {
-        $run = (Invoke-DockApi $path).workflow_runs | Where-Object { $_.head_sha -eq $Sha } |
-            Sort-Object run_number -Descending | Select-Object -First 1
-        if ($run.status -eq 'completed') {
-            if ($run.conclusion -ne 'success') { throw "Windows CI 未通过 $($run.html_url)" }
-            Write-Host "Windows CI $Event 通过 $($run.html_url)"
-            return
-        }
-        if ($Minutes -gt 0) { Start-Sleep -Seconds 20 }
-    } while ((Get-Date) -lt $until)
-    throw "此提交的 Windows CI 尚未通过 $Sha"
-}

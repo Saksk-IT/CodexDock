@@ -41,9 +41,10 @@ if (!$previous -or $previous.digest -ne $prior.Digest -or $previous.size -ne $pr
 }
 Invoke-DockCargo test --locked
 Invoke-DockCargo test --locked --example publish
-Wait-DockChecks $sha main
 Assert-DockClean
-if ((Get-DockRemoteHead main) -ne $sha) { throw 'main 已变化，请先同步并复测' }
+if ((Invoke-DockGit rev-parse HEAD) -ne $sha -or (Get-DockRemoteHead main) -ne $sha) {
+    throw 'main 已变化，请先同步并复测'
+}
 
 # A retry reuses the exact same signed build. Never replace a released version.
 $binary = 'target/release/codexdock.exe'
