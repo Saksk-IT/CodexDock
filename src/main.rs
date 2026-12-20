@@ -37,6 +37,7 @@ mod launch;
 mod model;
 #[cfg(windows)]
 mod paint;
+mod portable;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]

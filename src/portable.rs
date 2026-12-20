@@ -68,9 +68,16 @@ impl CodexPortableAccountMetadata {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PortableRecord {
+    pub tags: Option<Vec<String>>,
+    pub account_name: Option<String>,
+    pub account_structure: Option<String>,
+}
+
 /// 把导出文件里的标签/账号名/账号结构写回账号，返回是否发生变更。
 pub(super) fn apply_portable_account_metadata(
-    account: &mut super::PortableRecord,
+    account: &mut PortableRecord,
     metadata: &CodexPortableAccountMetadata,
 ) -> bool {
     let mut changed = false;

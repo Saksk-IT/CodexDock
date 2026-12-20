@@ -3,19 +3,11 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
-#[path = "../portable.rs"]
-mod portable;
-use portable::{
-    apply_portable_account_metadata, decode_jwt_payload_value, extract_codex_tokens_from_value,
-    read_json_string, CodexPortableAccountMetadata,
+use crate::portable::{
+    self, apply_portable_account_metadata, decode_jwt_payload_value,
+    extract_codex_tokens_from_value, read_json_string, CodexPortableAccountMetadata,
+    PortableRecord,
 };
-
-#[derive(Default)]
-struct PortableRecord {
-    tags: Option<Vec<String>>,
-    account_name: Option<String>,
-    account_structure: Option<String>,
-}
 
 // Keep credentials out of Debug, the instances database and application logs.
 #[derive(Default)]

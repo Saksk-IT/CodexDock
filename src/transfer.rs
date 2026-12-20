@@ -17,21 +17,13 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[path = "portable.rs"]
-mod portable;
-use portable::{
-    apply_portable_account_metadata, decode_jwt_payload_value, extract_codex_tokens_from_value,
-    read_json_string, CodexPortableAccountMetadata, CodexTokens,
+use crate::portable::{
+    self, apply_portable_account_metadata, decode_jwt_payload_value,
+    extract_codex_tokens_from_value, read_json_string, CodexPortableAccountMetadata, CodexTokens,
+    PortableRecord,
 };
 
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
-
-#[derive(Default)]
-struct PortableRecord {
-    tags: Option<Vec<String>>,
-    account_name: Option<String>,
-    account_structure: Option<String>,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
