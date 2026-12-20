@@ -141,6 +141,12 @@ enum LayoutTest {
                 while let parent = view.superview { view = parent }
                 try capture(view, page: page)
                 if tab == 2 { try verifyPaths() }
+                if page == "sessions" {
+                    guard let library = frames["library-title"], let sessions = frames["sessions-title"],
+                          abs(library.minX - sessions.minX) <= 1, abs(library.minY - sessions.minY) <= 4 else {
+                        throw LaunchError(message: "会话总览与账号库的标题未对齐")
+                    }
+                }
             }
             try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",

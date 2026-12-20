@@ -44,6 +44,9 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("账号库").font(.largeTitle.bold())
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "library-title"))
+                    #endif
                 Text("\(visible.count)").foregroundStyle(.secondary)
                 Spacer()
                 Menu("导入") {
@@ -95,6 +98,7 @@ struct LibraryView: View {
             if visible.isEmpty {
                 ContentUnavailableView("没有匹配的账号", systemImage: "person.2",
                     description: Text("新建实例并登录，或导入自己的账号文件。"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -105,7 +109,8 @@ struct LibraryView: View {
                 }
             }
         }
-        .padding(24).disabled(workspace.busy)
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .disabled(workspace.busy)
         .sheet(isPresented: $managing) {
             BatchEditor(workspace: workspace, items: managed) { marked.removeAll() }
         }

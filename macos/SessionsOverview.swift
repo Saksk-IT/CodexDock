@@ -48,6 +48,9 @@ struct SessionsOverview: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("会话总览").font(.largeTitle.bold())
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "sessions-title"))
+                    #endif
                 Text("\(visible.count)").foregroundStyle(.secondary)
                 Spacer()
                 Toggle("隐藏标题和项目", isOn: $hidden).toggleStyle(.checkbox)
@@ -88,11 +91,12 @@ struct SessionsOverview: View {
             }
             if visible.isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: "bubble.left.and.bubble.right")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(visible) { entry in row(entry) }.listStyle(.inset)
             }
         }
-        .padding(24)
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: request) { if let request { await scan(request) } }
         .onDisappear { stop() }
         .onChange(of: hidden) { search = "" }
