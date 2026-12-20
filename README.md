@@ -2,7 +2,7 @@
 
 CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项目会话恢复和授权便携粘贴板。[macOS Apple Silicon](docs/macOS.md) 提供原生账号库、额度监控、会话恢复和代理管理，可从独立实例打开 ChatGPT、Codex 桌面版及 CLI。
 
-[**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
@@ -10,7 +10,9 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 
 支持 macOS 14 及以上的 M 系列 Mac。用 **⌘N** 新建实例，**⌘1** 按分组和标签筛选、批量管理账号，**⌘2** 分别配置客户端和后台任务的代理，**⌘3** 查看任务记录。在“会话”里可一次选择多个项目，核对后在终端恢复。Skydive 从对应实例的 ChatGPT 侧栏打开。
 
-[macOS 使用指南](docs/macOS.md)介绍 DMG 和 ZIP 安装、数据迁移、签名与构建方法。[发布页](https://github.com/Saksk-IT/CodexDock/releases)中带有 `macos-arm64` 的附件适用于 Mac。分支构建包使用临时签名，对外分发需要 Developer ID 签名和 Apple 公证。下文介绍 Windows 正式版。
+在 **账号与额度 → 授权** 打开内置登录页或系统浏览器，可从本机钥匙串复制密码和动态验证码。**代理管理 → 内核与节点** 可安装 Apple Silicon 版 Mihomo 和导入节点。**会话 → 自动换号续跑** 可指定备用账号和允许续跑的会话，默认关闭。
+
+请从[发布页](https://github.com/Saksk-IT/CodexDock/releases/latest)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md)。
 
 ## Windows 特色功能
 
