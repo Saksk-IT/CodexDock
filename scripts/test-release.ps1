@@ -1,5 +1,6 @@
 #requires -Version 7.2
 . "$PSScriptRoot/release-github.ps1"
+. "$PSScriptRoot/macos-assets.ps1"
 
 # Parse all entry points, including the production-only signing and verification paths.
 foreach ($file in Get-ChildItem -Path "$PSScriptRoot/*.ps1","$DockRoot/*.ps1") {
@@ -64,6 +65,23 @@ foreach ($bad in 'CodexDock-macos-arm64-1.0.1.dmg','other.zip','CodexDock-macos-
     catch { if($_.Exception.Message -notlike '附件异常*') { throw } }
 }
 Write-Host 'PASS separate version-bound Mac downloads and Windows feed'
+$folder = Join-Path $DockRoot "target/test-mac-assets-$([guid]::NewGuid().ToString('N'))"
+$source = Join-Path $folder 'fixture'
+$zip = Join-Path $folder 'artifact.zip'
+$out = Join-Path $folder 'unpacked'
+[IO.Directory]::CreateDirectory($source) | Out-Null
+foreach ($suffix in 'zip','dmg','zip.sha256','dmg.sha256') {
+    [IO.File]::WriteAllText((Join-Path $source "CodexDock-macos-arm64-1.0.0.$suffix"), 'fixture')
+}
+[IO.Compression.ZipFile]::CreateFromDirectory($source,$zip)
+$digest = "sha256:$((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant())"
+try { Expand-DockMacBuild $zip $out '1.0.0' ('sha256:' + ('b'*64)); throw 'accepted invalid digest' }
+catch { if ($_.Exception.Message -notmatch '归档摘要不符') { throw } }
+try { Expand-DockMacBuild $zip $out '1.0.1' $digest; throw 'accepted wrong Mac version' }
+catch { if ($_.Exception.Message -notmatch '归档缺少') { throw } }
+Expand-DockMacBuild $zip $out '1.0.0' $digest
+if (@(Get-ChildItem -LiteralPath $out -File).Count -ne 4) { throw 'incomplete Mac package' }
+Write-Host 'PASS Mac artifact provenance checks and exact four-file extraction'
 $draft.assets[0].state='starter'
 Assert-DockStopped '附件异常'
 $draft.assets=@()

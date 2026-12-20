@@ -2,22 +2,30 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
-    [Parameter(Mandatory)][string]$Directory,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit
+    [string]$Directory,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit,
+    [switch]$StageOnly
 )
 . "$PSScriptRoot/release-github.ps1"
+. "$PSScriptRoot/macos-assets.ps1"
 $ErrorActionPreference = 'Stop'
 $tag = "v$Version"
-$Directory = (Resolve-Path -LiteralPath $Directory).Path
+if ($Directory) {
+    if (!$Commit) { throw '手动提供目录时请指定对应的构建提交 -Commit' }
+    $Directory = (Resolve-Path -LiteralPath $Directory).Path
+}
 Push-Location -LiteralPath $DockRoot
 try {
     Assert-DockOrigin
+    if (!$Commit) { $Commit = Invoke-DockGit rev-parse "refs/tags/$tag" }
     if ((Invoke-DockGit rev-parse "refs/tags/$tag") -ne $Commit -or (Get-DockTag $tag) -ne $Commit) {
         throw '版本标签与 Mac 构建提交不同'
     }
     $receipt = Join-Path (Get-DockReleaseRoot) "versions/$Version"
     $record = Read-DockReceipt $receipt
     if (!$record.local -or !$record.published -or $record.commit -ne $Commit) { throw '请先发布并核对对应版本' }
+    if (!$Directory) { $Directory = Get-DockMacBuild $Version $Commit }
+    if ((Get-Item -LiteralPath $Directory -Force).LinkType) { throw 'Mac 构建目录被重定向' }
     $files = foreach ($suffix in 'dmg','zip') {
         $name = "CodexDock-macos-arm64-$Version.$suffix"
         $path = Join-Path $Directory $name
@@ -29,6 +37,10 @@ try {
             [pscustomobject]@{Name=$f.Name;Path=$f.FullName;Size=$f.Length
                 Digest='sha256:'+(Get-FileHash -LiteralPath $part).Hash.ToLowerInvariant()}
         }
+    }
+    if ($StageOnly) {
+        Write-Host "已按标签核对 $tag 的 Mac 安装包与校验文件，未上传。"
+        return
     }
     $expected = @(Get-DockAssets $receipt $Version) + @($files)
     $release = Get-DockRelease $tag
