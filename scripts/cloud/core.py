@@ -1,6 +1,7 @@
 """Release format and provenance checks. Python 3.11+, Node 20+, no pip installs."""
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -116,7 +118,7 @@ def request(url, *, token=None, data=None, method="GET", limit=8 * MIB, missing=
                         raise RuntimeError(f"GitHub HTTP {e.code}") from None
                     raise
             raise ValueError("Too many redirects")
-        except (OSError, ConnectionError):
+        except (OSError, http.client.HTTPException):
             if method != "GET" or attempt == 3:
                 raise RuntimeError(f"Transport error during {method}") from None
             time.sleep(2 ** attempt)

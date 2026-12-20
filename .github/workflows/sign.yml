@@ -1,0 +1,45 @@
+name: Protected CodexDock signing
+on:
+  workflow_call:
+    outputs:
+      signature:
+        value: ${{ jobs.sign.outputs.signature }}
+      digest:
+        value: ${{ jobs.sign.outputs.digest }}
+      run:
+        value: ${{ jobs.sign.outputs.run }}
+
+permissions: {}
+
+jobs:
+  sign:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.repository_id == '1503649874' && github.actor_id == '243641538' &&
+      (github.event.inputs.mode == 'publish' || github.event.inputs.mode == 'probe')
+    runs-on: ubuntu-latest
+    environment: codexdock-signing
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      signature: ${{ steps.kms.outputs.signature }}
+      digest: ${{ steps.kms.outputs.digest }}
+      run: ${{ steps.kms.outputs.run }}
+    steps:
+      # Use the reusable workflow's reviewed revision. Never check out the candidate here.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: scripts/cloud
+          persist-credentials: false
+      - id: kms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCK_ROLE: ${{ vars.DOCK_SIGN_ROLE_ARN }}
+          DOCK_KEY: ${{ vars.DOCK_KMS_KEY_ARN }}
+          DOCK_KMS_MODE: ${{ vars.DOCK_KMS_MODE }}
+        run: python3 -B scripts/cloud/signer.py
