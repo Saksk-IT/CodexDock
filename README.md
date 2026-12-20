@@ -8,11 +8,11 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 
 ## macOS · Apple Silicon
 
-支持 macOS 14 及以上的 M 系列 Mac。用 **⌘N** 新建实例，**⌘1** 按分组和标签筛选、批量管理账号，**⌘2** 分别配置客户端和后台任务的代理，**⌘3** 查看任务记录。在“会话”里可一次选择多个项目，核对后在终端恢复。Skydive 从对应实例的 ChatGPT 侧栏打开。
+支持 macOS 14 及以上的 M 系列 Mac。用 **⌘1** 在账号库添加、授权和批量管理账号。**⌘N** 单独创建实例，在实例中绑定或切换账号。项目和会话始终保留在原实例。**⌘2** 分别配置客户端和后台任务的代理，**⌘3** 查看任务记录，**⌘4** 跨实例查找会话。在“会话”里可一次选择多个项目，核对后在终端恢复。Skydive 从对应实例的 ChatGPT 侧栏打开。
 
 在 **账号与额度 → 授权** 打开内置登录页或系统浏览器，可从本机钥匙串复制密码和动态验证码。**代理管理 → 内核与节点** 可安装 Apple Silicon 版 Mihomo 和导入节点。**会话 → 自动换号续跑** 可指定备用账号和允许续跑的会话，默认关闭。
 
-请从[发布页](https://github.com/Saksk-IT/CodexDock/releases/latest)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md)。
+请从[发布页](https://github.com/Saksk-IT/CodexDock/releases/latest)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
 
 ## Windows 特色功能
 
@@ -60,7 +60,7 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 
 ## 开发与发布
 
-用 `.\test.ps1` 验证当前代码，`.\merge.ps1` 测试并合入本地 main。发布时可直接用 `.\release.ps1` 完成测试、合并、本机签名和 GitHub 发布。网络中断后用 `.\release.ps1 -Retry` 补传。
+用 `.\test.ps1` 验证当前代码，`.\merge.ps1` 测试并合入本地 main。发布时可直接用 `.\release.ps1` 完成测试、合并、本机签名和 GitHub 发布。Windows x64 和 Mac arm64 的安装包核对齐全后一起公开。网络中断后用 `.\release.ps1 -Retry` 补传。
 
 [本地开发](docs/开发流程.md) · [换机](docs/多端协作.md) · [密钥迁移与发布](docs/版本发布.md)
 
