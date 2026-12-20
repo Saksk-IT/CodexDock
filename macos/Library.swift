@@ -60,7 +60,8 @@ struct LibraryView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索账号或实例", text: $search).textFieldStyle(.plain)
+                    TextField("搜索账号", text: $search).textFieldStyle(.plain)
+                        .help("搜索名称、邮箱、标签、备注或绑定的实例")
                     if !search.isEmpty {
                         Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                             .foregroundStyle(.secondary).help("清除搜索")

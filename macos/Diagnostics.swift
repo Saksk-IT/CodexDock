@@ -5,6 +5,7 @@ import Foundation
 final class Journal: @unchecked Sendable {
     struct Event: Codable {
         let time: Date
+        let session: UUID?
         let operation, status: String
         let elapsedMs: Int?
         let reason: String?
@@ -41,6 +42,7 @@ final class Journal: @unchecked Sendable {
     ]
 
     private let queue = DispatchQueue(label: "CodexDock.diagnostics", qos: .utility)
+    private let session = UUID()
     private var events = [Event]()
     private var profiles = [UUID: Int]()
     private let directory: URL?
@@ -94,7 +96,7 @@ final class Journal: @unchecked Sendable {
         let id = profile.flatMap(UUID.init(uuidString:))
         queue.async {
             if let id, self.profiles[id] == nil { self.profiles[id] = self.profiles.count + 1 }
-            let event = Event(time: now, operation: Self.operation(operation),
+            let event = Event(time: now, session: self.session, operation: Self.operation(operation),
                               status: Self.statuses.contains(status) ? status : "warning",
                               elapsedMs: elapsed.map { Int(max(0, $0 * 1000)) }, reason: reason,
                               request: request, batch: batch, profile: id.flatMap { self.profiles[$0] })
@@ -116,6 +118,10 @@ final class Journal: @unchecked Sendable {
                 elapsed: ProcessInfo.processInfo.systemUptime - start)
             throw error
         }
+    }
+
+    func flush() {
+        queue.sync { if !events.isEmpty { save() } }
     }
 
     func snapshot() throws -> [[String: Any]] {

@@ -7,6 +7,8 @@ enum Entry {
         if CommandLine.arguments.dropFirst().elementsEqual(["--smoke-test"]) {
             // Exercise the same bundle-relative helper, decoder and view as a Finder launch.
             _ = NSApplication.shared
+            let appURL = Bundle.main.bundleURL
+            try MacUpdate.validate(appURL, version: Updates.version, key: MacUpdate.publicKey(in: appURL))
             let workspace = Workspace()
             workspace.state = try Runtime.read()
             workspace.selection = workspace.state?.instances.first?.id
@@ -61,7 +63,21 @@ enum Entry {
     }
 }
 
+// Closing the window leaves the menu bar app running. Quit handling must
+// outlive the dashboard, including when the user quits from the menu bar.
+@MainActor
+final class DockDelegate: NSObject, NSApplicationDelegate {
+    weak var workspace: Workspace?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let workspace { Updates.shared.install(automatic: true, workspace: workspace) }
+        ProxyEngine.shared.stop()
+        Journal.shared.flush()
+    }
+}
+
 struct DockApp: App {
+    @NSApplicationDelegateAdaptor(DockDelegate.self) private var delegate
     @StateObject private var workspace = Workspace()
     @State private var accessGuide = false
     @AppStorage("seenAccessGuide") private var seenAccessGuide = false
@@ -74,15 +90,17 @@ struct DockApp: App {
                 .task { await LayoutTest.run(workspace) }
                 #else
                 .onAppear {
+                    delegate.workspace = workspace
                     Journal.shared.add("startup")
+                    if let issue = UserDefaults.standard.string(forKey: "lastUpdateProblem") {
+                        workspace.notice = issue
+                        UserDefaults.standard.removeObject(forKey: "lastUpdateProblem")
+                    }
                     workspace.restoreHistory()
                     workspace.run()
                     if !seenAccessGuide { accessGuide = true }
                 }
                 .sheet(isPresented: $accessGuide, onDismiss: { seenAccessGuide = true }) { AccessGuide() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    ProxyEngine.shared.stop()
-                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     guard NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                     workspace.run()

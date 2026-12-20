@@ -26,7 +26,7 @@ struct ClientSettings: View {
         TabView {
             preferences.tabItem { Label("常规", systemImage: "gearshape") }
             refreshSettings.tabItem { Label("额度与提醒", systemImage: "gauge.with.dots.needle.50percent") }
-            UpdateSettings().tabItem { Label("关于与更新", systemImage: "info.circle") }
+            UpdateSettings(workspace: workspace).tabItem { Label("关于与更新", systemImage: "info.circle") }
         }.frame(width: 550, height: 535)
         .sheet(isPresented: $permissions) { AccessGuide() }
         .confirmationDialog("清除此 Mac 上的诊断日志？", isPresented: $confirmClear, titleVisibility: .visible) {

@@ -44,7 +44,7 @@ for key in CFBundleVersion CFBundleShortVersionString; do
     plutil -replace "$key" -string "$version" "$contents/Info.plist"
 done
 plutil -lint "$contents/Info.plist"
-cp LICENSE NOTICE.md "$contents/Resources/"
+cp LICENSE NOTICE.md assets/update.pub "$contents/Resources/"
 for size in 16 32 128 256 512; do
     icon="$stage/CodexDock.iconset/icon_${size}x${size}"
     sips -z "$size" "$size" assets/logo.png --out "$icon.png" >/dev/null

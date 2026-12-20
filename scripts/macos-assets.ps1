@@ -117,4 +117,18 @@ function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0) {
     }
     $Record | Add-Member -NotePropertyName macDigests -NotePropertyValue $identities -Force
     $assets
+    if ($Record.macSigned) {
+        $file = Join-Path $dir "CodexDock-macos-arm64-$($Record.version).zip.sig"
+        if (Test-Path -LiteralPath $file) {
+            if ((Get-Item -LiteralPath $file -Force).LinkType) { throw 'Mac 签名文件路径无效' }
+            Invoke-DockCargo run --locked --example publish '--' verify-mac $dir $Record.version
+        } else {
+            if ($Record.published) { throw '缺少原版 Mac 更新签名，请恢复签名存档' }
+            Invoke-DockCargo run --locked --example publish '--' sign-mac $dir $Record.version
+        }
+        $signature = Get-Item -LiteralPath $file
+        if ($signature.Length -ne 64 -or $signature.LinkType) { throw 'Mac ZIP 签名文件异常' }
+        [pscustomobject]@{Name=$signature.Name;Path=$signature.FullName;Size=$signature.Length
+            Digest='sha256:'+(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()}
+    }
 }

@@ -44,6 +44,9 @@ for ($try=1; ; $try++) {
     }
 }
 Test-DockPackage $dir $version
+if ($record.macSigned) {
+    Invoke-DockCargo run --locked --example publish '--' verify-mac $dir $version
+}
 $record.verified = $true
 Save-DockReceipt $record $Package
 Write-Host "公开下载及验签通过  $base/tag/$tag"

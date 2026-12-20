@@ -111,7 +111,8 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     if ($release) {
         if ($release.prerelease -or $release.tag_name -cne $tag -or
             ($release.draft -and $release.target_commitish -ne $sha)) { throw '已有草稿或版本的目标不一致' }
-        if (!$release.draft) { Assert-DockAssets $release $expected }
+        # Signed Mac releases are checked with their complete seven-file set below.
+        if (!$release.draft -and !$Record.macSigned) { Assert-DockAssets $release $expected }
     }
     if (!$release -or $release.draft) {
         $latest = Invoke-DockApi 'releases/latest' -AllowMissing
@@ -125,9 +126,9 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     Write-Host "GitHub main 和 $tag 已同步"
     # Resolve the exact main-push artifact *after* pushing. A retry uses the same
     # SHA, Windows signature and cached four files, even if the branch has moved.
-    if (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform) {
+    if (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform -or $Record.macSigned) {
         $mac = @(Get-DockReleaseMacAssets $Record 720)
-        if ($mac.Count -ne 4) { throw 'Mac 安装包不完整，未公开发布' }
+        if ($mac.Count -ne (4 + [int][bool]$Record.macSigned)) { throw 'Mac 安装包或更新签名不完整，未公开发布' }
         $expected += $mac
         $Record | Add-Member -NotePropertyName dualPlatform -NotePropertyValue $true -Force
         Save-DockReceipt $Record $Directory

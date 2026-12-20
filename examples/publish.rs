@@ -20,7 +20,6 @@ use manifest::TARGET;
 use manifest::{Manifest, MAX_MANIFEST};
 #[cfg(windows)]
 use protected::Protected;
-#[cfg(windows)]
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
 use std::io::Write;
@@ -176,6 +175,69 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     result
 }
 
+// Same public identity as the Windows updater, a separate target and a
+// detached 64-byte signature. The digest covers the exact uploaded ZIP.
+fn mac_message(version: &str, archive: &[u8]) -> Result<String> {
+    let parsed = semver::Version::parse(version)?;
+    ensure!(
+        parsed.pre.is_empty() && parsed.build.is_empty(),
+        "仅支持 Mac 正式版"
+    );
+    ensure!(
+        archive.starts_with(b"PK\x03\x04") && archive.len() <= 60 * 1024 * 1024,
+        "Mac ZIP 无效"
+    );
+    Ok(format!(
+        "CodexDock-macos-arm64\n{version}\n{}\n{:x}\n",
+        archive.len(),
+        Sha256::digest(archive)
+    ))
+}
+
+fn mac_signature(directory: &Path, version: &str, signer: Option<&Path>) -> Result<()> {
+    // Validate the version before constructing any file name from it.
+    semver::Version::parse(version)?;
+    let name = format!("CodexDock-macos-arm64-{version}.zip");
+    let archive = read_file(&directory.join(&name), 60 * 1024 * 1024)?;
+    let message = mac_message(version, &archive)?;
+    let path = directory.join(format!("{name}.sig"));
+    let public = fs::read_to_string(PUBLIC)?;
+    if let Some(private) = signer {
+        #[cfg(windows)]
+        if !path.try_exists()? {
+            let signing = SigningKey::from_bytes(&*backup::load(private, &public)?);
+            save_new(&path, &signing.sign(message.as_bytes()).to_bytes())?;
+        }
+        #[cfg(not(windows))]
+        let _ = private;
+    }
+    let key = VerifyingKey::try_from(STANDARD.decode(public.trim())?.as_slice())?;
+    let sig = Signature::from_slice(&read_file(&path, 64)?)?;
+    key.verify_strict(message.as_bytes(), &sig)?;
+    println!("Mac ZIP Ed25519 / SHA-256 OK  v{version}");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn mac_zip_binds_target_version_and_contents() -> Result<()> {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let message = mac_message("1.2.3", b"PK\x03\x04example")?;
+    let sig = signer.sign(message.as_bytes());
+    let key = signer.verifying_key();
+    key.verify_strict(message.as_bytes(), &sig)?;
+    for other in [
+        mac_message("1.2.4", b"PK\x03\x04example")?,
+        mac_message("1.2.3", b"PK\x03\x04changed")?,
+        message.replace("macos-arm64", "windows-x86_64"),
+    ] {
+        assert!(key.verify_strict(other.as_bytes(), &sig).is_err());
+    }
+    assert!(mac_message("1.2.3-rc.1", b"PK\x03\x04test").is_err());
+    assert!(mac_message("1.2.3", b"not-a-zip").is_err());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let action = args
@@ -186,6 +248,10 @@ fn main() -> Result<()> {
     let rest = args
         .map(|s| s.into_string().map_err(|_| anyhow::anyhow!("参数无效")))
         .collect::<Result<Vec<_>>>()?;
+    if action == "verify-mac" && rest.len() == 1 {
+        let dir = folder.ok_or_else(|| anyhow::anyhow!("缺少 Mac 目录"))?;
+        return mac_signature(&dir, &rest[0], None);
+    }
     if action == "verify" && (1..=2).contains(&rest.len()) {
         let dir = folder.ok_or_else(|| anyhow::anyhow!("缺少目录"))?;
         verify(
@@ -208,6 +274,9 @@ fn main() -> Result<()> {
             ("check-key", None, []) => {
                 backup::load(&key, &fs::read_to_string(PUBLIC)?)?;
                 return Ok(());
+            }
+            ("sign-mac", Some(path), [version]) => {
+                return mac_signature(&path, version, Some(&key))
             }
             ("publish", Some(path), [sha]) => return publish(&key, &path, sha),
             ("promote", Some(path), [version, sha]) => {

@@ -15,6 +15,7 @@ app="$sandbox/应用 目录/CodexDock.app"
 ui="$app/Contents/MacOS/CodexDock"
 runtime="$app/Contents/Helpers/codexdock"
 codesign --verify --strict --deep "$app"
+cmp "$(dirname "$0")/../assets/update.pub" "$app/Contents/Resources/update.pub"
 plutil -lint "$app/Contents/Info.plist"
 for exe in "$ui" "$runtime"; do
     file "$exe"

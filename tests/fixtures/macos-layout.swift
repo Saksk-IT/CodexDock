@@ -1,5 +1,6 @@
 // The layout host has its own bundle identifier and no account helper.
 import SwiftUI
+import CryptoKit
 
 // Get the real row bounds even when the List uses an AppKit cell host.
 struct SidebarProbe: NSViewRepresentable {
@@ -145,6 +146,70 @@ enum LayoutTest {
         }
         try archive.clear()
         guard try archive.read().isEmpty else { throw LaunchError(message: "未清除临时存档") }
+    }
+
+    static func verifyUpdater() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let signer = key.publicKey.rawRepresentation
+        let bytes = Data([80, 75, 3, 4, 12, 10, 54])
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let message = Data("CodexDock-macos-arm64\n1.2.3\n7\n\(hash)\n".utf8)
+        let signature = try key.signature(for: message)
+        func accepts(_ target: String = "1.2.3", _ current: String = "1.2.2", zip: Data? = nil,
+                     sig: Data? = nil, publicKey: Data? = nil) -> Bool {
+            let checksum = Data("\(hash)  CodexDock-macos-arm64-\(target).zip\n".utf8)
+            return (try? MacUpdate(version: target, current: current, zip: zip ?? bytes, checksum: checksum,
+                                   signature: sig ?? signature, key: publicKey ?? signer)) != nil
+        }
+        guard accepts(), !accepts("1.2.4"), !accepts("1.2.3","1.2.3"), !accepts("1.2.3","1.2.10"),
+              !accepts(zip: bytes + Data([0])), !accepts(sig: Data(repeating: 0, count: 64)),
+              !accepts(publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
+              !MacUpdate.validLocation(Bundle.main.bundleURL)
+        else { throw LaunchError(message: "更新签名、目标版本或安装目录校验异常") }
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let original = root.appendingPathComponent("original")
+        let staged = root.appendingPathComponent("staged")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: original, withIntermediateDirectories: true)
+        try fm.createDirectory(at: staged, withIntermediateDirectories: false)
+        try bytes.write(to: staged.appendingPathComponent("synthetic"))
+        try MacUpdate.exchange(original, staged)
+        guard fm.fileExists(atPath: original.appendingPathComponent("synthetic").path) else {
+            throw LaunchError(message: "更新交换失败")
+        }
+        try MacUpdate.exchange(original, staged)
+        guard fm.fileExists(atPath: staged.appendingPathComponent("synthetic").path) else {
+            throw LaunchError(message: "更新回滚失败")
+        }
+    }
+
+    static func verifyQueue(_ info: Account) async throws {
+        let runner = Workspace()
+        let items = (1...4).map { n in
+            Instance(id: "fake-\(n)", name: "测试 \(n)", project: nil, home: "/example",
+                     workdir: "/example", pid: nil, options: Options(), hasLogin: true, isAccount: true)
+        }
+        runner.state = Snapshot(instances: [], desktop: nil, desktopError: nil, cli: "/example",
+                                cliError: nil, models: [], efforts: [], library: items)
+        for item in items { runner.accounts[item.id] = info }
+        runner.enqueue(items, action: "test")
+        runner.enqueue(items, action: "test")
+        let pending = Array(runner.executing.values) + runner.batch
+        // Cancel on the same actor before yielding. This must never call the client.
+        runner.cancelQueue()
+        for item in items { runner.cancel(item.id) }
+        guard runner.executing.count == 3, pending.count == 4, Set(pending.map(\.runID)).count == 1,
+              Set(pending.map(\.ordinal)) == Set(0..<4) else {
+            throw LaunchError(message: "批次并发上限或去重异常")
+        }
+        for _ in 0..<50 where !runner.executing.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let groups = TestRun.collect(runner.activities, pending: [])
+        guard runner.jobs.isEmpty, runner.batch.isEmpty, groups.count == 1,
+              groups.first?.cancelled == 4, groups.first?.total == 4 else {
+            throw LaunchError(message: "批次取消记录不完整")
+        }
     }
 
     static func verifyRegression(_ workspace: Workspace, _ a: Instance, _ b: Instance) throws {
@@ -301,6 +366,8 @@ enum LayoutTest {
             workspace.accounts[spare.id] = Account(email: spare.name, plan: "Plus", workspace: nil, updated: now,
                 limits: limits, warning: nil, message: nil, reply: nil, daily: nil, binding: "proof")
             try verifyRegression(workspace, a, b)
+            try await verifyQueue(sample("a", limits))
+            try verifyUpdater()
             workspace.selection = a.id
             try await Task.sleep(for: .milliseconds(650))
             guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
@@ -367,7 +434,7 @@ enum LayoutTest {
             try await Task.sleep(for: .milliseconds(350))
             try capture(content, page: "test-runs")
             try await panel(AccessGuide(), page: "permissions", size: NSSize(width: 510, height: 510))
-            try await panel(UpdateSettings(), page: "about", size: NSSize(width: 550, height: 490))
+            try await panel(UpdateSettings(workspace: workspace), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
             try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 500, height: 474))
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",

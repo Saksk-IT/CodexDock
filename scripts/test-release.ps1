@@ -123,7 +123,7 @@ Write-Host 'PASS release retry, digest, size, incomplete uploads and immutable p
 # Simulate a successful publish with a lost HTTP response, then retry a public release.
 $server = @{release=$null;created=0;published=0;uploaded=0;ready=$false;interrupted=$false}
 $testRecord = [pscustomobject]@{
-    version='1.0.0';commit=('a'*40);previous='0.8.0';pushed=$false;published=$false
+    version='1.0.0';commit=('a'*40);previous='0.8.0';pushed=$false;published=$false;macSigned=$true
 }
 function Assert-DockOrigin {}
 function Sync-DockCommit {}
@@ -132,11 +132,11 @@ function Get-DockRelease { $server.release }
 function Get-DockAssets { $expected[0..1] }
 function Get-DockReleaseMacAssets {
     if (!$server.ready) { throw 'no Mac package' }
-    $fixtures[2..5]
+    $fixtures[2..6]
 }
 function Save-DockReceipt {}
 function Invoke-DockGit { 'Release notes' }
-$fixtures = @($expected) + @(foreach ($ext in 'dmg.sha256','dmg','zip.sha256','zip') {
+$fixtures = @($expected) + @(foreach ($ext in 'dmg.sha256','dmg','zip.sha256','zip','zip.sig') {
     $name = "CodexDock-macos-arm64-1.0.0.$ext"
     [pscustomobject]@{Name=$name;Path=$name;Size=12;Digest=('sha256:'+('b'*64))}
 })
@@ -159,7 +159,7 @@ function Invoke-DockApi([string]$Path,[string]$Method='GET',$Data,[string]$File,
             $server.release.assets += @{name=$asset.Name;state='uploaded';size=$asset.Size;digest=$asset.Digest}
         }
         'PATCH releases/4' {
-            if ($server.release.assets.Count -ne 6) { throw 'incomplete public release' }
+            if ($server.release.assets.Count -ne 7) { throw 'incomplete public release' }
             $server.published++
             $server.release.draft = $false
             throw 'lost response'
@@ -177,7 +177,7 @@ if (!$server.release.draft -or $server.published -or $server.release.assets.Coun
 Publish-DockGitHub 'fixture' $testRecord
 Publish-DockGitHub 'fixture' $testRecord
 if (!$testRecord.pushed -or !$testRecord.published -or $testRecord.previous -ne '0.9.0' -or
-    $server.created -ne 1 -or $server.published -ne 1 -or $server.uploaded -ne 6) {
+    $server.created -ne 1 -or $server.published -ne 1 -or $server.uploaded -ne 7) {
     throw 'Retry recreated a published release'
 }
 Write-Host 'PASS dual-platform draft, Mac interruption, previous version discovery and lost response retry'

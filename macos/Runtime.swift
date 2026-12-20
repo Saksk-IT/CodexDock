@@ -761,7 +761,7 @@ final class Workspace: ObservableObject {
             if let ticket, action == "account" && !ticket.automatic {
                 refreshSummary?.finish(failed: event.failed, cancelled: event.wasCancelled == true)
             }
-            if action != "account" || event.failed || ticket == nil { record(event) }
+            if action != "account" || event.failed || event.wasCancelled == true || ticket == nil { record(event) }
             else { Journal.shared.add(title, profile: id, batch: ticket?.runID) }
         }
         defer {
