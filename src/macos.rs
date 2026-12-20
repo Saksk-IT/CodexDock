@@ -424,8 +424,8 @@ pub(super) fn run() -> Result<()> {
                 return launch::terminal(&home, &cli, item.id, verb, thread, &item.options.proxy);
             }
             let options = item.options.clone();
-            let _lease = switch::cli_lock(&home)?;
-            let _thread_lock = thread
+            let lease = switch::cli_lock(&home)?;
+            let thread_lock = thread
                 .map(|id| switch::thread_lock(&home, id))
                 .transpose()?;
             drop(store);
@@ -456,6 +456,10 @@ pub(super) fn run() -> Result<()> {
             }
             if let Some(thread) = thread {
                 cmd.arg(thread.to_string());
+            }
+            lease.keep_for_exec()?;
+            if let Some(lock) = &thread_lock {
+                lock.keep_for_exec()?;
             }
             return Err(cmd.exec()).context("无法运行 Codex CLI");
         }

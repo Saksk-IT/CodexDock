@@ -24,56 +24,60 @@ fn lock_file(home: &Path, name: &str) -> Result<File> {
         .open(file)?)
 }
 
-// Release an exclusive lock explicitly. Closing the descriptor alone may leave
+// Release each lock explicitly. Closing the descriptor alone may leave
 // the lock alive until the last duplicate (e.g. a child between fork and exec)
-// is closed. Interactive clients intentionally keep their shared locks on exec.
-pub(super) struct Exclusive(File);
+// is closed. Successful exec replaces this process and never runs Drop.
+pub(super) struct Lease(File);
 
-impl Drop for Exclusive {
+impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
 }
 
-pub(super) fn job_lock(home: &Path) -> Result<Exclusive> {
+pub(super) fn job_lock(home: &Path) -> Result<Lease> {
     let file = lock_file(home, ".dock-job")?;
     file.try_lock().context("此实例已有后台操作，请稍后再试")?;
-    Ok(Exclusive(file))
+    Ok(Lease(file))
 }
 
 // Unlike the short-lived launcher, the interactive CLI runs after exec.
 // Keep just this descriptor open so switching waits for its actual lifetime.
-pub(super) fn cli_lock(home: &Path) -> Result<File> {
+pub(super) fn cli_lock(home: &Path) -> Result<Lease> {
     let file = lock_file(home, ".dock-client")?;
     file.try_lock_shared()
         .context("正在切换账号，暂时无法启动")?;
-    inherit(file)
+    Ok(Lease(file))
 }
 
-pub(super) fn thread_lock(home: &Path, id: Uuid) -> Result<File> {
+pub(super) fn thread_lock(home: &Path, id: Uuid) -> Result<Lease> {
     let file = lock_file(home, &format!(".dock-thread-{id}"))?;
     file.try_lock().context("此会话已在本机终端打开")?;
-    inherit(file)
+    Ok(Lease(file))
 }
 
-fn inherit(file: File) -> Result<File> {
-    // SAFETY: file owns this valid descriptor. F_SETFD only changes descriptor flags.
-    let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) };
-    if status < 0 {
-        return Err(std::io::Error::last_os_error().into());
+impl Lease {
+    // Only the final interactive client should inherit these descriptors.
+    // Session checks and helper subprocesses must still use close-on-exec.
+    pub(super) fn keep_for_exec(&self) -> Result<()> {
+        // SAFETY: the lease owns a live descriptor. Only change the descriptor flags.
+        let status = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETFD, 0) };
+        if status < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
     }
-    Ok(file)
 }
 
 // The slow LaunchServices handshake must not hold the global instance store.
 // Reserve just this profile until its process is visible or the launch fails.
-pub(super) fn desktop_lock(home: &Path) -> Result<Exclusive> {
+pub(super) fn desktop_lock(home: &Path) -> Result<Lease> {
     let file = lock_file(home, ".dock-launch")?;
     file.try_lock().context("此实例的桌面版正在启动，请稍候")?;
-    Ok(Exclusive(file))
+    Ok(Lease(file))
 }
 
-pub(super) fn idle(home: &Path) -> Result<[Exclusive; 3]> {
+pub(super) fn idle(home: &Path) -> Result<[Lease; 3]> {
     let desktop = desktop_lock(home)?;
     let job = job_lock(home)?;
     let client = lock_file(home, ".dock-client")?;
@@ -86,7 +90,7 @@ pub(super) fn idle(home: &Path) -> Result<[Exclusive; 3]> {
             "请先完整退出桌面实例和 Skydive"
         );
     }
-    Ok([desktop, job, Exclusive(client)])
+    Ok([desktop, job, Lease(client)])
 }
 
 fn move_login(from: &Path, to: &Path) -> Result<()> {
@@ -220,6 +224,26 @@ pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Resu
 mod tests {
     use super::*;
     use crate::macos::tests::Sandbox;
+
+    #[test]
+    fn client_and_session_leases_release_even_if_a_child_holds_a_duplicate() -> Result<()> {
+        let home = Sandbox::new();
+        let id = Uuid::new_v4();
+        let first = cli_lock(&home.0)?;
+        let second = cli_lock(&home.0)?;
+        let session = thread_lock(&home.0, id)?;
+        let _dup_client = first.0.try_clone()?;
+        let _dup_session = session.0.try_clone()?;
+        assert!(idle(&home.0).is_err());
+        assert!(thread_lock(&home.0, id).is_err());
+        drop(first);
+        assert!(idle(&home.0).is_err());
+        drop(second);
+        drop(session);
+        let _free = idle(&home.0)?;
+        let _resumed = thread_lock(&home.0, id)?;
+        Ok(())
+    }
 
     #[test]
     fn completed_job_releases_its_lock_even_with_a_duplicate_descriptor() -> Result<()> {
