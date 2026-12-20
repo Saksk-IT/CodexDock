@@ -14,7 +14,16 @@ enum Entry {
             let settings = NSHostingView(rootView: ClientSettings(workspace: workspace))
             let unsafeURL = Data(#"{"browser":"https://chatgpt.com.example.invalid/login"}"#.utf8)
             let safeURL = Data(#"{"browser":"https://auth.openai.com/"}"#.utf8)
-            guard (try? Runtime.loginURL(unsafeURL)) == nil, (try? Runtime.loginURL(safeURL)) != nil,
+            let feed = Data("""
+                [{"tag_name":"v20.0.0","prerelease":false,"draft":false,"assets":[{"name":"CodexDock.exe"}]},
+                 {"tag_name":"v19.0.0","prerelease":true,"draft":false,"assets":[]},
+                 {"tag_name":"v1.10.0","prerelease":false,"draft":false,"assets":[{"name":"CodexDock-macos-arm64-1.10.0.zip"},{"name":"CodexDock-macos-arm64-1.10.0.zip.sha256"}]}]
+                """.utf8)
+            guard try Release.latest(feed)?.version == "1.10.0",
+                  Dashboard.columnWidth(300, available: 800) == 220,
+                  Dashboard.columnWidth(224.2, available: 940) == 224,
+                  Dashboard.columnWidth(130, available: 940) == 184,
+                  (try? Runtime.loginURL(unsafeURL)) == nil, (try? Runtime.loginURL(safeURL)) != nil,
                   view.fittingSize.width > 0, settings.fittingSize.height > 0 else {
                 throw LaunchError(message: "工作台或客户端设置布局失败")
             }
@@ -46,6 +55,7 @@ struct DockApp: App {
         Window("CodexDock", id: "workspace") {
             Dashboard(workspace: workspace)
                 #if LAYOUT_TEST
+                .preferredColorScheme(workspace.selection == "library" ? .dark : .light)
                 .task { await LayoutTest.run(workspace) }
                 #else
                 .onAppear { workspace.run() }
@@ -56,6 +66,16 @@ struct DockApp: App {
         }
         .defaultSize(width: 1000, height: 700)
         .windowToolbarStyle(.unified)
+        .commands {
+            CommandMenu("工作台") {
+                Button("账号库") { workspace.selection = "library" }.keyboardShortcut("1")
+                Button("代理管理") { workspace.selection = "routes" }.keyboardShortcut("2")
+                Button("任务记录") { workspace.selection = "activities" }.keyboardShortcut("3")
+                Divider()
+                Button("刷新全部额度") { workspace.enqueue(workspace.active) }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+            }
+        }
         Settings { ClientSettings(workspace: workspace) }
         MenuBarExtra(isInserted: $showMenuBar) {
             DockMenu(workspace: workspace)
@@ -68,17 +88,45 @@ struct DockApp: App {
 struct Dashboard: View {
     @ObservedObject var workspace: Workspace
     @State private var editor: Draft?
+    @ObservedObject private var updates = Updates.shared
 
     @AppStorage("showSidebar") private var showSidebar = true
+    @AppStorage("sidebarWidth") private var sidebarWidth = 220.0
+    @GestureState private var drag = 0.0
+
+    static func columnWidth(_ preferred: Double, available: Double) -> Double {
+        min(max(preferred.rounded(), 184), max(184, min(300, available - 580)))
+    }
+
+    private func separator(available: Double) -> some View {
+        Divider().overlay {
+            Color.clear.frame(width: 8).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($drag) { gesture, value, _ in value = gesture.translation.width }
+                    .onEnded { gesture in
+                        let width = Self.columnWidth(sidebarWidth, available: available)
+                        sidebarWidth = Self.columnWidth(width + gesture.translation.width, available: available)
+                    })
+                .onTapGesture(count: 2) { sidebarWidth = 220 }
+                .onHover { over in
+                    if over { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+        }.zIndex(1)
+    }
 
     var body: some View {
-        // One window-wide toolbar and one split divider. A separate titlebar
-        // separator can drift from the sidebar when resizing or changing scale.
-        HSplitView {
-            if showSidebar {
-                sidebar.frame(minWidth: 184, idealWidth: 224, maxWidth: 300)
+        // Only this divider draws the sidebar seam. Detail views cannot move
+        // it when their content or intrinsic widths change.
+        GeometryReader { geometry in
+            let available = geometry.size.width
+            let width = Self.columnWidth(sidebarWidth, available: available)
+            HStack(spacing: 0) {
+                if showSidebar {
+                    sidebar.frame(width: Self.columnWidth(width + drag, available: available))
+                    separator(available: available)
+                }
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            detail.frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 800, minHeight: 540)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -98,8 +146,22 @@ struct Dashboard: View {
                 }.keyboardShortcut("s", modifiers: [.control, .command])
             }
             ToolbarItemGroup {
+                if !showSidebar {
+                    Menu {
+                        Button("账号库") { workspace.selection = "library" }
+                        Button("代理管理") { workspace.selection = "routes" }
+                        Button("任务记录") { workspace.selection = "activities" }
+                        Divider()
+                        ForEach(workspace.active) { item in
+                            Button(item.name) { workspace.selection = item.id }
+                        }
+                        Button("新建实例…") { editor = Draft() }
+                    } label: { Label("切换页面", systemImage: "rectangle.stack") }
+                }
                 if workspace.busy || !workspace.jobs.isEmpty { ProgressView().controlSize(.small) }
-                SettingsLink { Label("设置", systemImage: "gearshape") }
+                SettingsLink {
+                    Label(updates.tag == nil ? "设置" : "有新版本", systemImage: updates.tag == nil ? "gearshape" : "arrow.down.circle.fill")
+                }
                 Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r").disabled(workspace.busy)
             }
@@ -117,13 +179,20 @@ struct Dashboard: View {
         )) { Button("好", role: .cancel) {} } message: { Text(workspace.error ?? "") }
     }
 
+    private func navigationItem(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).imageScale(.large).frame(width: 18)
+            Text(title)
+        }.padding(.vertical, 4)
+    }
+
     private var sidebar: some View {
         VStack(spacing: 0) {
             List(selection: $workspace.selection) {
                 Section("工作台") {
-                    Label("账号库", systemImage: "person.2").tag("library")
-                    Label("代理管理", systemImage: "network").tag("routes")
-                    Label("任务记录", systemImage: "clock.arrow.circlepath").tag("activities")
+                    navigationItem("账号库", symbol: "person.2").tag("library")
+                    navigationItem("代理管理", symbol: "network").tag("routes")
+                    navigationItem("任务记录", symbol: "clock.arrow.circlepath").tag("activities")
                         .badge(workspace.jobs.count + workspace.batch.count)
                 }
                 Section("我的实例") {
@@ -155,11 +224,11 @@ struct Dashboard: View {
             Divider()
             HStack {
                 Button { editor = Draft() } label: {
-                    Label("新建实例", systemImage: "plus.circle")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    navigationItem("新建实例", symbol: "plus.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).keyboardShortcut("n")
-                .padding(16).disabled(workspace.busy)
+                .padding(.horizontal, 16).padding(.vertical, 10).disabled(workspace.busy)
             }
         }
     }
@@ -238,7 +307,7 @@ private struct InstanceView: View {
                 }
             }
         }
-        .padding(24).frame(maxWidth: 920, maxHeight: .infinity, alignment: .topLeading)
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(workspace.busy)
     }
 

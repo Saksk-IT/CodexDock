@@ -10,6 +10,13 @@ struct ClientSettings: View {
     @AppStorage("refreshMinutes") private var refreshMinutes = 0
 
     var body: some View {
+        TabView {
+            preferences.tabItem { Label("常规", systemImage: "gearshape") }
+            UpdateSettings().tabItem { Label("关于与更新", systemImage: "info.circle") }
+        }.frame(width: 550, height: 535)
+    }
+
+    private var preferences: some View {
         Form {
             Section("常规") {
                 Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
@@ -35,7 +42,6 @@ struct ClientSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 490)
         .onChange(of: desktop) { workspace.run() }
         .onChange(of: cli) { workspace.run() }
         .disabled(workspace.busy)

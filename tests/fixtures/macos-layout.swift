@@ -29,7 +29,8 @@ enum LayoutTest {
                                                ("library", 0, 800, 540), ("routes", 0, 940, 620)] {
                 workspace.selection = ["paths","account"].contains(page) ? a.id : page
                 workspace.detailTab = tab
-                window.appearance = NSAppearance(named: page == "library" ? .darkAqua : .aqua)
+                NSApp.appearance = NSAppearance(named: page == "library" ? .darkAqua : .aqua)
+                window.appearance = NSApp.appearance
                 window.setContentSize(NSSize(width: width, height: height))
                 try await Task.sleep(for: .milliseconds(420))
                 guard var view = window.contentView else { throw LaunchError(message: "窗口内容为空") }

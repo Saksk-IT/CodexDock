@@ -273,8 +273,9 @@ final class Workspace: ObservableObject {
     }
 
     func refreshIfDue() {
+        Updates.shared.check(automatic: true)
         let minutes = UserDefaults.standard.integer(forKey: "refreshMinutes")
-        guard minutes > 0, state?.cli != nil, Date().timeIntervalSince(lastRefresh) >= Double(minutes * 60) else { return }
+        guard (1...1440).contains(minutes), state?.cli != nil, Date().timeIntervalSince(lastRefresh) >= Double(minutes * 60) else { return }
         lastRefresh = Date()
         enqueue(active.filter(\.hasLogin))
     }
