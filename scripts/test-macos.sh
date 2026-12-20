@@ -14,6 +14,17 @@ ditto -x -k "$1" "$sandbox/应用 目录"
 app="$sandbox/应用 目录/CodexDock.app"
 ui="$app/Contents/MacOS/CodexDock"
 runtime="$app/Contents/Helpers/codexdock"
+python3 - "$1" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for item in archive.infolist():
+        if not item.filename.startswith("CodexDock.app/"):
+            continue
+        mode = item.external_attr >> 16
+        required = 0o555 if item.is_dir() or item.filename.endswith(("/MacOS/CodexDock", "/Helpers/codexdock")) else 0o444
+        if mode & required != required or mode & 0o022:
+            raise SystemExit(f"Unexpected app permissions {mode:o} on {item.filename}")
+PY
 codesign --verify --strict --deep "$app"
 cmp "$(dirname "$0")/../assets/update.pub" "$app/Contents/Resources/update.pub"
 plutil -lint "$app/Contents/Info.plist"

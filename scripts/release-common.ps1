@@ -136,7 +136,7 @@ function Read-DockReceipt([string]$Directory, [switch]$MacOnly) {
     if ($toml -cnotcontains ('version = "'+$record.version+'"')) { throw '发布记录与源码版本不同' }
     if ([bool]$record.macOnly -ne [bool]$MacOnly) { throw '请核对发布记录与 -MacOnly 参数' }
     if ($MacOnly) {
-        if (!$record.macDigests -or !$record.macSigned -or
+        if (!$record.built -or !$record.macDigests -or ($record.local -and !$record.macSigned) -or
             (Invoke-DockGit log -1 --format=%B $record.commit) -cnotcontains '[skip ci]') {
             throw '缺少本机 Mac 构建摘要、签名要求或跳过 CI 的提交标记'
         }

@@ -29,6 +29,9 @@ esac
 mkdir -p dist "$CARGO_TARGET_DIR"
 stage=$(mktemp -d "$CARGO_TARGET_DIR/codexdock-mac.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+# The staging directory stays private. The app itself must work for any
+# local user after installation, including when the builder uses umask 077.
+umask 022
 app="$stage/CodexDock.app"
 contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Helpers,Resources} "$stage/CodexDock.iconset"
@@ -66,7 +69,11 @@ if $distribution; then
     xcrun stapler validate "$app"
     spctl --assess --type execute --verbose "$app"
 fi
-ditto -c -k --keepParent "$app" "$stage/$archive"
+if $distribution; then
+    ditto -c -k --keepParent "$app" "$stage/$archive"
+else
+    ditto -c -k --keepParent --norsrc --noextattr --noacl "$app" "$stage/$archive"
+fi
 bash scripts/test-macos.sh "$stage/$archive"
 # Both formats carry the same signed bundle. No installer scripts are needed.
 disk="CodexDock-macos-arm64-$version.dmg"

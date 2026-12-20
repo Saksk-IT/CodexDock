@@ -118,12 +118,12 @@ function Get-DockMacAssets([string]$Directory,[string]$Version,[switch]$RequireK
 
 function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0,[string]$LocalDirectory) {
     if ($Record.macOnly) {
-        if (!$LocalDirectory -or !$Record.macDigests -or !$Record.macSigned) { throw '缺少本机 Mac 签名包目录或摘要' }
+        if (!$LocalDirectory -or !$Record.macDigests) { throw '缺少本机 Mac 签名包目录或摘要' }
         $dir = $LocalDirectory
     } else {
         $dir = Get-DockMacBuild $Record.version $Record.commit $WaitSeconds
     }
-    $assets = @(Get-DockMacAssets $dir $Record.version -RequireKey:([bool]$Record.macSigned))
+    $assets = @(Get-DockMacAssets $dir $Record.version -RequireKey:($Record.macOnly -or $Record.macSigned))
     if ($assets.Count -ne 4) { throw 'Mac 安装包不完整' }
     $identities = ($assets.Digest -join ',')
     if ($Record.macDigests -and $Record.macDigests -cne $identities) {
@@ -131,13 +131,13 @@ function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0,[string]$LocalDire
     }
     $Record | Add-Member -NotePropertyName macDigests -NotePropertyValue $identities -Force
     $assets
-    if ($Record.macSigned) {
+    if ($Record.macOnly -or $Record.macSigned) {
         $file = Join-Path $dir "CodexDock-macos-arm64-$($Record.version).zip.sig"
         if (Test-Path -LiteralPath $file) {
             if ((Get-Item -LiteralPath $file -Force).LinkType) { throw 'Mac 签名文件路径无效' }
             Invoke-DockCargo run --locked --example publish '--' verify-mac $dir $Record.version
         } else {
-            if ($Record.published -or ($Record.macOnly -and $Record.local)) { throw '缺少原版 Mac 更新签名，请恢复签名存档' }
+            if ($Record.published -or $Record.macOnly) { throw '缺少原版 Mac 更新签名，请恢复签名存档' }
             Invoke-DockCargo run --locked --example publish '--' sign-mac $dir $Record.version
         }
         $signature = Get-Item -LiteralPath $file

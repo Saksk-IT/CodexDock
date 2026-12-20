@@ -29,7 +29,7 @@ function New-DockMacPackage([string]$Requested) {
     if (!$prior -or [version]$prior -ge [version]$version) { throw '无法确定 Mac 上一版' }
     $files = @(Get-DockMacAssets "$DockRoot/dist" $version -RequireKey)
     $record = [pscustomobject]@{version=$version;commit=$sha;previous=$prior;built=$true;local=$false
-        pushed=$false;published=$false;verified=$false;upgraded=$false;macOnly=$true;macSigned=$true
+        pushed=$false;published=$false;verified=$false;upgraded=$false;macOnly=$true;macSigned=$false
         macDigests=($files.Digest -join ',');windowsDigest=$null}
     $root = Join-Path (Get-DockReleaseRoot) 'versions'
     [IO.Directory]::CreateDirectory($root) | Out-Null
@@ -63,6 +63,7 @@ function Publish-DockLocalMac([string]$Directory,$Record) {
     }
     $signed = @(Get-DockReleaseMacAssets $Record -LocalDirectory $Directory)
     if ($signed.Count -ne 5) { throw 'Mac 签名包不完整' }
+    $Record.macSigned = $true
     if (!(Get-DockLocalTag $version)) { Invoke-DockGit -c tag.gpgSign=false tag "v$version" $Record.commit }
     if ((Invoke-DockGit rev-parse "refs/tags/v$version") -cne $Record.commit) { throw 'Mac 发布标签冲突' }
     $Record.local = $true
