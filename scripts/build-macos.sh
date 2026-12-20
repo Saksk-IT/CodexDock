@@ -68,5 +68,39 @@ if $distribution; then
 fi
 ditto -c -k --keepParent "$app" "$stage/$archive"
 bash scripts/test-macos.sh "$stage/$archive"
-mv -f "$stage/$archive" "dist/$archive"
-(cd dist && shasum -a 256 "$archive" | tee "$archive.sha256")
+# Both formats carry the same signed bundle. No installer scripts are needed.
+disk="CodexDock-macos-arm64-$version.dmg"
+mkdir "$stage/volume"
+ditto "$app" "$stage/volume/CodexDock.app"
+ln -s /Applications "$stage/volume/Applications"
+hdiutil create -quiet -volname CodexDock -srcfolder "$stage/volume" -fs HFS+ -format UDZO "$stage/$disk"
+if $distribution; then
+    codesign --force --sign "$MACOS_SIGN_IDENTITY" --timestamp "$stage/$disk"
+    codesign --verify --strict "$stage/$disk"
+    xcrun notarytool submit "$stage/$disk" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$stage/$disk"
+    xcrun stapler validate "$stage/$disk"
+    spctl --assess --type open --context context:primary-signature --verbose "$stage/$disk"
+fi
+hdiutil verify "$stage/$disk"
+(
+    # A failed detach must never make the volume part of staging cleanup.
+    mountpoint=$(mktemp -d "${TMPDIR:-/tmp}/codexdock-volume.XXXXXXXX")
+    trap 'hdiutil detach -quiet "$mountpoint" && rmdir "$mountpoint"' EXIT
+    hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$stage/$disk"
+    [[ "$(readlink "$mountpoint/Applications")" == /Applications ]]
+    codesign --verify --strict --deep "$mountpoint/CodexDock.app"
+    for binary in MacOS/CodexDock Helpers/codexdock; do
+        cmp "$contents/$binary" "$mountpoint/CodexDock.app/Contents/$binary"
+    done
+    mkdir -p "$stage/mount-check"
+    HOME="$stage/mount-check" "$mountpoint/CodexDock.app/Contents/MacOS/CodexDock" --smoke-test | grep -F 'CodexDock UI OK (0)'
+    hdiutil detach -quiet "$mountpoint"
+    trap - EXIT
+    if [[ -d "$mountpoint" ]]; then rmdir "$mountpoint"; fi
+)
+for product in "$archive" "$disk"; do
+    (cd "$stage" && shasum -a 256 "$product" | tee "$product.sha256")
+    mv -f "$stage/$product" "$stage/$product.sha256" dist/
+done
+(cd dist && shasum -a 256 -c "$archive.sha256" "$disk.sha256")

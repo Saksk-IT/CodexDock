@@ -24,10 +24,21 @@ fn lock_file(home: &Path, name: &str) -> Result<File> {
         .open(file)?)
 }
 
-pub(super) fn job_lock(home: &Path) -> Result<File> {
+// Release an exclusive lock explicitly. Closing the descriptor alone may leave
+// the lock alive until the last duplicate (e.g. a child between fork and exec)
+// is closed. Interactive clients intentionally keep their shared locks on exec.
+pub(super) struct Exclusive(File);
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn job_lock(home: &Path) -> Result<Exclusive> {
     let file = lock_file(home, ".dock-job")?;
     file.try_lock().context("此实例已有后台操作，请稍后再试")?;
-    Ok(file)
+    Ok(Exclusive(file))
 }
 
 // Unlike the short-lived launcher, the interactive CLI runs after exec.
@@ -59,7 +70,7 @@ pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Resu
         guards.push(job_lock(&home)?);
         let client = lock_file(&home, ".dock-client")?;
         client.try_lock().context("请先退出两个实例的终端客户端")?;
-        guards.push(client);
+        guards.push(Exclusive(client));
         // Electron's singleton may be a dangling link. Do not use exists().
         for marker in ["SingletonLock", "SingletonSocket"] {
             ensure!(
@@ -89,4 +100,26 @@ pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Resu
             .context("文件系统无法原子交换登录，已保留原文件");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::macos::tests::Sandbox;
+
+    #[test]
+    fn completed_job_releases_its_lock_even_with_a_duplicate_descriptor() -> Result<()> {
+        let home = Sandbox::new();
+        for _ in 0..20 {
+            let held = job_lock(&home.0)?;
+            let duplicate = held.0.try_clone()?;
+            assert!(job_lock(&home.0).is_err());
+            drop(held);
+            let next = job_lock(&home.0)?;
+            drop(duplicate);
+            assert!(job_lock(&home.0).is_err());
+            drop(next);
+        }
+        Ok(())
+    }
 }

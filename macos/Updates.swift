@@ -11,9 +11,11 @@ struct Release: Decodable {
 
     var supportsMac: Bool {
         guard !prerelease && !draft, version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return false }
-        let archive = "CodexDock-macos-arm64-\(version).zip"
         let names = Set(assets.map(\.name))
-        return names.contains(archive) && names.contains(archive + ".sha256")
+        return ["dmg", "zip"].contains { suffix in
+            let archive = "CodexDock-macos-arm64-\(version).\(suffix)"
+            return names.contains(archive) && names.contains(archive + ".sha256")
+        }
     }
 
     static func latest(_ data: Data) throws -> Release? {
