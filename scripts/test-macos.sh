@@ -71,6 +71,19 @@ printf '{"id":"%s"}' "$thread" | "$runtime" turns "$b" | python3 -c 'import json
 data=sys.stdin.read()
 assert "private-field" not in data and [m["text"] for m in json.loads(data)["turns"][0]["messages"]]==["hello","hi"]'
 export FIXTURE_CWD="$project"
+python3 - "$runtime" "$b" "$thread" "$project" <<'PY'
+import json, subprocess, sys
+exe, instance, thread, project = sys.argv[1:]
+def inspect(items):
+    return subprocess.run([exe, "inspect", instance], input=json.dumps({"items":items}),
+                          text=True, capture_output=True, timeout=10)
+ok = {"id":thread,"cwd":project}
+rows = json.loads(inspect([ok, {"id":"10000000-0000-4000-8000-000000000002"}]).stdout)
+assert rows[0]["reason"] is None and rows[0]["cwd"] == project
+assert rows[1]["reason"] and rows[1]["cwd"] is None
+assert inspect([ok,ok]).returncode != 0
+assert json.loads(inspect([dict(ok,cwd="/moved")]).stdout)[0]["reason"]
+PY
 EXPECTED_DIR="$project" "$runtime" resume "$b" "$thread" | grep -q resume-ok
 "$runtime" resume-here "$b" "$thread" | grep -q resume-ok
 if "$runtime" resume "$b" 10000000-0000-4000-8000-000000000002 2>/dev/null; then

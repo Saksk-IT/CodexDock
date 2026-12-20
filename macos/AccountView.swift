@@ -205,15 +205,21 @@ struct AccountView: View {
     }
 }
 
-private struct SwitchView: View {
+struct SwitchView: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
+    var resume: Session?
     @Environment(\.dismiss) private var dismiss
     @State private var choice: String?
     @State private var accepted = false
 
     private var available: [Instance] {
-        workspace.active.filter { $0.id != item.id && workspace.canSwap($0) }.sorted {
+        workspace.active.filter { other in
+            guard other.id != item.id, workspace.canSwap(other) else { return false }
+            if resume == nil { return true }
+            guard let limits = workspace.accounts[other.id]?.limits else { return false }
+            return limits.allowed != false && limits.short != 0 && limits.week != 0
+        }.sorted {
             let a = workspace.accounts[$0.id]?.limits
             let b = workspace.accounts[$1.id]?.limits
             return min(a?.short ?? 100, a?.week ?? 100) > min(b?.short ?? 100, b?.week ?? 100)
@@ -224,6 +230,10 @@ private struct SwitchView: View {
         let selected = available.first { $0.id == choice }
         VStack(alignment: .leading, spacing: 16) {
             Text("互换本机登录").font(.title2.bold())
+            if let resume {
+                Text("核对新身份后，将在终端恢复“\(resume.title)”。不会自动发送提示词。")
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
             Text("\(item.name)  ·  \(workspace.accounts[item.id]?.email ?? "请先刷新")").lineLimit(1)
             Text("请先退出两边的桌面版、Skydive 和终端。只显示 10 分钟内已验证、使用文件登录且未标记降智的空闲实例。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -250,10 +260,10 @@ private struct SwitchView: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("确认互换") {
+                Button(resume == nil ? "确认互换" : "确认互换并恢复") {
                     guard let selected else { return }
                     dismiss()
-                    workspace.swap(item, selected)
+                    workspace.swap(item, selected, resume: resume)
                 }.disabled(!accepted || selected == nil || !workspace.canSwap(item) || workspace.busy)
             }
         }.padding(24).frame(width: 550)

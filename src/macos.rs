@@ -5,6 +5,7 @@ mod launch;
 #[path = "launch/profile.rs"]
 mod profile;
 mod records;
+mod recovery;
 mod service;
 mod settings;
 #[path = "launch/skydive.rs"]
@@ -195,7 +196,8 @@ pub(super) fn run() -> Result<()> {
                 json!({"message":format!("{status}，耗时 {} 毫秒", start.elapsed().as_millis())})
             );
         }
-        action @ ("account" | "threads" | "turns" | "test" | "wake" | "redeem" | "authorize")
+        action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
+        | "authorize")
             if args.len() == 2 =>
         {
             let item = store.get(id(&args[1])?)?;
@@ -256,6 +258,9 @@ pub(super) fn run() -> Result<()> {
             }
             let options = item.options.clone();
             let _lease = switch::cli_lock(&home)?;
+            let _thread_lock = thread
+                .map(|id| switch::thread_lock(&home, id))
+                .transpose()?;
             drop(store);
             if let Some(id) = thread {
                 let info = service::run("thread", &cli, &home, options.clone(), json!({"id":id}))?;

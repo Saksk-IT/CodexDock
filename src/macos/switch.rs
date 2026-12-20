@@ -47,6 +47,16 @@ pub(super) fn cli_lock(home: &Path) -> Result<File> {
     let file = lock_file(home, ".dock-client")?;
     file.try_lock_shared()
         .context("正在切换账号，暂时无法启动")?;
+    inherit(file)
+}
+
+pub(super) fn thread_lock(home: &Path, id: Uuid) -> Result<File> {
+    let file = lock_file(home, &format!(".dock-thread-{id}"))?;
+    file.try_lock().context("此会话已在本机终端打开")?;
+    inherit(file)
+}
+
+fn inherit(file: File) -> Result<File> {
     // SAFETY: file owns this valid descriptor. F_SETFD only changes descriptor flags.
     let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) };
     if status < 0 {

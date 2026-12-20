@@ -375,16 +375,69 @@ final class Workspace: ObservableObject {
             jobs[item.id] == nil && !batch.contains(where: { $0.id == item.id }) && Date().timeIntervalSince1970 - info.updated < 600
     }
 
-    func swap(_ first: Instance, _ second: Instance) {
-        guard canSwap(first), canSwap(second),
+    func swap(_ first: Instance, _ second: Instance, resume: Session? = nil) {
+        guard !busy, canSwap(first), canSwap(second),
               let a = accounts[first.id]?.binding, let b = accounts[second.id]?.binding else {
             error = "请先关闭两个客户端并刷新两边的账号。"
             return
         }
         do {
             let input = try JSONEncoder().encode(["first": a, "second": b])
+            if let resume, let target = accounts[second.id] {
+                Task { await exchangeAndResume(first, second, input: input, target: target, session: resume) }
+                return
+            }
             run(["swap", first.id, second.id], input: input)
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func exchangeAndResume(_ first: Instance, _ second: Instance, input: Data, target: Account, session: Session) async {
+        guard !busy, canSwap(first), canSwap(second) else { error = "请先完成其他任务再互换账号。"; return }
+        busy = true
+        var exchanged = false
+        defer {
+            busy = false
+            if exchanged { enqueue([first, second]) }
+        }
+        let id = first.id
+        do {
+            var selected = ["id": session.id]
+            selected["cwd"] = session.cwd
+            let payload = try JSONEncoder().encode(["items": [selected]])
+            let before = try await Task.detached {
+                try Runtime.inspectOne(instance: id, session: session.id, input: payload)
+            }.value
+            guard canSwap(first), canSwap(second) else { throw LaunchError(message: "请重新核对两个账号。") }
+            _ = try await Task.detached {
+                try Runtime.call(["swap", id, second.id], input: input)
+            }.value
+            exchanged = true
+            for key in [id, second.id] {
+                accounts[key] = nil
+                issues[key] = nil
+                refresh.finish(key)
+                low.remove(key)
+            }
+            let expected = target.identity
+            try await Task.detached {
+                let result = try Runtime.call(["account", id])
+                let info = try JSONDecoder().decode(Account.self, from: result)
+                guard info.identity == expected, info.binding != nil, let limits = info.limits,
+                      limits.allowed != false, limits.week != 0, limits.short != 0 else {
+                    throw LaunchError(message: "新账号身份或可用额度未通过核对。")
+                }
+                let after = try Runtime.inspectOne(instance: id, session: session.id, input: payload)
+                guard before == after else { throw LaunchError(message: "项目目录已发生变化。") }
+                _ = try Runtime.call(["terminal-resume", id, session.id])
+            }.value
+            let message = "登录已互换并核对，已请求终端恢复原会话。"
+            notice = message
+            record(Activity(name: first.name, title: "互换并恢复", message: message))
+        } catch {
+            let message = (exchanged ? "登录已经互换，会话未打开。请核对两边的账号。" : "未互换登录。") + error.localizedDescription
+            self.error = message
+            record(Activity(name: first.name, title: "互换并恢复", message: message, failed: true))
+        }
     }
 
     func configure(_ draft: Draft, completion: ((String?) -> Void)? = nil) {

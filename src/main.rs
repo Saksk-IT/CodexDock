@@ -6,6 +6,7 @@ mod macos;
 #[cfg(all(test, windows))]
 mod macos {
     mod records;
+    mod recovery;
     mod settings;
 }
 

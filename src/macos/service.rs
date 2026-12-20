@@ -354,7 +354,11 @@ pub(super) fn run(
     options: Options,
     input: Value,
 ) -> Result<Value> {
-    let _guard = super::switch::job_lock(home)?;
+    // A terminal holds both its shared client lock and a per-thread lock.
+    // Its read-only launch check must not block a sibling opening another project.
+    let _guard = (action != "thread")
+        .then(|| super::switch::job_lock(home))
+        .transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -371,6 +375,23 @@ pub(super) fn run(
             timeout(Duration::from_secs(300), client.login())
                 .await
                 .context("授权超时，请重试")??;
+        }
+        if action == "inspect" {
+            let targets = super::recovery::selection(&input)?;
+            return timeout(limit, async {
+                let mut rows = Vec::new();
+                let mut dirs = std::collections::HashSet::new();
+                for target in targets {
+                    let current = client.thread(target.id).await.unwrap_or(Value::Null);
+                    let available = super::switch::thread_lock(home, target.id).is_ok();
+                    rows.push(super::recovery::assess(
+                        &target, &current, available, &mut dirs,
+                    ));
+                }
+                Ok(json!(rows))
+            })
+            .await
+            .context("检查会话超时，请减少本次选择")?;
         }
         if action == "threads" {
             return timeout(limit, client.sessions(input["cursor"].as_str()))

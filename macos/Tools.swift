@@ -9,6 +9,20 @@ struct SessionView: View {
     @State private var query = ""
     @State private var loading = false
     @State private var error: String?
+    @State private var marked: Set<String> = []
+    @State private var review = false
+    @State private var targets: [Session] = []
+    @State private var switching: Session?
+    @State private var status = 0
+
+    private var matching: [Session] {
+        (page?.threads ?? []).filter { row in
+            if status == 1 && row.status != "active" { return false }
+            if status == 2 && row.status == "active" { return false }
+            return query.isEmpty || row.title.localizedCaseInsensitiveContains(query) ||
+                (row.cwd ?? "").localizedCaseInsensitiveContains(query)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -17,14 +31,33 @@ struct SessionView: View {
                 Button("重新载入") { Task { await load() } }.disabled(loading)
                 Button("终端选择…") { workspace.run(["terminal-resume", item.id]) }
             }
-            if loading { ProgressView().controlSize(.small) }
+            HStack {
+                Picker("会话状态", selection: $status) {
+                    Text("全部会话").tag(0)
+                    Text("进行中").tag(1)
+                    Text("其他会话").tag(2)
+                }.labelsHidden().frame(width: 120)
+                Button(marked.isEmpty ? "选前 12 条" : "取消选择") {
+                    marked = marked.isEmpty ? Set(matching.filter { $0.status != "active" }.prefix(12).map(\.id)) : []
+                }.disabled(matching.isEmpty)
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+                Button("检查并恢复（\(marked.count)）") {
+                    targets = matching.filter { marked.contains($0.id) }
+                    review = true
+                }.disabled(marked.isEmpty || loading)
+            }
             if let error { Text(error).foregroundStyle(.secondary) }
             List {
-                ForEach((page?.threads ?? []).filter { row in
-                    query.isEmpty || row.title.localizedCaseInsensitiveContains(query) ||
-                        (row.cwd ?? "").localizedCaseInsensitiveContains(query)
-                }) { row in
+                ForEach(matching) { row in
                     HStack {
+                        Toggle(row.title, isOn: Binding(
+                            get: { marked.contains(row.id) },
+                            set: { on in
+                                if on { marked.insert(row.id) } else { marked.remove(row.id) }
+                            }
+                        )).labelsHidden().toggleStyle(.checkbox)
+                            .disabled(row.status == "active" || (marked.count >= 12 && !marked.contains(row.id)))
                         VStack(alignment: .leading, spacing: 6) {
                             Text(row.title).font(.headline).lineLimit(2).help(row.title)
                             if let path = row.cwd {
@@ -41,6 +74,8 @@ struct SessionView: View {
                         Menu("恢复") {
                             Button("在原项目恢复") { workspace.run(["terminal-resume", item.id, row.id]) }
                             Button("在当前实例项目恢复") { workspace.run(["terminal-resume-here", item.id, row.id]) }
+                            Divider()
+                            Button("互换账号并在原项目恢复…") { switching = row }
                         }.fixedSize().disabled(row.status == "active")
                     }.padding(.vertical, 6)
                 }
@@ -50,6 +85,14 @@ struct SessionView: View {
             } else if page?.threads.isEmpty == true { Text("这个实例还没有可恢复的会话。").foregroundStyle(.secondary) }
         }
         .task { await load() }
+        .onChange(of: query) { marked.removeAll() }
+        .onChange(of: status) { marked.removeAll() }
+        .sheet(isPresented: $review, onDismiss: { marked.removeAll() }) {
+            RecoveryReview(workspace: workspace, item: item, sessions: targets)
+        }
+        .sheet(item: $switching) { selected in
+            SwitchView(workspace: workspace, item: item, resume: selected)
+        }
         .sheet(item: $reading) { selected in
             TranscriptView(item: item, session: selected)
         }
@@ -69,6 +112,7 @@ struct SessionView: View {
             var seen = Set<String>()
             let old = cursor == nil ? [] : (page?.threads ?? [])
             next.threads = (old + next.threads).filter { seen.insert($0.id).inserted }
+            if cursor == nil { marked.removeAll() }
             page = next
         } catch { self.error = error.localizedDescription }
     }
