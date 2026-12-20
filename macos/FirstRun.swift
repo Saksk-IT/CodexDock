@@ -34,9 +34,10 @@ struct AccessGuide: View {
                     }
                     Text("需要低额度提醒时开启。在“额度与提醒”中选择通知阈值。")
                     Divider()
-                    Label("自动化与 App 管理", systemImage: "lock.shield").font(.headline)
-                    Text("启动终端无需预先授权控制其他 App。若终端、ChatGPT 或 Skydive 发起请求，请核对请求方和用途。替换应用时系统可能另行确认。")
+                    Label("定位窗口与 App 管理", systemImage: "lock.shield").font(.headline)
+                    Text("定位窗口时，允许“辅助功能”可帮助恢复最小化的窗口。系统可能在重开窗口或升级时询问自动化或 App 管理权限。")
                     HStack {
+                        Button("辅助功能") { open("com.apple.preference.security?Privacy_Accessibility") }
                         Button("自动化设置") { open("com.apple.preference.security?Privacy_Automation") }
                         Button("App 管理设置") { open("com.apple.preference.security?Privacy_AppBundles") }
                     }

@@ -46,6 +46,9 @@ struct DesktopClients: Decodable, Equatable {
         guard includes(latest) else { throw LaunchError(message: "实例在确认后重新启动，请重新选择。") }
         let companions = try latest.skydive.map { try Self.resolve($0, bundle: bundle, companion: true) }
         let main = try latest.desktop.map { try Self.resolve($0, bundle: bundle, companion: false) }
+        guard latest.includes(try await Self.inspect(id)) else {
+            throw LaunchError(message: "实例进程已变化，未退出新进程。")
+        }
         // Resolve *all* handles first. Ask Skydive to save its state while its
         // parent settings channel still exists, then close the selected desktop.
         if !companions.isEmpty {

@@ -474,7 +474,7 @@ private struct InstanceView: View {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("使用 Skydive").font(.headline)
-                        Text("在此实例的 ChatGPT 侧栏底部打开 Skydive。切换实例前先退出原窗口的 Skydive。需要 macOS 26 或更高版本及可用账号。")
+                        Text("在此实例的 ChatGPT 侧栏底部打开 Skydive。在此实例换号、退出或重启时，会一并关闭已确认归属的 Skydive。需要 macOS 26 或更高版本及可用账号。")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Link("查看 OpenAI 使用说明", destination: URL(string: "https://help.openai.com/en/articles/20001745")!)
                     }

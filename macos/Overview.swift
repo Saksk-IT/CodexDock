@@ -141,41 +141,41 @@ struct InstanceOverview: View {
         let status = workspace.quotaStatus(item)
         return GroupBox {
             VStack(spacing: 10) {
-            HStack(spacing: 14) {
-                Button { workspace.selection = item.id } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                        Text(info?.email ?? linked?.email ?? linked?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
-                            .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                            .help(info?.email ?? linked?.name ?? "")
-                        HStack(spacing: 5) {
-                            Circle().fill(item.pid == nil ? Color.secondary : Color.green).frame(width: 7, height: 7)
-                            Text(item.pid == nil ? "已停止" : "运行中")
-                            if !status.isEmpty && status != "未绑定" { Text("· " + status).lineLimit(1) }
-                        }.font(.callout)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("查看实例详情")
-                if let limits = info?.limits { QuotaPair(limits: limits) }
-            }
-            Divider()
-            HStack(spacing: 8) {
-                Button(item.pid == nil ? "启动桌面版" : "定位窗口") { workspace.openDesktop(item) }
-                    .disabled(workspace.state?.desktop == nil || workspace.launching.contains(item.id))
-                Button(item.accountId == nil ? "选择账号…" : "切换账号…") { binding = item }
-                    .disabled(!workspace.readyForSwitch(item))
-                if item.hasLogin {
-                    Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
+                HStack(spacing: 14) {
+                    Button { workspace.selection = item.id } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                            Text(info?.email ?? linked?.email ?? linked?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
+                                .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                                .help(info?.email ?? linked?.name ?? "")
+                            HStack(spacing: 5) {
+                                Circle().fill(item.pid == nil ? Color.secondary : Color.green).frame(width: 7, height: 7)
+                                Text(item.pid == nil ? "已停止" : "运行中")
+                                if !status.isEmpty && status != "未绑定" { Text("· " + status).lineLimit(1) }
+                            }.font(.callout)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("查看实例详情")
+                    if let limits = info?.limits { QuotaPair(limits: limits) }
                 }
-                Spacer(minLength: 0)
-                if item.pid != nil { DesktopControls(workspace: workspace, item: item) }
-            }.disabled(workspace.busy)
-            if let operation = workspace.desktopProgress[item.id] {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text(operation.rawValue).font(.callout)
-                    Spacer()
+                Divider()
+                HStack(spacing: 8) {
+                    Button(item.pid == nil ? "启动桌面版" : "定位窗口") { workspace.openDesktop(item) }
+                        .disabled(workspace.state?.desktop == nil || workspace.launching.contains(item.id))
+                    Button(item.accountId == nil ? "选择账号…" : "切换账号…") { binding = item }
+                        .disabled(!workspace.readyForSwitch(item))
+                    if item.hasLogin {
+                        Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
+                    }
+                    Spacer(minLength: 0)
+                    if item.pid != nil { DesktopControls(workspace: workspace, item: item) }
+                }.disabled(workspace.busy)
+                if let operation = workspace.desktopProgress[item.id] {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(operation.rawValue).font(.callout)
+                        Spacer()
+                    }
                 }
-            }
             }.padding(8)
         }
     }

@@ -352,6 +352,67 @@ enum LayoutTest {
         try capture(content, page: page)
     }
 
+    static func verifySwitcher(_ workspace: Workspace, live: Instance, idle: Instance, linked: Instance, spare: Instance) async throws {
+        let previous = workspace.state, accounts = workspace.accounts
+        defer { workspace.state = previous; workspace.accounts = accounts }
+        let size = NSSize(width: 684, height: 504)
+        let now = Date().timeIntervalSince1970
+        let scope = DesktopClients(desktop: .init(pid: 1234, started: 100), skydive: [.init(pid: 4567, started: 101)])
+        let reused = DesktopClients(desktop: .init(pid: 1234, started: 102), skydive: [])
+        let foreign = DesktopClients(desktop: nil, skydive: [.init(pid: 4568, started: 101)])
+        let request = SwitchRequest(target: live, account: spare, clients: scope, bundle: previous?.desktop, restart: true)
+        guard var snapshot = previous, scope.matches(live), !scope.matches(idle),
+              scope.includes(DesktopClients(desktop: nil, skydive: scope.skydive)),
+              !scope.includes(foreign), !scope.includes(reused), !reused.matches(live),
+              workspace.readyForSwitch(live), workspace.readyForSwitch(idle),
+              (try? request.resolve(in: snapshot)) != nil else { throw LaunchError(message: "运行中切换或进程归属检查失败") }
+        snapshot.library[1].ownerId = idle.id
+        guard (try? request.resolve(in: snapshot)) == nil else { throw LaunchError(message: "误用已绑定账号") }
+
+        func candidate(_ id: String, _ name: String, _ h: Double, _ w: Double, flagged: Bool = false,
+                       age: Double = 20, reset: Double = 6800, login: Bool = true) -> Instance {
+            let email = id + "@example.invalid"
+            let item = Instance(id: id, name: name, project: nil, home: "/" + id, workdir: "/" + id, pid: nil,
+                                options: Options(group: "设计", tags: ["测试"], flagged: flagged), hasLogin: login,
+                                isAccount: true, email: email, binding: login ? id : nil)
+            let quota = Limits(short: h, week: w, shortReset: now + reset, weekReset: now + 283400,
+                               allowed: true, credits: nil, expiry: nil)
+            workspace.accounts[id] = Account(email: email, plan: "Plus", workspace: nil, updated: now - age, limits: quota,
+                warning: nil, message: nil, reply: nil, daily: nil, binding: id, loginKey: id)
+            return item
+        }
+        let first = candidate("primary", "项目协作", 90, 78)
+        let next = candidate("work", "日常开发", 78, 98)
+        let flagged = candidate("review", "复核账号", 100, 100, flagged: true)
+        let old = candidate("stale", "上次使用", 97, 98, age: 601)
+        let spent = candidate("zero", "今日已用尽", 0, 87)
+        let reset = candidate("reset", "等待刷新", 99, 99, reset: -1)
+        let threshold = candidate("threshold", "周额度偏低", 100, 10)
+        let unauthorized = candidate("missing", "未登录", 100, 100, login: false)
+        workspace.state?.library = [linked, spare, flagged, next, old, spent, reset, threshold, first, unauthorized]
+        let rows = workspace.choices(for: live, rule: SwitchRule(), now: Date())
+        let fit = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.fit) })
+        guard rows.prefix(3).map(\.id) == [first.id, next.id, spare.id], rows[0].matches("测试"),
+              fit[linked.id] == nil, fit[flagged.id] == .flagged, fit[old.id] == .manual, fit[reset.id] == .manual,
+              fit[threshold.id] == .manual, fit[spent.id] == .spent, fit[unauthorized.id] == .unavailable,
+              !rows.contains(where: { ($0.id == spent.id || $0.id == unauthorized.id) && $0.selectable }),
+              !workspace.choices(for: live, rule: SwitchRule(short: 90), now: Date()).contains(where: { $0.fit == .ready })
+        else { throw LaunchError(message: "推荐排序、阈值、授权或过期状态异常") }
+        workspace.jobs[first.id] = "任务中"
+        let best = workspace.choices(for: live, rule: SwitchRule(), now: Date()).first?.id
+        workspace.jobs[first.id] = nil
+        guard best == next.id else { throw LaunchError(message: "任务中的账号不能被推荐") }
+        try await panel(BindingSheet(workspace: workspace, unit: live), page: "switch", size: size)
+        try await panel(BindingSheet(workspace: workspace, unit: idle), page: "bind", size: size)
+        try await panel(BindingSheet(workspace: workspace, account: spare), page: "choose-instance", size: size)
+        workspace.state?.library = [linked, flagged, candidate("secondary", "备用账号", 95, 81, flagged: true)]
+        let manual = workspace.choices(for: live, rule: SwitchRule(), now: Date())
+        guard manual.count == 2, manual.allSatisfy({ $0.fit == .flagged && $0.selectable }) else {
+            throw LaunchError(message: "全部标记降智时仍错误推荐")
+        }
+        try await panel(BindingSheet(workspace: workspace, unit: live), page: "switch-flagged", size: size)
+    }
+
     static func run(_ workspace: Workspace) async {
         do {
             guard !Updates.version.isEmpty,
@@ -364,7 +425,7 @@ enum LayoutTest {
             let app = "/Applications/ChatGPT.app"
             let a = Instance(id: "a", name: "codex", project: nil, home: base + "47a67bc0-cc00-4000-8000-bc30f7000000",
                 workdir: "/Applications", pid: 1234, options: Options(group: "开发", tags: ["工作"]), hasLogin: true,
-                accountId: "first", binding: "proof")
+                accountId: "first", binding: "proof", started: 100)
             let b = Instance(id: "b", name: "文档项目", project: nil, home: base + "b",
                 workdir: "/Applications", pid: nil, options: Options(flagged: true), hasLogin: false)
             let waiting = Session(id: "1", title: "", cwd: nil, status: "active", updated: nil, waiting: true)
@@ -493,7 +554,7 @@ enum LayoutTest {
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",
                             size: NSSize(width: 470, height: 365))
             try await panel(AccountEditor(draft: .account(), workspace: workspace), page: "new-account", size: NSSize(width: 500, height: 418))
-            try await panel(BindingSheet(workspace: workspace, unit: b), page: "bind", size: NSSize(width: 560, height: 480))
+            try await verifySwitcher(workspace, live: a, idle: b, linked: linked, spare: spare)
             try await panel(AccountDetails(workspace: workspace, id: linked.id), page: "account-details", size: NSSize(width: 570, height: 524))
             try await panel(BatchEditor(workspace: workspace, items: [linked, spare], saved: {}), page: "batch",
                             size: NSSize(width: 460, height: 250))
