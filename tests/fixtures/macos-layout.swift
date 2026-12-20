@@ -363,6 +363,7 @@ enum LayoutTest {
         for args in [["--minimize", "--refuse-quit"], []] {
             let config = NSWorkspace.OpenConfiguration()
             config.createsNewApplicationInstance = true
+            config.activates = false
             config.arguments = args
             let app = try await NSWorkspace.shared.openApplication(at: fixture, configuration: config)
             guard app.bundleIdentifier == identifier, app.bundleURL?.standardizedFileURL == fixture.standardizedFileURL,
@@ -376,7 +377,12 @@ enum LayoutTest {
         }
         NSApp.activate()
         try await Task.sleep(for: .milliseconds(250))
-        try await InstanceWindow.locate(first)
+        do {
+            try await InstanceWindow.locate(first)
+        } catch {
+            print("Window test failed. Active \(first.isActive), visible \(InstanceWindow.visible(first.processIdentifier)), hidden \(first.isHidden), peer active \(second.isActive)")
+            throw error
+        }
         guard first.isActive, !second.isActive, InstanceWindow.visible(first.processIdentifier) else {
             throw LaunchError(message: "定位到了另一个实例")
         }

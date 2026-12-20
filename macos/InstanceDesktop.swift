@@ -112,6 +112,7 @@ enum InstanceWindow {
         guard AXIsProcessTrusted() else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.6)
+        _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement] else { return false }
@@ -120,8 +121,9 @@ enum InstanceWindow {
             var minimized: CFTypeRef?
             if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
                (minimized as? Bool) == true {
-                _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success else { continue }
             }
+            _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
             if AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success { return true }
         }
         return false
@@ -136,7 +138,16 @@ enum InstanceWindow {
         try await Task.sleep(for: .milliseconds(180))
         guard !app.isTerminated else { throw LaunchError(message: "原窗口已经退出。") }
         if app.isActive && visible(pid) { return }
-        if !restore(pid) && !visible(pid) && !app.isTerminated {
+        if restore(pid) {
+            // Raising a window can succeed before the Dock animation completes.
+            // Verify visibility even on AX success and retry via reopen if needed.
+            for _ in 0..<6 {
+                try await Task.sleep(for: .milliseconds(100))
+                if app.isTerminated { throw LaunchError(message: "原窗口已经退出。") }
+                if app.isActive && visible(pid) { return }
+            }
+        }
+        if !visible(pid) && !app.isTerminated {
             // Equivalent to a Dock reopen, but addressed to this one process.
             let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
                 eventID: AEEventID(kAEReopenApplication),
@@ -145,10 +156,17 @@ enum InstanceWindow {
             _ = try? event.sendEvent(options: [.noReply], timeout: 1)
         }
         _ = app.activate(options: [.activateAllWindows])
-        for _ in 0..<14 {
+        for tick in 0..<20 {
             try await Task.sleep(for: .milliseconds(120))
             if app.isTerminated { break }
             if app.isActive && visible(pid) { return }
+            if tick == 6 {
+                _ = restore(pid)
+                _ = app.activate(options: [.activateAllWindows])
+            }
+        }
+        if visible(pid) {
+            throw LaunchError(message: "已找到此实例的窗口，但未能将它切到前台。请回到工作台再点一次定位窗口。")
         }
         throw LaunchError(message: AXIsProcessTrusted()
             ? "没有找到此实例的可见窗口，请检查桌面版是否仍在启动，或重启此实例。"

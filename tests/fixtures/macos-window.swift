@@ -23,6 +23,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
 
 let app = NSApplication.shared
 let delegate = WindowDelegate()
+_ = app.setActivationPolicy(.regular)
 app.delegate = delegate
 DispatchQueue.main.asyncAfter(deadline: .now() + 35) { exit(0) }
 app.run()
