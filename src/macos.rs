@@ -80,7 +80,7 @@ fn verified_cli(search: &Search) -> Result<PathBuf> {
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID | terminal UUID | terminal-resume UUID [THREAD] | terminal-login UUID | terminal-logout UUID | configure | account UUID | threads UUID | check-proxy UUID | import | contacts | export", env!("CARGO_PKG_VERSION"));
+        println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID [THREAD] | terminal UUID | terminal-resume UUID [THREAD] | terminal-resume-here UUID THREAD | terminal-login UUID | terminal-logout UUID | configure | batch | account UUID | threads UUID | inspect UUID | check-proxy UUID [client|task] | proxy-ip UUID [client|task] | import | contacts | export", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let user = env::home_dir().context("找不到 macOS 用户主目录")?;
@@ -232,6 +232,7 @@ pub(super) fn run() -> Result<()> {
                 ) && args.len() == 3) =>
         {
             let item = store.get(id(&args[1])?)?;
+            ensure!(!item.options.archived, "请先在账号库恢复已归档的实例");
             let verb = action
                 .strip_prefix("terminal-")
                 .unwrap_or(if action == "terminal" { "cli" } else { action });
@@ -244,13 +245,11 @@ pub(super) fn run() -> Result<()> {
                     store.prepare(item)?
                 };
             if action == "desktop" {
-                return launch::desktop(
-                    &search.desktop()?,
-                    &home,
-                    &work,
-                    item.project.is_some(),
-                    &item.options.proxy,
-                );
+                let _launch = switch::desktop_lock(&home)?;
+                let project = item.project.is_some();
+                let proxy = item.options.proxy.clone();
+                drop(store);
+                return launch::desktop(&search.desktop()?, &home, &work, project, &proxy);
             }
             let cli = verified_cli(&search)?;
             if action.starts_with("terminal") {

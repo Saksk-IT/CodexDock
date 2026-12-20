@@ -136,6 +136,14 @@ impl Store {
         options: Options,
     ) -> Result<Uuid> {
         let options = options.validated()?;
+        let archived = match id {
+            Some(id) => self.get(id)?.options.archived,
+            None => false,
+        };
+        ensure!(
+            options.archived == archived,
+            "归档状态已变化，请刷新账号库后重试"
+        );
         let name = name.trim();
         ensure!(
             !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control),

@@ -65,7 +65,16 @@ fn inherit(file: File) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn idle(home: &Path) -> Result<[Exclusive; 2]> {
+// The slow LaunchServices handshake must not hold the global instance store.
+// Reserve just this profile until its process is visible or the launch fails.
+pub(super) fn desktop_lock(home: &Path) -> Result<Exclusive> {
+    let file = lock_file(home, ".dock-launch")?;
+    file.try_lock().context("此实例的桌面版正在启动，请稍候")?;
+    Ok(Exclusive(file))
+}
+
+pub(super) fn idle(home: &Path) -> Result<[Exclusive; 3]> {
+    let desktop = desktop_lock(home)?;
     let job = job_lock(home)?;
     let client = lock_file(home, ".dock-client")?;
     client.try_lock().context("请先退出所选实例的终端客户端")?;
@@ -77,7 +86,7 @@ pub(super) fn idle(home: &Path) -> Result<[Exclusive; 2]> {
             "请先完整退出桌面实例和 Skydive"
         );
     }
-    Ok([job, Exclusive(client)])
+    Ok([desktop, job, Exclusive(client)])
 }
 
 pub(super) fn swap(store: &Store, a: Uuid, b: Uuid, expected: [&str; 2]) -> Result<()> {

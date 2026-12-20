@@ -214,6 +214,8 @@ final class Workspace: ObservableObject {
         didSet { if oldValue != selection { detailTab = 0 } }
     }
     @Published var busy = false
+    @Published private(set) var launching = Set<String>()
+    private var reloadPending = false
     @Published var error: String?
     @Published var notice: String?
     @Published var accounts: [String: Account] = [:]
@@ -245,7 +247,13 @@ final class Workspace: ObservableObject {
     private var draining = false
     private var controls: [String: JobControl] = [:]
 
+    func cancelQueue() {
+        for task in batch where task.automatic { refresh.postpone(task.id) }
+        batch.removeAll()
+    }
+
     func cancel(_ id: String) {
+        if batch.contains(where: { $0.id == id && $0.automatic }) { refresh.postpone(id) }
         batch.removeAll { $0.id == id }
         if controls[id] != nil { cancelled.insert(id) }
         controls[id]?.cancel()
@@ -299,9 +307,19 @@ final class Workspace: ObservableObject {
         }
     }
 
+    private func finishOperation() {
+        busy = false
+        if reloadPending {
+            reloadPending = false
+            run()
+        }
+    }
+
     func run(_ arguments: [String] = [], input: Data? = nil, completion: ((String?) -> Void)? = nil) {
         guard !busy else {
-            if !arguments.isEmpty {
+            if arguments.isEmpty {
+                reloadPending = true
+            } else {
                 let message = "上一项操作尚未完成，请稍后重试。"
                 if let completion { completion(message) } else { error = message }
             }
@@ -309,7 +327,7 @@ final class Workspace: ObservableObject {
         }
         busy = true
         Task {
-            defer { busy = false }
+            defer { finishOperation() }
             do {
                 let (result, snapshot) = try await Task.detached(priority: .userInitiated) {
                     let result = arguments.isEmpty ? Data() : try Runtime.call(arguments, input: input)
@@ -351,7 +369,7 @@ final class Workspace: ObservableObject {
                     selection = active.first?.id ?? (snapshot.instances.isEmpty ? nil : "library")
                 }
                 for item in snapshot.instances {
-                    if item.hasLogin && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == false {
+                    if item.hasLogin && accounts[item.id] == nil && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == false {
                         refresh.finish(item.id, now: .distantPast)
                     }
                     if !item.hasLogin && previous?.instances.first(where: { $0.id == item.id })?.hasLogin == true {
@@ -370,8 +388,9 @@ final class Workspace: ObservableObject {
     }
 
     func canSwap(_ item: Instance) -> Bool {
-        guard let info = accounts[item.id], info.binding != nil, info.limits != nil else { return false }
-        return !item.options.archived && !item.options.flagged && item.hasLogin && item.pid == nil &&
+        guard !launching.contains(item.id), let current = state?.instances.first(where: { $0.id == item.id }),
+              let info = accounts[item.id], info.binding != nil, info.limits != nil else { return false }
+        return !current.options.archived && !current.options.flagged && current.hasLogin && current.pid == nil &&
             jobs[item.id] == nil && !batch.contains(where: { $0.id == item.id }) && Date().timeIntervalSince1970 - info.updated < 600
     }
 
@@ -396,7 +415,7 @@ final class Workspace: ObservableObject {
         busy = true
         var exchanged = false
         defer {
-            busy = false
+            finishOperation()
             if exchanged { enqueue([first, second]) }
         }
         let id = first.id
@@ -450,7 +469,7 @@ final class Workspace: ObservableObject {
     func change(_ items: [Instance], action: String, value: String = "", completion: ((String?) -> Void)? = nil) {
         do {
             if action == "archive", items.contains(where: { item in
-                item.pid != nil || jobs[item.id] != nil || batch.contains(where: { $0.id == item.id })
+                item.pid != nil || launching.contains(item.id) || jobs[item.id] != nil || batch.contains(where: { $0.id == item.id })
             }) { throw LaunchError(message: "有实例仍在运行或排队，请先完成任务并退出客户端。") }
             let fields: [String: Any] = ["ids": items.map(\.id), "action": action, "value": value]
             run(["batch"], input: try JSONSerialization.data(withJSONObject: fields), completion: completion)
@@ -573,15 +592,34 @@ final class Workspace: ObservableObject {
 
     enum DesktopAction { case show, quit, restart }
 
+    private func launchDesktop(_ item: Instance) {
+        let id = item.id
+        guard !item.options.archived, launching.insert(id).inserted else { return }
+        Task {
+            defer {
+                launching.remove(id)
+                run()
+            }
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try Runtime.call(["desktop", id])
+                }.value
+            } catch {
+                record(Activity(name: item.name, title: "启动桌面版", message: error.localizedDescription, failed: true))
+                self.error = "\(item.name) 启动失败。\(error.localizedDescription)"
+            }
+        }
+    }
+
     func openDesktop(_ item: Instance, action: DesktopAction = .show) {
+        guard !busy, !launching.contains(item.id) else { return }
         guard let pid = item.pid else {
-            if action == .show { run(["desktop", item.id]) }
+            if action == .show { launchDesktop(item) }
             return
         }
-        guard !busy else { return }
         busy = true
         Task {
-            defer { busy = false }
+            defer { finishOperation() }
             do {
                 let snapshot = try await Task.detached { try Runtime.read() }.value
                 state = snapshot
@@ -604,10 +642,7 @@ final class Workspace: ObservableObject {
                               !current.options.archived, current.pid == nil, state?.desktop == snapshot.desktop else {
                             throw LaunchError(message: "实例或客户端已变化，请刷新后手动启动。")
                         }
-                        state = try await Task.detached(priority: .userInitiated) {
-                            _ = try Runtime.call(["desktop", item.id])
-                            return try Runtime.read()
-                        }.value
+                        launchDesktop(current)
                     }
                 } else if !app.activate(options: [.activateAllWindows]) {
                     throw LaunchError(message: "无法显示此窗口，请刷新后重试。")

@@ -8,6 +8,7 @@ struct RefreshPlan {
     }
 
     private var completed = [String: Date]()
+    private var postponed = [String: Date]()
     private(set) var failures: [String: Failure] = [:]
     private let preferences: UserDefaults
 
@@ -35,6 +36,7 @@ struct RefreshPlan {
     func due(_ item: Instance, now: Date = Date()) -> Bool {
         let seconds = interval(item)
         guard seconds > 0, !item.options.archived else { return false }
+        if let skipped = postponed[item.id], now.timeIntervalSince(skipped) < seconds { return false }
         if let failure = failures[item.id] {
             guard let retry = failure.retry else { return false }
             if preferences.bool(forKey: "retryQuota") { return retry <= now }
@@ -42,7 +44,12 @@ struct RefreshPlan {
         return now.timeIntervalSince(completed[item.id] ?? .distantPast) >= seconds
     }
 
+    mutating func postpone(_ id: String, now: Date = Date()) {
+        postponed[id] = now
+    }
+
     mutating func finish(_ id: String, failed: Bool = false, loginRequired: Bool = false, now: Date = Date()) {
+        postponed[id] = nil
         completed[id] = now
         if failed {
             let delays = [60.0, 300, 900, 1800]

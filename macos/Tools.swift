@@ -243,7 +243,7 @@ struct ActivitiesView: View {
                 }.labelsHidden().frame(width: 116)
             }
             if !workspace.batch.isEmpty {
-                Button("取消排队的 \(workspace.batch.count) 个任务") { workspace.batch.removeAll() }
+                Button("取消排队的 \(workspace.batch.count) 个任务") { workspace.cancelQueue() }
             }
             List {
                 ForEach(workspace.batch) { task in
@@ -335,7 +335,7 @@ struct DockMenu: View {
                 Button("查看会话") { workspace.selection = item.id; workspace.detailTab = 1; show() }
                 Button(item.pid == nil ? "启动桌面版" : "显示桌面窗口") {
                     workspace.openDesktop(item)
-                }.disabled(workspace.state?.desktop == nil || workspace.busy)
+                }.disabled(workspace.state?.desktop == nil || workspace.busy || workspace.launching.contains(item.id))
                 Button("打开 CLI") { workspace.run(["terminal", item.id]) }
                     .disabled(workspace.state?.cli == nil || workspace.busy)
                 Button("刷新额度") { workspace.enqueue([item]) }.disabled(workspace.jobs[item.id] != nil)

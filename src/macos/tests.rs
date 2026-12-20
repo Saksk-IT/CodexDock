@@ -269,7 +269,16 @@ fn batch_changes_are_atomic_and_archive_checks_client_locks() -> Result<()> {
     assert!(store.change(&req, &ids).is_err());
     assert!(!store.get(first)?.options.archived);
     drop(lease);
+    let home = store.prepare_home(second)?;
+    let launching = switch::desktop_lock(&home)?;
+    assert!(switch::desktop_lock(&home).is_err());
+    assert!(switch::desktop_lock(&store.prepare_home(first)?).is_ok());
+    assert!(store.change(&req, &ids).is_err());
+    assert!(!store.get(first)?.options.archived);
+    let stale = store.get(first)?.options.clone();
+    drop(launching);
     store.change(&req, &ids)?;
+    assert!(store.configure(Some(first), "stale", None, stale).is_err());
     drop(store);
     let store = Store::open(&tmp.0)?;
     for id in ids {

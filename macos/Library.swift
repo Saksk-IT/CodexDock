@@ -17,8 +17,9 @@ struct LibraryView: View {
     private var rows: [Instance] {
         let matching = (workspace.state?.instances ?? []).filter { item in
             let info = workspace.accounts[item.id]
-            let terms = [item.name, item.options.group, item.options.note, info?.email ?? "",
-                         info?.plan ?? "", info?.workspace ?? ""] + item.options.tags
+            var terms: [String] = [item.name, item.options.group, item.options.note]
+            terms += [info?.email ?? "", info?.plan ?? "", info?.workspace ?? ""]
+            terms += item.options.tags
             guard search.isEmpty || terms.contains(where: { $0.localizedCaseInsensitiveContains(search) }) else { return false }
             return scope.matches(item, info: info, failed: workspace.issues[item.id] != nil)
         }
@@ -80,7 +81,7 @@ struct LibraryView: View {
                 Text("已选 \(selected.count) 个").foregroundStyle(.secondary)
                 Spacer()
                 if !workspace.batch.isEmpty {
-                    Button("停止排队") { workspace.batch.removeAll() }.help("取消 \(workspace.batch.count) 个排队任务")
+                    Button("停止排队") { workspace.cancelQueue() }.help("取消 \(workspace.batch.count) 个排队任务")
                 }
                 if !selected.isEmpty {
                     Button("批量管理…") { managed = selected; managing = true }

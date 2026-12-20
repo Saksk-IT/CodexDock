@@ -165,7 +165,7 @@ struct Dashboard: View {
                         Button("新建实例…") { editor = Draft() }
                     } label: { Label("切换页面", systemImage: "rectangle.stack") }
                 }
-                if workspace.busy || !workspace.jobs.isEmpty { ProgressView().controlSize(.small) }
+                if workspace.busy || !workspace.jobs.isEmpty || !workspace.launching.isEmpty { ProgressView().controlSize(.small) }
                 SettingsLink {
                     Label(updates.tag == nil ? "设置" : "有新版本", systemImage: updates.tag == nil ? "gearshape" : "arrow.down.circle.fill")
                 }
@@ -270,6 +270,7 @@ private struct InstanceView: View {
     @State private var closing = false
 
     var body: some View {
+        let starting = workspace.launching.contains(item.id)
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 10) {
                 Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
@@ -277,8 +278,8 @@ private struct InstanceView: View {
                     Label("桌面运行中", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 }
                 Spacer()
-                Button("编辑实例", action: edit)
-                if item.pid != nil {
+                Button("编辑实例", action: edit).disabled(starting)
+                if item.pid != nil && !starting {
                     Button("退出或重启…") { closing = true }
                         .confirmationDialog("如何处理此实例的桌面版？", isPresented: $closing, titleVisibility: .visible) {
                             Button("重启桌面版") { workspace.openDesktop(item, action: .restart) }
@@ -289,8 +290,8 @@ private struct InstanceView: View {
             }
             HStack(spacing: 10) {
                 Button { workspace.openDesktop(item) } label: {
-                    Label(item.pid == nil ? "启动桌面版" : "显示窗口", systemImage: "macwindow")
-                }.buttonStyle(.borderedProminent).disabled(state.desktop == nil)
+                    Label(starting ? "正在启动…" : (item.pid == nil ? "启动桌面版" : "显示窗口"), systemImage: "macwindow")
+                }.buttonStyle(.borderedProminent).disabled(state.desktop == nil || starting)
                 Button { workspace.run(["terminal", item.id]) } label: {
                     Label("启动 CLI", systemImage: "terminal")
                 }.disabled(state.cli == nil)

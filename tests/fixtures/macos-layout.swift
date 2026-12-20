@@ -37,6 +37,9 @@ enum LayoutTest {
         guard !plan.due(live, now: .distantFuture) else { throw LaunchError(message: "需要登录时不应自动重试") }
         plan.finish(live.id, now: now)
         guard plan.due(live, now: now.addingTimeInterval(31)) else { throw LaunchError(message: "运行中实例未恢复刷新") }
+        plan.postpone(live.id, now: now.addingTimeInterval(31))
+        guard !plan.due(live, now: now.addingTimeInterval(32)),
+              plan.due(live, now: now.addingTimeInterval(62)) else { throw LaunchError(message: "停止排队后应等待下个刷新周期") }
         var scope = LibraryScope()
         scope.group = "开发"
         scope.tag = "工作"
