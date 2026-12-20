@@ -12,7 +12,7 @@ mod transfer;
 use crate::upstream;
 use serde_json::Value;
 use std::{
-    io::{self, Read},
+    io::{self, BufRead, Read},
     path::Path,
 };
 
@@ -55,7 +55,7 @@ fn list(store: &Store, search: &Search) {
 
 fn input() -> Result<Value> {
     let mut buf = Vec::new();
-    io::stdin().take(65536).read_to_end(&mut buf)?;
+    io::stdin().lock().take(65536).read_until(b'\n', &mut buf)?;
     ensure!(buf.len() < 65536, "参数过长");
     if buf.is_empty() {
         return Ok(json!({}));
@@ -131,12 +131,16 @@ pub(super) fn run() -> Result<()> {
                 json!({"message":format!("已连接代理端口，耗时 {} 毫秒", start.elapsed().as_millis())})
             );
         }
-        action @ ("account" | "threads" | "test" | "wake" | "redeem") if args.len() == 2 => {
+        action @ ("account" | "threads" | "test" | "wake" | "redeem" | "authorize")
+            if args.len() == 2 =>
+        {
             let item = store.get(id(&args[1])?)?;
             let home = store.prepare_home(item.id)?;
             let options = item.options.clone();
             drop(store);
-            let req = if action == "account" {
+            let live = env::var_os("CODEXDOCK_JOB").is_some();
+            ensure!(action != "authorize" || live, "请从工作台授权");
+            let req = if action == "account" && !live {
                 json!({})
             } else {
                 input()?

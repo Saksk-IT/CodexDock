@@ -40,6 +40,19 @@ jobs:
           cargo test --locked --target aarch64-apple-darwin
       - name: Package and verify the native app
         run: bash scripts/build-macos.sh
+      - name: Render native workspace with synthetic profiles
+        run: |
+          mkdir -p target/layout
+          xcrun swiftc -parse-as-library -D LAYOUT_TEST -warnings-as-errors -target arm64-apple-macosx14.0 \
+            macos/*.swift tests/fixtures/macos-layout.swift -o target/layout-test
+          target/layout-test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: layout-${{ matrix.os }}
+          path: target/layout/*.png
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request' && matrix.os == 'macos-15'
         with:

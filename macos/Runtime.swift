@@ -86,9 +86,41 @@ struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+// Keep stdin open while a job is running. Rust owns and reaps the CLI child.
+final class JobControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: FileHandle?
+    private var cancelled = false
+
+    func attach(_ handle: FileHandle) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled { try handle.close(); throw LaunchError(message: "已取消任务") }
+        file = handle
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+        try? file?.close()
+        file = nil
+    }
+}
+
 enum Runtime {
+    static func loginURL(_ bytes: Data) throws -> URL {
+        let fields = try JSONDecoder().decode([String: String].self, from: bytes)
+        guard let link = fields["browser"], let url = URL(string: link),
+              url.scheme == "https", ["auth.openai.com", "chatgpt.com"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port == nil else {
+            throw LaunchError(message: "无法验证 ChatGPT 授权链接。")
+        }
+        return url
+    }
+
     // Pass account identities, file selections and notes over stdin, never in argv.
-    static func call(_ arguments: [String], input: Data? = nil) throws -> Data {
+    static func call(_ arguments: [String], input: Data? = nil, control: JobControl? = nil) throws -> Data {
         let task = Process()
         task.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")
         task.arguments = arguments
@@ -98,6 +130,7 @@ enum Runtime {
                 environment[key] = path
             }
         }
+        environment["CODEXDOCK_JOB"] = control == nil ? nil : "1"
         task.environment = environment
         let pipe = Pipe(), errors = Pipe(), request = Pipe()
         task.standardOutput = pipe
@@ -105,7 +138,25 @@ enum Runtime {
         task.standardInput = request
         try task.run()
         if let input { try request.fileHandleForWriting.write(contentsOf: input) }
-        try request.fileHandleForWriting.close()
+        defer { control?.cancel() }
+        if let control {
+            try request.fileHandleForWriting.write(contentsOf: Data([10]))
+            try control.attach(request.fileHandleForWriting)
+        } else {
+            try request.fileHandleForWriting.close()
+        }
+        if arguments.first == "authorize" {
+            var line = Data()
+            while let byte = try pipe.fileHandleForReading.read(upToCount: 1)?.first, byte != 10 {
+                line.append(byte)
+                if line.count > 32_768 { throw LaunchError(message: "授权请求过长。") }
+            }
+            if !line.isEmpty {
+                let url = try loginURL(line)
+                let opened = DispatchQueue.main.sync { NSWorkspace.shared.open(url) }
+                guard opened else { throw LaunchError(message: "无法打开默认浏览器。") }
+            }
+        }
         let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
         let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
@@ -125,7 +176,10 @@ enum Runtime {
 @MainActor
 final class Workspace: ObservableObject {
     @Published var state: Snapshot?
-    @Published var selection: String?
+    @Published var detailTab = 0
+    @Published var selection: String? {
+        didSet { if oldValue != selection { detailTab = 0 } }
+    }
     @Published var busy = false
     @Published var error: String?
     @Published var notice: String?
@@ -144,6 +198,11 @@ final class Workspace: ObservableObject {
 
     private var lastRefresh = Date.distantPast
     private var draining = false
+    private var controls: [String: JobControl] = [:]
+
+    func cancel(_ id: String) {
+        controls[id]?.cancel()
+    }
     private var pendingLogins = Set<String>()
 
     static let pages = ["library", "routes", "activities"]
@@ -238,15 +297,21 @@ final class Workspace: ObservableObject {
     func execute(_ action: String, item: Instance, parameters: [String: String] = [:]) async {
         let id = item.id
         guard jobs[id] == nil else { return }
-        let title = ["account": "刷新额度", "redeem": "使用重置卡", "wake": "唤醒", "test": "账号测智"][action] ?? action
+        let title = ["authorize": "浏览器授权", "account": "刷新额度", "redeem": "使用重置卡", "wake": "唤醒", "test": "账号测智"][action] ?? action
         jobs[id] = title
-        defer { jobs[id] = nil }
+        let control = JobControl()
+        controls[id] = control
+        defer {
+            controls[id] = nil
+            jobs[id] = nil
+        }
         do {
             let input = try JSONEncoder().encode(parameters)
             let info = try await Task.detached {
-                try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input))
+                try JSONDecoder().decode(Account.self, from: Runtime.call([action, id], input: input, control: control))
             }.value
             accounts[id] = info
+            if action == "authorize" { run() }
             issues[id] = info.warning
             let event = Activity(name: item.name, title: title, message: info.message ?? info.warning ?? "已完成", reply: info.reply)
             record(event)

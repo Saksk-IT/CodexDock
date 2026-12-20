@@ -19,6 +19,8 @@ for line in sys.stdin:
         continue
     replies = {
         "initialize": {},
+        "account/login/start": {"loginId": "10000000-0000-4000-8000-000000000001",
+                                "authUrl": "https://auth.openai.com/fixture"},
         "account/read": {"account": {"type": "chatgpt", "planType": "plus",
                                       "email": "demo@example.invalid"}},
         "account/rateLimits/read": {
@@ -33,3 +35,7 @@ for line in sys.stdin:
     }
     print(json.dumps({"method": "ignore-this-notification"}))
     print(json.dumps({"id": request["id"], "result": replies[request["method"]]}), flush=True)
+    if request["method"] == "account/login/start" and not os.getenv("FIXTURE_WAIT"):
+        for suffix in ["2", "1"]:
+            print(json.dumps({"method": "account/login/completed", "params": {
+                "loginId": "10000000-0000-4000-8000-00000000000" + suffix, "success": suffix == "1"}}), flush=True)

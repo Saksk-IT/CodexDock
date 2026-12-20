@@ -12,7 +12,10 @@ enum Entry {
             workspace.selection = workspace.state?.instances.first?.id
             let view = NSHostingView(rootView: Dashboard(workspace: workspace))
             let settings = NSHostingView(rootView: ClientSettings(workspace: workspace))
-            guard view.fittingSize.width > 0, settings.fittingSize.height > 0 else {
+            let unsafeURL = Data(#"{"browser":"https://chatgpt.com.example.invalid/login"}"#.utf8)
+            let safeURL = Data(#"{"browser":"https://auth.openai.com/"}"#.utf8)
+            guard (try? Runtime.loginURL(unsafeURL)) == nil, (try? Runtime.loginURL(safeURL)) != nil,
+                  view.fittingSize.width > 0, settings.fittingSize.height > 0 else {
                 throw LaunchError(message: "工作台或客户端设置布局失败")
             }
             for page in Workspace.pages {
@@ -42,10 +45,14 @@ struct DockApp: App {
     var body: some Scene {
         Window("CodexDock", id: "workspace") {
             Dashboard(workspace: workspace)
+                #if LAYOUT_TEST
+                .task { await LayoutTest.run(workspace) }
+                #else
                 .onAppear { workspace.run() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     workspace.run()
                 }
+                #endif
         }
         .defaultSize(width: 1000, height: 700)
         .windowToolbarStyle(.unified)
@@ -187,7 +194,6 @@ private struct InstanceView: View {
     let state: Snapshot
     let item: Instance
     let edit: () -> Void
-    @State private var tab = 0
     @State private var closing = false
 
     var body: some View {
@@ -213,18 +219,18 @@ private struct InstanceView: View {
                 Button { workspace.run(["terminal", item.id]) } label: {
                     Label("启动 CLI", systemImage: "terminal")
                 }.disabled(state.cli == nil)
-                Button("恢复会话") { tab = 1 }.disabled(state.cli == nil)
+                Button("恢复会话") { workspace.detailTab = 1 }.disabled(state.cli == nil)
             }.controlSize(.large)
-            Picker("实例详情", selection: $tab) {
+            Picker("实例详情", selection: $workspace.detailTab) {
                 Text("账号与额度").tag(0)
                 Text("会话").tag(1)
                 Text("目录与客户端").tag(2)
             }.pickerStyle(.segmented).labelsHidden()
-            if tab == 1 {
+            if workspace.detailTab == 1 {
                 SessionView(workspace: workspace, item: item)
             } else {
                 ScrollView {
-                    if tab == 0 {
+                    if workspace.detailTab == 0 {
                         AccountView(workspace: workspace, item: item)
                     } else {
                         paths

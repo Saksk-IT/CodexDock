@@ -71,4 +71,25 @@ if echo '{"email":"different@example.invalid"}' | "$runtime" wake "$b" 2>/dev/nu
     echo 'Mismatched identity was accepted' >&2
     exit 1
 fi
+python3 - "$runtime" "$b" <<'PY'
+import json, os, subprocess, sys
+exe, profile = sys.argv[1:]
+for wait in ["", "1"]:
+    with subprocess.Popen([exe, "authorize", profile], env=dict(os.environ, CODEXDOCK_JOB="1", FIXTURE_WAIT=wait),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as job:
+        job.stdin.write("{}\n")
+        job.stdin.flush()
+        assert json.loads(job.stdout.readline())["browser"] == "https://auth.openai.com/fixture"
+        if wait:
+            job.stdin.close()
+            assert job.wait(timeout=10) != 0
+        else:
+            assert json.loads(job.stdout.readline())["email"] == "demo@example.invalid"
+            assert job.wait(timeout=10) == 0
+for identity in ["demo", "different"]:
+    result = subprocess.run([exe, "redeem", profile], input=json.dumps({
+        "email": identity + "@example.invalid", "key": "10000000-0000-4000-8000-000000000002"
+    }), capture_output=True, text=True, timeout=10)
+    assert (result.returncode == 0) == (identity == "demo")
+PY
 echo 'Apple Silicon bundle checks passed'

@@ -43,10 +43,7 @@ impl Client {
         Ok(())
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.seq += 1;
-        self.send(json!({"id":self.seq,"method":method,"params":params}))
-            .await?;
+    async fn receive(&mut self) -> Result<Value> {
         loop {
             let mut bytes = Vec::new();
             const LIMIT: u64 = 16 * 1024 * 1024;
@@ -58,9 +55,46 @@ impl Client {
                 n > 0 && n < LIMIT as usize,
                 "CLI 返回异常，请检查客户端版本"
             );
-            let Ok(mut msg) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
+            if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
+                return Ok(msg);
+            }
+        }
+    }
+
+    async fn login(&mut self) -> Result<()> {
+        use std::io::Write;
+        let started = self
+            .call("account/login/start", json!({"type":"chatgpt"}))
+            .await?;
+        let key = started["loginId"].as_str().context("登录会话创建失败")?;
+        Uuid::parse_str(key).context("无效授权会话")?;
+        let url = started["authUrl"].as_str().context("未收到授权地址")?;
+        ensure!(
+            url.len() <= 16000
+                && ["https://auth.openai.com/", "https://chatgpt.com/"]
+                    .iter()
+                    .any(|prefix| url.starts_with(prefix)),
+            "授权地址无效"
+        );
+        // Send only to the initiating GUI through the private pipe. The official
+        // app-server owns the local callback, token exchange and credential store.
+        println!("{}", json!({"browser":url}));
+        std::io::stdout().flush()?;
+        loop {
+            let msg = self.receive().await?;
+            if msg["method"] == "account/login/completed" && msg["params"]["loginId"] == key {
+                ensure!(msg["params"]["success"] == true, "授权未完成，请重试");
+                return Ok(());
+            }
+        }
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.seq += 1;
+        self.send(json!({"id":self.seq,"method":method,"params":params}))
+            .await?;
+        loop {
+            let mut msg = self.receive().await?;
             if msg["id"] != self.seq || msg.get("method").is_some() {
                 continue;
             }
@@ -226,53 +260,107 @@ pub(super) fn run(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
+    let work = async {
         let limit = Duration::from_secs(35);
-        let mut client = timeout(limit, Client::start(command(cli,home,&options)?)).await.context("CLI 连接超时")??;
-        if action=="threads" {
-            return timeout(limit,client.sessions(input["cursor"].as_str())).await.context("读取会话超时")?;
+        let mut client = timeout(limit, Client::start(command(cli, home, &options)?))
+            .await
+            .context("CLI 连接超时")??;
+        if action == "authorize" {
+            ensure!(
+                !home.join("auth.json").try_exists()?,
+                "已有本机登录，请使用新实例或先退出原账号"
+            );
+            timeout(Duration::from_secs(300), client.login())
+                .await
+                .context("授权超时，请重试")??;
         }
-        let mut result = timeout(limit,async {
+        if action == "threads" {
+            return timeout(limit, client.sessions(input["cursor"].as_str()))
+                .await
+                .context("读取会话超时")?;
+        }
+        let mut result = timeout(limit, async {
             let mut account = client.account().await?;
-            if matches!(action, "redeem"|"test"|"wake") {
-                ensure!(input["email"] == account["email"] && input["workspace"] == account["workspace"],
-                    "登录身份发生变化，请重新刷新并确认");
+            if action == "authorize" {
+                account["message"] = json!("已完成 ChatGPT 授权");
             }
-            if action=="redeem" {
+            if matches!(action, "redeem" | "test" | "wake") {
+                ensure!(
+                    input["email"] == account["email"]
+                        && input["workspace"] == account["workspace"],
+                    "登录身份发生变化，请重新刷新并确认"
+                );
+            }
+            if action == "redeem" {
                 let key = Uuid::parse_str(input["key"].as_str().context("缺少操作编号")?)?;
-                let used = client.call("account/rateLimitResetCredit/consume",json!({"idempotencyKey":key})).await?;
+                let used = client
+                    .call(
+                        "account/rateLimitResetCredit/consume",
+                        json!({"idempotencyKey":key}),
+                    )
+                    .await?;
                 account["message"] = json!(match used["outcome"].as_str() {
-                    Some("reset")=>"已使用重置卡",
-                    Some("nothingToReset")=>"当前无需重置",
-                    Some("noCredit")=>"没有可用重置卡",
-                    Some("alreadyRedeemed")=>"此次重置已处理",
-                    _=>bail!("未确认重置结果，请先刷新后核对"),
+                    Some("reset") => "已使用重置卡",
+                    Some("nothingToReset") => "当前无需重置",
+                    Some("noCredit") => "没有可用重置卡",
+                    Some("alreadyRedeemed") => "此次重置已处理",
+                    _ => bail!("未确认重置结果，请先刷新后核对"),
                 });
             }
             match client.limits().await {
-                Ok(limits) => account["limits"]=limits,
+                Ok(limits) => account["limits"] = limits,
                 Err(e) if matches!(action, "wake" | "test") => return Err(e),
-                Err(_) => account["warning"]=json!("额度暂不可用，请稍后刷新"),
+                Err(_) => account["warning"] = json!("额度暂不可用，请稍后刷新"),
             }
             Ok(account)
-        }).await.context("查询超时，请刷新核对账号状态")??;
-        if matches!(action,"test"|"wake") {
-            let test = if action=="test" {
-                Some((input["model"].as_str().unwrap_or(""),input["effort"].as_str().unwrap_or("")))
+        })
+        .await
+        .context("查询超时，请刷新核对账号状态")??;
+        if matches!(action, "test" | "wake") {
+            let test = if action == "test" {
+                Some((
+                    input["model"].as_str().unwrap_or(""),
+                    input["effort"].as_str().unwrap_or(""),
+                ))
             } else {
                 may_wake(&result["limits"], options.flagged)?;
                 None
             };
-            result["reply"]=json!(prompt(command(cli,home,&options)?,test).await?);
-            result["limits"]=timeout(limit,client.limits()).await.ok().and_then(Result::ok).unwrap_or_default();
+            result["reply"] = json!(prompt(command(cli, home, &options)?, test).await?);
+            result["limits"] = timeout(limit, client.limits())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
         }
-        if let Ok(Ok(usage)) = timeout(Duration::from_secs(7),client.call("account/usage/read",json!({}))).await {
+        if let Ok(Ok(usage)) = timeout(
+            Duration::from_secs(7),
+            client.call("account/usage/read", json!({})),
+        )
+        .await
+        {
             let daily: Vec<Value> = usage["dailyUsageBuckets"].as_array().into_iter().flatten()
                 .filter_map(|d| Some(json!({"date":d["startDate"].as_str()?.get(..10)?,"tokens":d["tokens"].as_u64()?}))).collect();
-            result["daily"]=json!(daily);
+            result["daily"] = json!(daily);
         }
-        result["updated"]=json!(chrono::Utc::now().timestamp());
+        result["updated"] = json!(chrono::Utc::now().timestamp());
         Ok(result)
+    };
+    if std::env::var_os("CODEXDOCK_JOB").is_none() {
+        return runtime.block_on(work);
+    }
+    // Closing the control pipe (including app quit) drops the operation and its
+    // kill-on-drop children. A detached blocking read never holds up runtime exit.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read_line(&mut String::new());
+        let _ = tx.send(());
+    });
+    runtime.block_on(async {
+        tokio::select! {
+            result = work => result,
+            _ = rx => bail!("已取消任务"),
+        }
     })
 }
 

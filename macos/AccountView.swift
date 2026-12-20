@@ -70,10 +70,14 @@ struct AccountView: View {
                         if let job {
                             ProgressView().controlSize(.small)
                             Text(job)
+                            if job != "使用重置卡" { Button("取消") { workspace.cancel(item.id) } }
                         } else {
                             Button("刷新额度") { workspace.enqueue([item]) }.disabled(offline)
                             Menu("授权") {
-                                Button("登录 ChatGPT…") { workspace.run(["terminal-login", item.id]) }
+                                Button("在浏览器登录 ChatGPT…") {
+                                    Task { await workspace.execute("authorize", item: item) }
+                                }.disabled(item.hasLogin)
+                                Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }
                                 Button("退出登录…") { request("logout") }
                             }.fixedSize().disabled(offline)
                         }
@@ -101,7 +105,7 @@ struct AccountView: View {
                         }.font(.callout).foregroundStyle(.secondary)
                         if info.limits?.allowed == false { Text("当前普通请求不可用").foregroundStyle(.orange) }
                     } else if !offline {
-                        Text("授权会打开系统终端。完成登录后返回工作台，点击“刷新额度”核对账号。")
+                        Text("在“授权”中选择浏览器或终端登录。已有登录时，点击“刷新额度”核对账号。")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }.padding(10)

@@ -90,6 +90,9 @@ struct ActivitiesView: View {
                         Text(item.name)
                         Spacer()
                         Text(workspace.jobs[item.id] ?? "")
+                        if workspace.jobs[item.id] != "使用重置卡" {
+                            Button("取消") { workspace.cancel(item.id) }
+                        }
                     }
                 }
                 ForEach(workspace.activities) { event in
