@@ -199,8 +199,13 @@ new = {item["name"]: item for item in rows}
 assert new["first@example.invalid"]["options"]["group"] == "A"
 assert all(item["hasLogin"] == (name == "third") for name, item in new.items())
 out = sandbox / "迁移 文件.json"
-call("export", path=str(out), ids=[new["fourth@example.invalid"]["id"]], ok=False)
-assert not out.exists()
+pending_out = sandbox / "待授权迁移.json"
+call("export", path=str(pending_out), ids=[new["fourth@example.invalid"]["id"]])
+assert stat.S_IMODE(pending_out.stat().st_mode) == 0o600
+pending_row = json.loads(pending_out.read_text(encoding="utf8"))[0]
+assert pending_row["authorization_status"] == "pending"
+assert pending_row["email"] == "fourth@example.invalid"
+assert "access_token" not in pending_row
 call("export", path=str(out), ids=[new["third"]["id"]])
 assert stat.S_IMODE(out.stat().st_mode) == 0o600
 assert json.loads(out.read_text(encoding="utf8"))[0]["access_token"] == "fixture-access"

@@ -13,6 +13,10 @@ use crate::portable::{
 #[derive(Default)]
 pub(super) struct Entry {
     pub name: String,
+    // The Windows regression target also compiles the portable parser to
+    // exercise cross-platform fixtures.  The merge policy is only used by
+    // the native macOS installer, so keep the field quiet in that build.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub name_explicit: bool,
     pub email: Option<String>,
     pub tags: Vec<String>,
@@ -95,8 +99,12 @@ pub(super) fn email_address(raw: &str) -> Result<String> {
 }
 
 fn private_string(row: &Value, keys: &[&str], max: usize, label: &str) -> Result<Option<String>> {
+    let mut result: Option<String> = None;
     for key in keys {
         let Some(value) = row.get(*key) else { continue };
+        if value.is_null() {
+            continue;
+        }
         let Some(text) = value.as_str() else {
             anyhow::bail!("{label}必须是字符串");
         };
@@ -104,9 +112,19 @@ fn private_string(row: &Value, keys: &[&str], max: usize, label: &str) -> Result
             text.chars().count() <= max && !text.contains('\0'),
             "{label}过长或包含无效字符"
         );
-        return Ok((!text.is_empty()).then(|| text.to_owned()));
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(current) = &result {
+            ensure!(
+                current == text,
+                "同一账号的{label}不一致，请保留一份资料后重试"
+            );
+        } else {
+            result = Some(text.to_owned());
+        }
     }
-    Ok(None)
+    Ok(result)
 }
 
 pub(super) fn info(row: &Value) -> Result<Entry> {
@@ -125,7 +143,7 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
     )?;
     let name_explicit = ["account_name", "accountName", "name"]
         .iter()
-        .any(|key| row.get(*key).is_some());
+        .any(|key| read_json_string(row, &[*key]).is_some());
     let metadata = CodexPortableAccountMetadata::from_value(row);
     let mut details = PortableRecord::default();
     apply_portable_account_metadata(&mut details, &metadata);

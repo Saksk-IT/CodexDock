@@ -258,6 +258,43 @@ fn portable_import_completes_duplicates_and_round_trips_private_fields() -> Resu
 }
 
 #[test]
+fn pending_accounts_export_without_login_and_private_aliases_are_preserved() -> Result<()> {
+    let root = Sandbox::new();
+    let mut store = Store::open(&root.0)?;
+    transfer::contacts(&mut store, "Pending@example.invalid")?;
+    let id = store.accounts[0].id;
+    let output = root.0.join("pending.json");
+    transfer::export(&store, &[id], None, &output)?;
+    assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o777, 0o600);
+    let rows: Value = serde_json::from_slice(&fs::read(&output)?)?;
+    assert_eq!(rows[0]["authorization_status"], "pending");
+    assert_eq!(rows[0]["email"], "pending@example.invalid");
+    assert!(rows[0].get("access_token").is_none());
+
+    let aliases = json!({
+        "email": "pending@example.invalid",
+        "accountPassword": "from-windows",
+        "totpSecret": "JBSWY3DPEHPK3PXP"
+    });
+    let parsed = records::info(&aliases)?;
+    assert_eq!(parsed.password.as_deref(), Some("from-windows"));
+    assert_eq!(
+        parsed.two_factor_secret.as_deref(),
+        Some("JBSWY3DPEHPK3PXP")
+    );
+
+    let mut other = Store::open(&root.0.join("other"))?;
+    transfer::import(&mut other, &[output])?;
+    assert_eq!(other.accounts.len(), 1);
+    assert_eq!(
+        other.accounts[0].email.as_deref(),
+        Some("pending@example.invalid")
+    );
+    assert!(!other.home(other.accounts[0].id).join("auth.json").exists());
+    Ok(())
+}
+
+#[test]
 fn login_exchange_preserves_history_and_refuses_stale_or_busy_profiles() -> Result<()> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let root = Sandbox::new();

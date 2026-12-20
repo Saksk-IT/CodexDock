@@ -76,7 +76,12 @@ fn list(store: &Store, search: &Search) {
 
 fn input() -> Result<Value> {
     let mut buf = Vec::new();
-    const LIMIT: u64 = 256 * 1024;
+    // Account migration files may legitimately contain hundreds of records
+    // and private fields.  The Swift bridge and transfer module still cap the
+    // selected files at 32 MiB, while normal control requests stay small in
+    // practice.  Keep one bounded limit here so a malformed caller cannot
+    // make the helper read unbounded stdin.
+    const LIMIT: u64 = 32 * 1024 * 1024;
     io::stdin().lock().take(LIMIT).read_until(b'\n', &mut buf)?;
     ensure!((buf.len() as u64) < LIMIT, "参数过长，请分批导入");
     if buf.is_empty() {

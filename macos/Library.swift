@@ -54,7 +54,7 @@ struct LibraryView: View {
                     Button("账号文件…", action: chooseFiles)
                     Button("邮箱清单…") { addingEmails = true }
                 }.fixedSize()
-                if !selected.isEmpty { Button("导出…") { exporting = true }.disabled(!selected.allSatisfy(\.hasLogin)) }
+                if !selected.isEmpty { Button("导出…") { exporting = true } }
                 Button("添加账号") { edit(.account()) }.buttonStyle(.borderedProminent)
             }
             HStack(spacing: 8) {
@@ -154,24 +154,11 @@ struct LibraryView: View {
         }
         .onChange(of: search) { marked.removeAll() }
         .onChange(of: scope) { marked.removeAll() }
-        .confirmationDialog("导出 \(selected.count) 个账号的明文登录凭据？", isPresented: $exporting, titleVisibility: .visible) {
-            Button("选择新文件…") {
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [.json]
-                panel.nameFieldStringValue = "CodexDock-accounts.json"
-                if panel.runModal() == .OK, let path = panel.url?.path {
-                    do {
-                        let input = try JSONSerialization.data(withJSONObject: [
-                            "path": path,
-                            "ids": selected.map(\.id),
-                            "credentials": workspace.exportCredentials(for: selected)
-                        ] as [String: Any])
-                        workspace.run(["export"], input: input)
-                    } catch { workspace.error = error.localizedDescription }
-                }
-            }
+        .confirmationDialog("导出 \(selected.count) 个账号", isPresented: $exporting, titleVisibility: .visible) {
+            Button("仅导出账号资料（不含密码和 2FA）") { exportSelected(selected, includePrivate: false) }
+            Button("导出账号资料、密码和 2FA") { exportSelected(selected, includePrivate: true) }
         } message: {
-            Text("文件包含可用于登录的敏感信息。请保存在私密目录，勿上传或发给他人。")
+            Text("账号资料可在 Windows 和 macOS 间互相导入。只有选择完整迁移时才会读取钥匙串中的密码和 2FA，生成的文件含明文敏感信息，请保存在私密目录。")
         }
     }
 
@@ -179,6 +166,19 @@ struct LibraryView: View {
         search = ""
         scope = LibraryScope()
         marked.removeAll()
+    }
+
+    private func exportSelected(_ items: [Instance], includePrivate: Bool) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "CodexDock-accounts.json"
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        do {
+            var request: [String: Any] = ["path": path, "ids": items.map(\.id)]
+            if includePrivate { request["credentials"] = workspace.exportCredentials(for: items) }
+            let input = try JSONSerialization.data(withJSONObject: request)
+            workspace.run(["export"], input: input)
+        } catch { workspace.error = error.localizedDescription }
     }
 
     private func chooseFiles() {

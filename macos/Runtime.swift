@@ -181,6 +181,12 @@ private struct ImportedCredential: Decodable {
     }
 }
 
+private struct CredentialRestoreResult {
+    var accounts = 0
+    var passwords = 0
+    var seeds = 0
+}
+
 // Keep stdin open while a job is running. Rust owns and reaps the CLI child.
 final class JobControl: @unchecked Sendable {
     private let lock = NSLock()
@@ -231,7 +237,8 @@ enum Runtime {
 
     private static func invoke(_ arguments: [String], input: Data?, control: JobControl?,
                                onLogin: ((URL, String) throws -> Void)?) throws -> Data {
-        guard (input?.count ?? 0) + (control == nil ? 0 : 1) < 256 * 1024 else {
+        let limit = ["import", "export"].contains(arguments.first) ? 32 * 1024 * 1024 : 256 * 1024
+        guard (input?.count ?? 0) + (control == nil ? 0 : 1) < limit else {
             throw LaunchError(message: "操作内容过长，请分批提交。")
         }
         let task = Process()
@@ -483,9 +490,9 @@ final class Workspace: ObservableObject {
         return result
     }
 
-    private func restoreImportedCredentials(_ data: Data) throws -> Int {
+    private func restoreImportedCredentials(_ data: Data) throws -> CredentialRestoreResult {
         let rows = try JSONDecoder().decode([ImportedCredential].self, from: data)
-        var changes = [(String, LoginFields)]()
+        var changes = [(email: String, old: LoginFields?, new: LoginFields, password: Bool, seed: Bool)]()
         for row in rows {
             guard row.email.contains("@"), row.email.count <= 320 else {
                 throw LaunchError(message: "导入文件中的账号邮箱无效。")
@@ -496,15 +503,44 @@ final class Workspace: ObservableObject {
                   !(row.seed ?? "").contains("\0") else {
                 throw LaunchError(message: "导入文件中的密码或 2FA 密钥过长。")
             }
-            var fields = try LoginFields.load(row.email) ?? LoginFields()
-            if let password = row.password { fields.password = password }
-            if let seed = row.seed { fields.seed = seed }
-            if fields.password.isEmpty && fields.seed.isEmpty { continue }
-            if !fields.seed.isEmpty { _ = try fields.code() }
-            changes.append((row.email, fields))
+            let old = try LoginFields.load(row.email)
+            var fields = old ?? LoginFields()
+            var passwordChanged = false
+            var seedChanged = false
+            if let password = row.password, !password.isEmpty {
+                if !fields.password.isEmpty && fields.password != password {
+                    throw LaunchError(message: "账号 \(row.email) 的密码与本机钥匙串不一致，已保留本机资料，请先处理冲突后重试。")
+                }
+                if fields.password.isEmpty { fields.password = password; passwordChanged = true }
+            }
+            if let seed = row.seed, !seed.isEmpty {
+                if !fields.seed.isEmpty && fields.seed != seed {
+                    throw LaunchError(message: "账号 \(row.email) 的 2FA 密钥与本机钥匙串不一致，已保留本机资料，请先处理冲突后重试。")
+                }
+                if fields.seed.isEmpty { fields.seed = seed; seedChanged = true }
+            }
+            if passwordChanged || seedChanged {
+                changes.append((row.email, old: old, new: fields, password: passwordChanged, seed: seedChanged))
+            }
         }
-        for (email, fields) in changes { try fields.save(email) }
-        return changes.count
+        var saved = [(String, LoginFields?)]()
+        do {
+            for change in changes {
+                try change.new.saveImported(change.email)
+                saved.append((change.email, change.old))
+            }
+        } catch {
+            for (email, old) in saved {
+                try? old?.saveImported(email)
+                if old == nil { try? LoginFields().saveImported(email) }
+            }
+            throw LaunchError(message: "账号列表已导入，但密码或 2FA 未能完整保存。请解锁钥匙串后重新导入同一文件补全。")
+        }
+        return changes.reduce(into: CredentialRestoreResult()) { result, change in
+            result.accounts += 1
+            if change.password { result.passwords += 1 }
+            if change.seed { result.seeds += 1 }
+        }
     }
 
     func run(_ arguments: [String] = [], input: Data? = nil, completion: ((String?) -> Void)? = nil) {
@@ -527,11 +563,11 @@ final class Workspace: ObservableObject {
                 }.value
                 let previous = state
                 state = snapshot
-                var credentialCount = 0
+                var credentialRestore = CredentialRestoreResult()
                 if arguments.first == "import" {
                     let data = try JSONSerialization.jsonObject(with: result) as? [String: Any]
                     if let values = data?["credentials"] {
-                        credentialCount = try restoreImportedCredentials(JSONSerialization.data(withJSONObject: values))
+                        credentialRestore = try restoreImportedCredentials(JSONSerialization.data(withJSONObject: values))
                     }
                 }
                 if let event = Activity.terminal(arguments, in: snapshot) { record(event) }
@@ -581,8 +617,12 @@ final class Workspace: ObservableObject {
                             enqueue(snapshot.library.filter { ids.contains($0.id) && $0.hasLogin })
                         }
                     }
-                    if action == "import", credentialCount > 0 {
-                        notice = [summary, "已迁移 \(credentialCount) 个账号的密码和 2FA 密钥。"].compactMap { $0 }.joined(separator: " ")
+                    if action == "import", credentialRestore.accounts > 0 {
+                        var details = [String]()
+                        if credentialRestore.passwords > 0 { details.append("密码 \(credentialRestore.passwords) 个") }
+                        if credentialRestore.seeds > 0 { details.append("2FA 密钥 \(credentialRestore.seeds) 个") }
+                        let suffix = details.isEmpty ? "私密资料已存在，未覆盖本机内容。" : "已补全 " + details.joined(separator: "、") + "。"
+                        notice = [summary, suffix].compactMap { $0 }.joined(separator: " ")
                     } else {
                         notice = summary
                     }

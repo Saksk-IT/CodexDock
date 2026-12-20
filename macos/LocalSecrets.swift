@@ -67,6 +67,18 @@ struct LoginFields: Codable {
         try LocalSecrets.put(data, name: Self.key(email))
     }
 
+    // Imported backups are preserved byte-for-byte so a Windows export can be
+    // completed on macOS even when its verifier key is not usable yet.  The
+    // normal editor still validates Base32 through save(_:), and code() gives
+    // the user a clear error when an invalid key is actually used.
+    func saveImported(_ email: String) throws {
+        guard email.contains("@"), !email.contains(" "), !email.contains("\n") else {
+            throw LaunchError(message: "请填写完整邮箱。")
+        }
+        let data = password.isEmpty && seed.isEmpty ? nil : try JSONEncoder().encode(self)
+        try LocalSecrets.put(data, name: Self.key(email))
+    }
+
     func code(at date: Date = Date()) throws -> String {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".utf8)
         let input = seed.utf8.filter { ![9, 10, 13, 32, 45].contains($0) }
