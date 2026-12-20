@@ -19,6 +19,10 @@ pub(super) struct Entry {
     pub note: String,
     pub flagged: bool,
     pub auth: Option<Value>,
+    // Imported private fields are returned once to the Swift keychain bridge.
+    // They are never written into the catalog or auth.json by the Mac helper.
+    pub password: Option<String>,
+    pub two_factor_secret: Option<String>,
 }
 
 pub(super) fn parse(raw: &str) -> Result<Vec<Entry>> {
@@ -89,7 +93,35 @@ pub(super) fn email_address(raw: &str) -> Result<String> {
     Ok(email)
 }
 
+fn private_string(row: &Value, keys: &[&str], max: usize, label: &str) -> Result<Option<String>> {
+    for key in keys {
+        let Some(value) = row.get(*key) else { continue };
+        let Some(text) = value.as_str() else {
+            anyhow::bail!("{label}必须是字符串");
+        };
+        ensure!(
+            text.chars().count() <= max && !text.contains('\0'),
+            "{label}过长或包含无效字符"
+        );
+        return Ok((!text.is_empty()).then(|| text.to_owned()));
+    }
+    Ok(None)
+}
+
 pub(super) fn info(row: &Value) -> Result<Entry> {
+    let password = private_string(row, &["account_password", "accountPassword"], 4096, "密码")?;
+    let two_factor_secret = private_string(
+        row,
+        &[
+            "two_factor_secret",
+            "twoFactorSecret",
+            "totp_secret",
+            "totpSecret",
+            "otp_secret",
+        ],
+        1024,
+        "2FA 密钥",
+    )?;
     let metadata = CodexPortableAccountMetadata::from_value(row);
     let mut details = PortableRecord::default();
     apply_portable_account_metadata(&mut details, &metadata);
@@ -110,6 +142,8 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
             .as_ref()
             .is_some_and(|tags| tags.iter().any(|t| t == "降智")),
         tags: super::settings::normalize_tags(details.tags.unwrap_or_default())?,
+        password,
+        two_factor_secret,
         ..Entry::default()
     };
     let supplied = read_json_string(row, &["email", "account_email", "accountEmail"]);
@@ -206,6 +240,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "first+dev@example.invalid");
         assert!(rows[0].auth.is_none());
+        assert!(rows[0].password.is_none() && rows[0].two_factor_secret.is_none());
         for s in [
             "\n",
             "bad@@name.invalid",
@@ -235,6 +270,11 @@ mod tests {
         assert_eq!(rows[0].tags, ["项目 A", "TEAM"]);
         assert_eq!(rows[0].note, "A");
         assert!(rows[0].flagged && rows[0].auth.is_none());
+        let private = parse(
+            r#"{"email":"a@example.invalid","account_password":"p@ss #1","twoFactorSecret":"ABCD2345"}"#,
+        )?;
+        assert_eq!(private[0].password.as_deref(), Some("p@ss #1"));
+        assert_eq!(private[0].two_factor_secret.as_deref(), Some("ABCD2345"));
         for bad in [
             r#"{"email":"a@example.invalid","access_token":"incomplete"}"#,
             r#"[{"email":"a@example.invalid"},{}]"#,
@@ -263,6 +303,11 @@ mod tests {
         assert_eq!(rows[0].auth, rows[1].auth);
         flat["email"] = json!("different@example.invalid");
         assert!(info(&flat).is_err());
+        assert!(parse(&format!(
+            r#"{{"email":"a@example.invalid","account_password":"{}"}}"#,
+            "x".repeat(4097)
+        ))
+        .is_err());
         Ok(())
     }
 }

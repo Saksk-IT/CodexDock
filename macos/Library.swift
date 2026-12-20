@@ -161,7 +161,11 @@ struct LibraryView: View {
                 panel.nameFieldStringValue = "CodexDock-accounts.json"
                 if panel.runModal() == .OK, let path = panel.url?.path {
                     do {
-                        let input = try JSONSerialization.data(withJSONObject: ["path": path, "ids": selected.map(\.id)] as [String: Any])
+                        let input = try JSONSerialization.data(withJSONObject: [
+                            "path": path,
+                            "ids": selected.map(\.id),
+                            "credentials": workspace.exportCredentials(for: selected)
+                        ] as [String: Any])
                         workspace.run(["export"], input: input)
                     } catch { workspace.error = error.localizedDescription }
                 }

@@ -140,14 +140,14 @@ fn contacts_import_and_binding_roundtrip_preserve_live_tokens_and_instance_histo
         .all(|a| store.home(a.id).join("auth.json").is_file()));
     assert_eq!(store.instances.len(), 2);
     let out = root.0.join("selected.json");
-    assert!(transfer::export(&store, &[unit], &out).is_err());
+    assert!(transfer::export(&store, &[unit], None, &out).is_err());
     fs::write(
         store.home(a).join("auth.json"),
         token("unexpected", "another").to_string(),
     )?;
-    assert!(transfer::export(&store, &[a], &out).is_err());
+    assert!(transfer::export(&store, &[a], None, &out).is_err());
     assert!(!out.exists());
-    transfer::export(&store, &[b], &out)?;
+    transfer::export(&store, &[b], None, &out)?;
     assert!(fs::read_to_string(&out)?.contains("second@example.invalid"));
     Ok(())
 }

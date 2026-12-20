@@ -280,7 +280,7 @@ pub(super) fn run() -> Result<()> {
             } else {
                 let file = Path::new(req["path"].as_str().context("请选择文件")?);
                 let ids: Vec<Uuid> = serde_json::from_value(req["ids"].clone())?;
-                transfer::export(&store, &ids, file)?
+                transfer::export(&store, &ids, req.get("credentials"), file)?
             };
             println!("{result}");
         }

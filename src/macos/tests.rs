@@ -171,9 +171,9 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     let ids: Vec<_> = store.accounts.iter().map(|i| i.id).collect();
     let path = store.home(ids[0]).join("auth.json");
     assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
-    transfer::export(&store, &ids, &export)?;
+    transfer::export(&store, &ids, None, &export)?;
     assert_eq!(export.metadata()?.permissions().mode() & 0o777, 0o600);
-    assert!(transfer::export(&store, &ids, &export).is_err());
+    assert!(transfer::export(&store, &ids, None, &export).is_err());
     let mut other = Store::open(&tmp.0.join("Library"))?;
     transfer::import(&mut other, &[export])?;
     assert_eq!(other.accounts.len(), 2);
@@ -181,6 +181,79 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
         fs::read(path)?,
         fs::read(other.home(other.accounts[0].id).join("auth.json"))?
     );
+    Ok(())
+}
+
+#[test]
+fn portable_import_completes_duplicates_and_round_trips_private_fields() -> Result<()> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let root = Sandbox::new();
+    let mut store = Store::open(&root.0)?;
+    transfer::contacts(&mut store, "user@example.invalid")?;
+    let pending = store.accounts[0].id;
+    let claims = URL_SAFE_NO_PAD.encode(
+        json!({
+            "email": "user@example.invalid",
+            "https://api.openai.com/auth": {"chatgpt_account_id": "workspace"}
+        })
+        .to_string(),
+    );
+    let row = json!({
+        "type": "codex",
+        "email": "user@example.invalid",
+        "account_name": "Work account",
+        "group_name": "Team",
+        "tags": ["降智"],
+        "account_password": "secret-password",
+        "two_factor_secret": "JBSWY3DPEHPK3PXP",
+        "tokens": {
+            "id_token": format!("demo.{claims}.fixture"),
+            "access_token": "access-1",
+            "refresh_token": "refresh-1",
+            "account_id": "workspace"
+        }
+    });
+    let input = root.0.join("private.json");
+    fs::write(&input, row.to_string())?;
+    let first = transfer::import(&mut store, std::slice::from_ref(&input))?;
+    assert_eq!(store.accounts.len(), 1);
+    assert_eq!(store.accounts[0].id, pending);
+    assert_eq!(store.accounts[0].name, "Work account");
+    assert_eq!(store.accounts[0].options.group, "Team");
+    assert!(store.accounts[0].options.flagged);
+    assert_eq!(
+        first["credentials"][0]["account_password"],
+        "secret-password"
+    );
+    assert_eq!(
+        first["credentials"][0]["two_factor_secret"],
+        "JBSWY3DPEHPK3PXP"
+    );
+    assert!(store.home(pending).join("auth.json").is_file());
+
+    transfer::contacts(&mut store, "USER@example.invalid")?;
+    assert_eq!(store.accounts.len(), 1);
+    assert_eq!(store.accounts[0].name, "Work account");
+
+    let second = transfer::import(&mut store, std::slice::from_ref(&input))?;
+    assert_eq!(store.accounts.len(), 1);
+    assert!(second["imported"]
+        .as_array()
+        .is_some_and(|items| items.is_empty()));
+    assert_eq!(second["credentials"].as_array().map(Vec::len), Some(1));
+
+    let output = root.0.join("round-trip.json");
+    let private = json!({
+        pending.to_string(): {
+            "account_password": "secret-password",
+            "two_factor_secret": "JBSWY3DPEHPK3PXP"
+        }
+    });
+    transfer::export(&store, &[pending], Some(&private), &output)?;
+    let exported: Value = serde_json::from_slice(&fs::read(&output)?)?;
+    assert_eq!(exported[0]["account_password"], "secret-password");
+    assert_eq!(exported[0]["two_factor_secret"], "JBSWY3DPEHPK3PXP");
     Ok(())
 }
 

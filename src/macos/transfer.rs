@@ -5,7 +5,7 @@ use super::storage::{check_file, write_private, Options, Store};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -85,96 +85,215 @@ pub(super) fn contacts(store: &mut Store, text: &str) -> Result<Value> {
     install(store, records::contacts(text)?)
 }
 
+fn merge_secret(slot: &mut Option<String>, incoming: Option<String>, label: &str) -> Result<bool> {
+    let Some(incoming) = incoming else {
+        return Ok(false);
+    };
+    if let Some(current) = slot {
+        ensure!(
+            current == &incoming,
+            "同一账号的{label}不一致，请保留一份资料后重试"
+        );
+        Ok(false)
+    } else {
+        *slot = Some(incoming);
+        Ok(true)
+    }
+}
+
+fn merge_metadata(account: &mut AccountRecord, entry: &Entry) -> bool {
+    let mut changed = false;
+    if entry.auth.is_some() && !entry.name.is_empty() && account.name != entry.name {
+        account.profile.name = entry.name.clone();
+        changed = true;
+    }
+    if account.email.is_none() {
+        if let Some(email) = &entry.email {
+            account.email = Some(email.clone());
+            changed = true;
+        }
+    }
+    let options = &mut account.profile.options;
+    if !entry.group.is_empty() && options.group != entry.group {
+        options.group = entry.group.clone();
+        changed = true;
+    }
+    if !entry.note.is_empty() && options.note != entry.note {
+        options.note = entry.note.clone();
+        changed = true;
+    }
+    if !entry.tags.is_empty() && options.tags != entry.tags {
+        options.tags = entry.tags.clone();
+        changed = true;
+    }
+    if entry.flagged && !options.flagged {
+        options.flagged = true;
+        changed = true;
+    }
+    changed
+}
+
+fn find_existing(
+    store: &Store,
+    pair: Option<&(String, String)>,
+    email: Option<&str>,
+    access: Option<&str>,
+    access_tokens: &HashMap<String, Uuid>,
+) -> Option<usize> {
+    if let Some(pair) = pair {
+        let key = identity_key(pair);
+        if let Some(index) = store
+            .accounts
+            .iter()
+            .position(|a| a.key.as_deref() == Some(&key))
+        {
+            return Some(index);
+        }
+    }
+    if let Some(access) = access {
+        if let Some(id) = access_tokens.get(access) {
+            if let Some(index) = store.accounts.iter().position(|a| a.id == *id) {
+                return Some(index);
+            }
+        }
+    }
+    let email = email?.to_lowercase();
+    let candidates: Vec<_> = store
+        .accounts
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            a.email
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case(&email))
+                && !a.options.archived
+                && (pair.is_none()
+                    || (a.key.is_none()
+                        && a.owner.is_none()
+                        && !store
+                            .own_home(a)
+                            .join("auth.json")
+                            .try_exists()
+                            .unwrap_or(true)))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    (candidates.len() == 1).then(|| candidates[0])
+}
+
 fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
-    let mut seen = HashSet::new();
-    let mut accounts = HashSet::new();
     let mut names = HashSet::new();
-    let mut emails = HashSet::new();
+    let mut access_tokens = HashMap::new();
     for item in &store.accounts {
         names.insert(item.name.clone());
-        if let Some(email) = &item.email {
-            emails.insert(email.to_lowercase());
-        }
-        let file = store.home(item.id).join("auth.json");
-        super::skydive::check_storage(&store.home(item.id))?;
-        if let Ok(raw) = read(&file) {
+        let home = store.home(item.id);
+        super::skydive::check_storage(&home)?;
+        if let Ok(raw) = read(&home.join("auth.json")) {
             if let Ok(obj) = serde_json::from_str::<Value>(&raw) {
-                if let Some(key) = identity(&obj) {
-                    emails.insert(key.0.clone());
-                    accounts.insert(key);
-                }
-                if let Some(key) = obj["tokens"]["access_token"].as_str() {
-                    seen.insert(key.to_owned());
+                if let Some(token) = obj["tokens"]["access_token"].as_str() {
+                    access_tokens.insert(token.to_owned(), item.id);
                 }
             }
         }
     }
     // A login takes precedence over a pending entry for the same email in this batch.
     entries.sort_by_key(|entry| entry.auth.is_none());
-    let before = store.accounts.len();
-    let mut filled = Vec::new();
+    let original = store.accounts.clone();
+    let mut created = Vec::new();
+    let mut written = Vec::new();
     let mut imported = Vec::new();
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
     let mut guards = Vec::new();
+    let mut credentials: HashMap<Uuid, (String, Option<String>, Option<String>)> = HashMap::new();
     let total = entries.len();
     let result = (|| -> Result<()> {
-        for Entry {
-            name: label,
-            email,
-            auth,
-            group,
-            note,
-            tags,
-            flagged,
-        } in entries
-        {
-            let options = Options {
+        for entry in entries {
+            let Entry {
+                name: label,
+                email,
+                auth,
                 group,
                 note,
                 tags,
                 flagged,
-                ..Options::default()
+                password,
+                two_factor_secret,
+            } = entry;
+            let entry = Entry {
+                name: label.clone(),
+                email: email.clone(),
+                auth: auth.clone(),
+                group: group.clone(),
+                note: note.clone(),
+                tags: tags.clone(),
+                flagged,
+                password: password.clone(),
+                two_factor_secret: two_factor_secret.clone(),
             };
-            let identity = auth.as_ref().and_then(identity);
-            if let Some(auth) = &auth {
-                let key = auth["tokens"]["access_token"]
-                    .as_str()
-                    .context("授权文件不完整")?;
-                if !seen.insert(key.to_owned()) {
-                    continue;
-                }
-                if let Some(account) = identity.clone() {
-                    emails.insert(account.0.clone());
-                    if !accounts.insert(account) {
-                        continue;
+            let pair = auth.as_ref().and_then(identity);
+            let access = auth
+                .as_ref()
+                .and_then(|row| row["tokens"]["access_token"].as_str())
+                .map(str::to_owned);
+            if auth.is_some() {
+                ensure!(access.is_some(), "授权文件不完整")
+            }
+            let existing = find_existing(
+                store,
+                pair.as_ref(),
+                email.as_deref(),
+                access.as_deref(),
+                &access_tokens,
+            );
+            if let Some(index) = existing {
+                let id = store.accounts[index].id;
+                let mut changed = merge_metadata(&mut store.accounts[index], &entry);
+                if store.accounts[index].key.is_none() {
+                    if let Some(pair) = pair.as_ref() {
+                        store.accounts[index].key = Some(identity_key(pair));
+                        changed = true;
                     }
                 }
-                if let Some(email) = &email {
-                    emails.insert(email.clone());
-                    if let Some(index) = store.accounts.iter().position(|a| {
-                        a.email.as_ref() == Some(email)
-                            && a.key.is_none()
-                            && a.owner.is_none()
-                            && !a.options.archived
-                    }) {
-                        let home = store.prepare_home(store.accounts[index].id)?;
-                        let path = home.join("auth.json");
-                        if !path.try_exists()? {
-                            guards.push(super::switch::idle(&home)?);
-                            let mut file = fs::File::options()
-                                .write(true)
-                                .create_new(true)
-                                .mode(0o600)
-                                .open(&path)?;
-                            filled.push((index, path));
-                            file.write_all(&serde_json::to_vec(auth)?)?;
-                            file.sync_all()?;
-                            store.accounts[index].key = identity.as_ref().map(identity_key);
-                            imported.push(store.accounts[index].id);
-                            continue;
+                if let Some(auth) = &auth {
+                    let home = store.prepare_home(id)?;
+                    let path = home.join("auth.json");
+                    if !path.try_exists()? {
+                        guards.push(super::switch::idle(&home)?);
+                        let mut file = fs::File::options()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(&path)?;
+                        file.write_all(&serde_json::to_vec(auth)?)?;
+                        file.sync_all()?;
+                        written.push(path);
+                        if let Some(token) = access.as_deref() {
+                            access_tokens.insert(token.to_owned(), id);
                         }
+                        imported.push(id);
+                        changed = true;
                     }
                 }
-            } else if !emails.insert(label.clone()) {
+                if let Some(email) = store.accounts[index].email.as_deref().or(email.as_deref()) {
+                    let value = credentials
+                        .entry(id)
+                        .or_insert_with(|| (email.to_owned(), None, None));
+                    ensure!(value.0.eq_ignore_ascii_case(email), "同一账号的邮箱不一致");
+                    let private = merge_secret(&mut value.1, password, "密码")?
+                        | merge_secret(&mut value.2, two_factor_secret, "2FA 密钥")?;
+                    changed |= private;
+                } else {
+                    ensure!(
+                        password.is_none() && two_factor_secret.is_none(),
+                        "私密资料缺少邮箱"
+                    )
+                }
+                if changed {
+                    updated += 1
+                } else {
+                    skipped += 1
+                }
                 continue;
             }
             let mut name = label.clone();
@@ -188,48 +307,89 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
                 profile: Instance {
                     id,
                     name,
-                    options,
+                    options: Options {
+                        group,
+                        note,
+                        tags,
+                        flagged,
+                        ..Options::default()
+                    },
                     project: None,
                 },
-                email,
-                key: identity.as_ref().map(identity_key),
+                email: email.or_else(|| pair.as_ref().map(|(mail, _)| mail.clone())),
+                key: pair.as_ref().map(identity_key),
                 legacy_home: false,
                 owner: None,
             };
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(store.own_home(&account))?;
+            let home = store.own_home(&account);
+            fs::DirBuilder::new().mode(0o700).create(&home)?;
             store.accounts.push(account);
+            created.push((id, home.clone()));
             imported.push(id);
-            let home = store.prepare_home(id)?;
             if let Some(auth) = auth {
                 write_private(&home.join("auth.json"), &serde_json::to_vec(&auth)?, 0o600)?;
+                if let Some(token) = access.as_deref() {
+                    access_tokens.insert(token.to_owned(), id);
+                }
+            }
+            let email = store.accounts.last().and_then(|a| a.email.clone());
+            if let Some(email) = email {
+                let value = credentials.entry(id).or_insert((email.clone(), None, None));
+                merge_secret(&mut value.1, password, "密码")?;
+                merge_secret(&mut value.2, two_factor_secret, "2FA 密钥")?;
+            } else {
+                ensure!(
+                    password.is_none() && two_factor_secret.is_none(),
+                    "私密资料缺少邮箱"
+                )
             }
         }
-        if !imported.is_empty() {
+        if !imported.is_empty() || updated > 0 {
             store.commit()?;
         }
         Ok(())
     })();
     if let Err(error) = result {
-        for (index, path) in filled {
-            store.accounts[index].key = None;
+        for path in written {
             let _ = fs::remove_file(path);
         }
-        for item in store.accounts.drain(before..).collect::<Vec<_>>() {
-            let home = store.own_home(&item);
+        for (_, home) in created {
             let _ = fs::remove_file(home.join("auth.json"));
             let _ = fs::remove_dir(home);
         }
+        store.accounts = original;
         return Err(error);
     }
-    let count = imported.len();
-    Ok(
-        json!({"imported":imported,"message":format!("已导入 {count} 个账号，跳过 {} 个重复项。",total-count)}),
-    )
+    let credential_rows: Vec<Value> = credentials
+        .into_iter()
+        .filter_map(|(id, (email, password, seed))| {
+            if password.is_none() && seed.is_none() {
+                return None;
+            }
+            let mut row = json!({"id": id.to_string(), "email": email});
+            if let Some(value) = password {
+                row["account_password"] = json!(value);
+            }
+            if let Some(value) = seed {
+                row["two_factor_secret"] = json!(value);
+            }
+            Some(row)
+        })
+        .collect();
+    Ok(json!({
+        "imported": imported,
+        "updated": updated,
+        "credentials": credential_rows,
+        "message": format!("已导入 {} 个账号，补全 {} 个账号，跳过 {} 个重复项。", imported.len(), updated, total.saturating_sub(imported.len() + updated))
+    }))
 }
 
-pub(super) fn export(store: &Store, ids: &[Uuid], path: &Path) -> Result<Value> {
+pub(super) fn export(
+    store: &Store,
+    ids: &[Uuid],
+    credentials: Option<&Value>,
+    path: &Path,
+) -> Result<Value> {
     ensure!(!ids.is_empty() && path.is_absolute(), "请选择账号及新文件");
     ensure!(ids.len() <= 500, "每次最多导出 500 个账号");
     let mut out = vec![];
@@ -270,6 +430,26 @@ pub(super) fn export(store: &Store, ids: &[Uuid], path: &Path) -> Result<Value> 
         }
         if !tags.is_empty() {
             auth["tags"] = json!(tags);
+        }
+        if let Some(private) = credentials
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(&id.to_string()))
+        {
+            for (key, max, label) in [
+                ("account_password", 4096usize, "密码"),
+                ("two_factor_secret", 1024usize, "2FA 密钥"),
+            ] {
+                if let Some(value) = private.get(key) {
+                    let value = value.as_str().context("私密资料必须是字符串")?;
+                    ensure!(
+                        value.chars().count() <= max && !value.contains('\0'),
+                        "{label}过长或包含无效字符"
+                    );
+                    if !value.is_empty() {
+                        auth[key] = json!(value);
+                    }
+                }
+            }
         }
         out.push(auth);
     }

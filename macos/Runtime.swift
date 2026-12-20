@@ -168,6 +168,19 @@ struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+private struct ImportedCredential: Decodable {
+    let id: String
+    let email: String
+    let password: String?
+    let seed: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, email
+        case password = "account_password"
+        case seed = "two_factor_secret"
+    }
+}
+
 // Keep stdin open while a job is running. Rust owns and reaps the CLI child.
 final class JobControl: @unchecked Sendable {
     private let lock = NSLock()
@@ -350,11 +363,10 @@ final class Workspace: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.scheduleRecovery()
-                if self.refresh.enabled || self.menuTracking {
-                    self.run()
-                } else {
-                    Updates.shared.check(automatic: true)
-                }
+                // Keep the catalog synchronized even when no quota refresh is enabled.
+                // This clears stale running states after an external client or Skydive exits.
+                self.run()
+                if !(self.refresh.enabled || self.menuTracking) { Updates.shared.check(automatic: true) }
             }
     }
 
@@ -458,6 +470,43 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func exportCredentials(for items: [Instance]) throws -> [String: [String: String]] {
+        var result = [String: [String: String]]()
+        for item in items {
+            guard let email = item.email ?? accounts[item.id]?.email,
+                  let fields = try LoginFields.load(email) else { continue }
+            var values = [String: String]()
+            if !fields.password.isEmpty { values["account_password"] = fields.password }
+            if !fields.seed.isEmpty { values["two_factor_secret"] = fields.seed }
+            if !values.isEmpty { result[item.id] = values }
+        }
+        return result
+    }
+
+    private func restoreImportedCredentials(_ data: Data) throws -> Int {
+        let rows = try JSONDecoder().decode([ImportedCredential].self, from: data)
+        var changes = [(String, LoginFields)]()
+        for row in rows {
+            guard row.email.contains("@"), row.email.count <= 320 else {
+                throw LaunchError(message: "导入文件中的账号邮箱无效。")
+            }
+            guard (row.password?.count ?? 0) <= 4096,
+                  (row.seed?.count ?? 0) <= 1024,
+                  !(row.password ?? "").contains("\0"),
+                  !(row.seed ?? "").contains("\0") else {
+                throw LaunchError(message: "导入文件中的密码或 2FA 密钥过长。")
+            }
+            var fields = try LoginFields.load(row.email) ?? LoginFields()
+            if let password = row.password { fields.password = password }
+            if let seed = row.seed { fields.seed = seed }
+            if fields.password.isEmpty && fields.seed.isEmpty { continue }
+            if !fields.seed.isEmpty { _ = try fields.code() }
+            changes.append((row.email, fields))
+        }
+        for (email, fields) in changes { try fields.save(email) }
+        return changes.count
+    }
+
     func run(_ arguments: [String] = [], input: Data? = nil, completion: ((String?) -> Void)? = nil) {
         guard !busy else {
             if arguments.isEmpty {
@@ -478,6 +527,13 @@ final class Workspace: ObservableObject {
                 }.value
                 let previous = state
                 state = snapshot
+                var credentialCount = 0
+                if arguments.first == "import" {
+                    let data = try JSONSerialization.jsonObject(with: result) as? [String: Any]
+                    if let values = data?["credentials"] {
+                        credentialCount = try restoreImportedCredentials(JSONSerialization.data(withJSONObject: values))
+                    }
+                }
                 if let event = Activity.terminal(arguments, in: snapshot) { record(event) }
                 let prior = Dictionary(uniqueKeysWithValues: (previous?.records ?? []).map { ($0.id, $0) })
                 for item in snapshot.records {
@@ -525,7 +581,11 @@ final class Workspace: ObservableObject {
                             enqueue(snapshot.library.filter { ids.contains($0.id) && $0.hasLogin })
                         }
                     }
-                    notice = summary
+                    if action == "import", credentialCount > 0 {
+                        notice = [summary, "已迁移 \(credentialCount) 个账号的密码和 2FA 密钥。"].compactMap { $0 }.joined(separator: " ")
+                    } else {
+                        notice = summary
+                    }
                 }
                 if arguments.first == "swap" {
                     let ids = Set(arguments.dropFirst())
