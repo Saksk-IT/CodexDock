@@ -110,7 +110,10 @@ impl Client {
         let result = self
             .call(
                 "thread/list",
-                json!({"limit":50,"archived":false,"cursor":cursor}),
+                json!({
+                    "limit":50,"archived":false,"cursor":cursor,"sortKey":"updated_at",
+                    "sourceKinds":["cli","vscode","appServer"],"modelProviders":[]
+                }),
             )
             .await?;
         let mut threads = vec![];
@@ -127,6 +130,54 @@ impl Client {
                 "cwd":row["cwd"].as_str(),"updated":row["updatedAt"].as_i64(),"status":row["status"]["type"].as_str()}));
         }
         Ok(json!({"threads":threads,"cursor":result["nextCursor"].as_str()}))
+    }
+
+    async fn thread(&mut self, id: Uuid) -> Result<Value> {
+        let data = self
+            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .await?;
+        let row = &data["thread"];
+        ensure!(
+            row["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) == Some(id),
+            "会话编号已变化，请重新载入"
+        );
+        Ok(json!({"cwd":row["cwd"].as_str(),"status":row["status"]["type"].as_str()}))
+    }
+
+    async fn turns(&mut self, id: Uuid, cursor: Option<&str>) -> Result<Value> {
+        let response = self.call("thread/turns/list",json!({
+            "threadId":id,"itemsView":"full","limit":8,"sortDirection":"desc","cursor":cursor
+        })).await?;
+        let mut rows = vec![];
+        for turn in response["data"].as_array().context("未收到会话轮次")? {
+            let mut messages = vec![];
+            for item in turn["items"].as_array().into_iter().flatten() {
+                let (role, text) = match item["type"].as_str() {
+                    Some("userMessage") => {
+                        let text = item["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| part["type"] == "text")
+                            .filter_map(|part| part["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ("user", text)
+                    }
+                    Some("agentMessage") => {
+                        ("assistant", item["text"].as_str().unwrap_or("").to_owned())
+                    }
+                    _ => continue,
+                };
+                if !text.trim().is_empty() {
+                    messages.push(
+                        json!({"role":role,"text":text.chars().take(10000).collect::<String>()}),
+                    );
+                }
+            }
+            rows.push(json!({"id":turn["id"].as_str(),"status":turn["status"].as_str(),"messages":messages}));
+        }
+        Ok(json!({"turns":rows, "cursor":response["nextCursor"].as_str()}))
     }
 
     async fn limits(&mut self) -> Result<Value> {
@@ -278,6 +329,17 @@ pub(super) fn run(
             return timeout(limit, client.sessions(input["cursor"].as_str()))
                 .await
                 .context("读取会话超时")?;
+        }
+        if matches!(action, "thread" | "turns") {
+            let id = Uuid::parse_str(input["id"].as_str().context("缺少会话编号")?)?;
+            if action == "thread" {
+                return timeout(limit, client.thread(id))
+                    .await
+                    .context("核对会话超时")?;
+            }
+            return timeout(limit, client.turns(id, input["cursor"].as_str()))
+                .await
+                .context("读取会话记录超时")?;
         }
         let mut result = timeout(limit, async {
             let mut account = client.account().await?;

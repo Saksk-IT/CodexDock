@@ -105,7 +105,10 @@ fn terminal_script(
     thread: Option<Uuid>,
 ) -> Result<String> {
     ensure!(
-        matches!(action, "cli" | "resume" | "login" | "logout"),
+        matches!(
+            action,
+            "cli" | "resume" | "resume-here" | "login" | "logout"
+        ),
         "无效终端操作"
     );
     let arg = thread.map(|id| format!(" {id}")).unwrap_or_default();

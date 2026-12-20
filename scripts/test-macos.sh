@@ -66,6 +66,17 @@ assert r["limits"]["credits"]==1 and r["daily"][0]["tokens"]==1024'
 echo '{}' | "$runtime" threads "$b" | python3 -c 'import json,sys
 r=json.load(sys.stdin)
 assert len(r["threads"])==1 and "secret" not in r["threads"][0]'
+thread=10000000-0000-4000-8000-000000000001
+printf '{"id":"%s"}' "$thread" | "$runtime" turns "$b" | python3 -c 'import json,sys
+data=sys.stdin.read()
+assert "private-field" not in data and [m["text"] for m in json.loads(data)["turns"][0]["messages"]]==["hello","hi"]'
+export FIXTURE_CWD="$project"
+EXPECTED_DIR="$project" "$runtime" resume "$b" "$thread" | grep -q resume-ok
+"$runtime" resume-here "$b" "$thread" | grep -q resume-ok
+if "$runtime" resume "$b" 10000000-0000-4000-8000-000000000002 2>/dev/null; then
+    echo 'Mismatched thread was accepted' >&2
+    exit 1
+fi
 echo '{"email":"demo@example.invalid"}' | "$runtime" wake "$b" | grep -q wake-ok
 if echo '{"email":"different@example.invalid"}' | "$runtime" wake "$b" 2>/dev/null; then
     echo 'Mismatched identity was accepted' >&2

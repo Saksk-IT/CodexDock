@@ -7,6 +7,11 @@ import sys
 assert os.environ["CODEX_HOME"] == os.environ["EXPECTED_HOME"]
 assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:7711"
 assert not os.environ.get("OPENAI_API_KEY")
+if sys.argv[1] == "resume":
+    assert sys.argv[2] == "10000000-0000-4000-8000-000000000001"
+    assert os.getcwd() == os.environ["EXPECTED_DIR"]
+    print("resume-ok")
+    sys.exit(0)
 if sys.argv[1] == "exec":
     assert "--ephemeral" in sys.argv and "read-only" in sys.argv
     assert sys.stdin.read().strip() == "ciallo"
@@ -29,6 +34,12 @@ for line in sys.stdin:
             "rateLimitResetCredits": {"availableCount": 1}},
         "account/rateLimitResetCredit/consume": {"outcome": "reset"},
         "account/usage/read": {"dailyUsageBuckets": [{"startDate": "2026-01-01", "tokens": 1024}]},
+        "thread/read": {"thread": {"id": "10000000-0000-4000-8000-000000000001",
+                                    "status": {"type": "idle"}, "cwd": os.getenv("FIXTURE_CWD")}},
+        "thread/turns/list": {"data": [{"id": "first", "status": "completed", "items": [
+            {"type": "userMessage", "content": [{"type": "text", "text": "hello"}]},
+            {"type": "commandExecution", "command": "private-field"},
+            {"type": "agentMessage", "text": "hi"}]}]},
         "thread/list": {"data": [{"id": "10000000-0000-4000-8000-000000000001", "name": "测试会话",
                                   "status": {"type": "idle"}, "secret": "private-field"},
                                  {"id": "not-a-uuid"}]}

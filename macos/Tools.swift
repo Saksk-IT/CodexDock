@@ -5,6 +5,7 @@ struct SessionView: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
     @State private var page: History?
+    @State private var reading: Session?
     @State private var query = ""
     @State private var loading = false
     @State private var error: String?
@@ -36,16 +37,22 @@ struct SessionView: View {
                         }
                         Spacer()
                         if row.status == "active" { Text("进行中").foregroundStyle(.green) }
-                        Button("终端恢复") {
-                            workspace.run(["terminal-resume", item.id, row.id])
-                        }.disabled(row.status == "active")
+                        Button("查看") { reading = row }
+                        Menu("恢复") {
+                            Button("在原项目恢复") { workspace.run(["terminal-resume", item.id, row.id]) }
+                            Button("在当前实例项目恢复") { workspace.run(["terminal-resume-here", item.id, row.id]) }
+                        }.fixedSize().disabled(row.status == "active")
                     }.padding(.vertical, 6)
                 }
             }.listStyle(.inset)
             if let cursor = page?.cursor {
                 Button("载入更多") { Task { await load(cursor) } }.disabled(loading)
             } else if page?.threads.isEmpty == true { Text("这个实例还没有可恢复的会话。").foregroundStyle(.secondary) }
-        }.task { await load() }
+        }
+        .task { await load() }
+        .sheet(item: $reading) { selected in
+            TranscriptView(item: item, session: selected)
+        }
     }
 
     private func load(_ cursor: String? = nil) async {
@@ -63,6 +70,88 @@ struct SessionView: View {
             let old = cursor == nil ? [] : (page?.threads ?? [])
             next.threads = (old + next.threads).filter { seen.insert($0.id).inserted }
             page = next
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct Transcript: Decodable {
+    struct Line: Decodable { let role, text: String }
+    struct Turn: Decodable {
+        let id, status: String?
+        let messages: [Line]
+    }
+    let turns: [Turn]
+    let cursor: String?
+}
+
+private struct TranscriptView: View {
+    let item: Instance
+    let session: Session
+    @Environment(\.dismiss) private var dismiss
+    @State private var turns: [Transcript.Turn] = []
+    @State private var cursor: String?
+    @State private var error: String?
+    @State private var loading = false
+    @State private var control = JobControl()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(session.title).font(.title2.bold()).lineLimit(2)
+            Text("按从新到旧的顺序显示本地文字消息，每条最多 10,000 个字符。")
+                .foregroundStyle(.secondary)
+            Divider()
+            if let error { Text(error).foregroundStyle(.orange) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(turns.indices, id: \.self) { i in
+                        section(turns[i])
+                        Divider()
+                    }
+                    if !loading && turns.isEmpty && error == nil { Text("暂无文字记录").foregroundStyle(.secondary) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                if loading { ProgressView().controlSize(.small) }
+                if cursor != nil || error != nil {
+                    Button(error == nil ? "更早记录" : "重试") { Task { await load() } }.disabled(loading)
+                }
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 680, height: 470)
+        .task { await load() }
+        .onDisappear { control.cancel() }
+    }
+
+    private func section(_ turn: Transcript.Turn) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let status = turn.status {
+                let labels = ["completed": "已完成", "interrupted": "已中断", "failed": "失败", "inProgress": "进行中"]
+                Text(labels[status] ?? status).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(turn.messages.indices, id: \.self) { j in
+                let message = turn.messages[j]
+                Text(message.role == "user" ? "你" : "Codex").font(.headline).foregroundStyle(Color.accentColor)
+                Text(message.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        error = nil
+        do {
+            let input = try JSONEncoder().encode(["id": session.id, "cursor": cursor])
+            let id = item.id
+            let job = JobControl()
+            control = job
+            let result = try await Task.detached {
+                try JSONDecoder().decode(Transcript.self, from: Runtime.call(["turns", id], input: input, control: job))
+            }.value
+            turns += result.turns
+            cursor = result.cursor
         } catch { self.error = error.localizedDescription }
     }
 }

@@ -131,7 +131,7 @@ pub(super) fn run() -> Result<()> {
                 json!({"message":format!("已连接代理端口，耗时 {} 毫秒", start.elapsed().as_millis())})
             );
         }
-        action @ ("account" | "threads" | "test" | "wake" | "redeem" | "authorize")
+        action @ ("account" | "threads" | "turns" | "test" | "wake" | "redeem" | "authorize")
             if args.len() == 2 =>
         {
             let item = store.get(id(&args[1])?)?;
@@ -148,22 +148,35 @@ pub(super) fn run() -> Result<()> {
             let result = service::run(action, &verified_cli(&search)?, &home, options, req)?;
             println!("{result}");
         }
-        action @ ("desktop" | "cli" | "resume" | "login" | "logout" | "terminal"
-        | "terminal-resume" | "terminal-login" | "terminal-logout")
-            if args.len() == 2
-                || (matches!(action, "resume" | "terminal-resume") && args.len() == 3) =>
+        action @ ("desktop"
+        | "cli"
+        | "resume"
+        | "resume-here"
+        | "terminal-resume-here"
+        | "login"
+        | "logout"
+        | "terminal"
+        | "terminal-resume"
+        | "terminal-login"
+        | "terminal-logout")
+            if (args.len() == 2 && !action.ends_with("-here"))
+                || (matches!(
+                    action,
+                    "resume" | "terminal-resume" | "resume-here" | "terminal-resume-here"
+                ) && args.len() == 3) =>
         {
             let item = store.get(id(&args[1])?)?;
             let verb = action
                 .strip_prefix("terminal-")
                 .unwrap_or(if action == "terminal" { "cli" } else { action });
             let thread = args.get(2).map(|arg| id(arg)).transpose()?;
-            let (home, work) = if matches!(verb, "login" | "logout") {
-                let home = store.prepare_home(item.id)?;
-                (home.clone(), home)
-            } else {
-                store.prepare(item)?
-            };
+            let (home, mut work) =
+                if matches!(verb, "login" | "logout") || (verb == "resume" && thread.is_some()) {
+                    let home = store.prepare_home(item.id)?;
+                    (home.clone(), home)
+                } else {
+                    store.prepare(item)?
+                };
             if action == "desktop" {
                 return launch::desktop(
                     &search.desktop()?,
@@ -177,10 +190,30 @@ pub(super) fn run() -> Result<()> {
             if action.starts_with("terminal") {
                 return launch::terminal(&home, &cli, item.id, verb, thread);
             }
-            let mut cmd = launch::cli(&cli, &home, &work, &item.options.proxy)?;
+            let options = item.options.clone();
             drop(store);
+            if let Some(id) = thread {
+                let info = service::run("thread", &cli, &home, options.clone(), json!({"id":id}))?;
+                ensure!(info["status"] != "active", "会话正在运行，未重复打开");
+                if verb == "resume" {
+                    work = PathBuf::from(
+                        info["cwd"]
+                            .as_str()
+                            .context("找不到原项目，请选择在当前项目恢复")?,
+                    );
+                    ensure!(
+                        work.is_absolute() && work.is_dir(),
+                        "原项目目录不可用，挂载后重试或选择在当前项目恢复"
+                    );
+                }
+            }
+            let mut cmd = launch::cli(&cli, &home, &work, &options.proxy)?;
             if verb != "cli" {
-                cmd.arg(verb);
+                cmd.arg(if verb == "resume-here" {
+                    "resume"
+                } else {
+                    verb
+                });
             }
             if let Some(thread) = thread {
                 cmd.arg(thread.to_string());
