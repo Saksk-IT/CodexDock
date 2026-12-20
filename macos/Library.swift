@@ -9,6 +9,7 @@ struct LibraryView: View {
     @State private var sort = 0
     @State private var marked: Set<String> = []
     @State private var exporting = false
+    @State private var addingEmails = false
     @State private var tasks = false
 
     private var rows: [Instance] {
@@ -23,6 +24,7 @@ struct LibraryView: View {
             case 1: return item.options.flagged
             case 2: return !item.options.flagged
             case 3: return (info?.limits?.short ?? 100) <= 10 || (info?.limits?.week ?? 100) <= 10
+            case 5: return !item.hasLogin && info == nil
             default: return true
             }
         }
@@ -47,7 +49,10 @@ struct LibraryView: View {
                 Text("账号库").font(.largeTitle.bold())
                 Text("\(visible.count)").foregroundStyle(.secondary)
                 Spacer()
-                Button("导入…", action: chooseFile)
+                Menu("导入") {
+                    Button("账号文件…", action: chooseFiles)
+                    Button("邮箱清单…") { addingEmails = true }
+                }.fixedSize()
                 Button("导出所选…") { exporting = true }.disabled(selected.isEmpty)
                 Button("添加账号") { edit(Draft()) }.buttonStyle(.borderedProminent)
             }
@@ -58,6 +63,7 @@ struct LibraryView: View {
                     Text("已标记降智").tag(1)
                     Text("未标记降智").tag(2)
                     Text("低额度").tag(3)
+                    Text("待登录").tag(5)
                     Text("已归档").tag(4)
                 }.labelsHidden().frame(width: 120)
                 Picker("排序", selection: $sort) {
@@ -100,6 +106,9 @@ struct LibraryView: View {
         }
         .padding(24).disabled(workspace.busy)
         .sheet(isPresented: $tasks) { TaskComposer(workspace: workspace, items: selected) }
+        .sheet(isPresented: $addingEmails) {
+            EmailImportView(workspace: workspace) { showImported() }
+        }
         .onChange(of: search) { marked.removeAll() }
         .onChange(of: filter) { marked.removeAll() }
         .confirmationDialog("导出 \(selected.count) 个账号的明文登录凭据？", isPresented: $exporting, titleVisibility: .visible) {
@@ -108,7 +117,10 @@ struct LibraryView: View {
                 panel.allowedContentTypes = [.json]
                 panel.nameFieldStringValue = "CodexDock-accounts.json"
                 if panel.runModal() == .OK, let path = panel.url?.path {
-                    transfer("export", path, ids: selected.map(\.id))
+                    do {
+                        let input = try JSONSerialization.data(withJSONObject: ["path": path, "ids": selected.map(\.id)] as [String: Any])
+                        workspace.run(["export"], input: input)
+                    } catch { workspace.error = error.localizedDescription }
                 }
             }
         } message: {
@@ -116,18 +128,81 @@ struct LibraryView: View {
         }
     }
 
-    private func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.message = "仅导入自己的 ChatGPT 登录文件或 Cockpit Tools JSON。每个新账号会分配独立目录。"
-        panel.showsHiddenFiles = true
-        if panel.runModal() == .OK, let path = panel.url?.path { transfer("import", path) }
+    private func showImported() {
+        search = ""
+        filter = 0
+        marked.removeAll()
     }
 
-    private func transfer(_ action: String, _ path: String, ids: [String] = []) {
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.message = "请选择自己的账号 JSON、JSONL 或 auth.json。每批最多 100 个文件、500 个账号，共 32 MB。"
+        panel.prompt = "导入"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        guard panel.runModal() == .OK else { return }
         do {
-            let input = try JSONSerialization.data(withJSONObject: ["path": path, "ids": ids] as [String: Any])
-            workspace.run([action], input: input)
+            let input = try JSONEncoder().encode(["paths": panel.urls.map(\.path)])
+            workspace.run(["import"], input: input) { message in
+                if let message { workspace.error = message } else { showImported() }
+            }
         } catch { workspace.error = error.localizedDescription }
+    }
+}
+
+struct EmailImportView: View {
+    @ObservedObject var workspace: Workspace
+    let imported: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let count = text.split(whereSeparator: \.isNewline).filter {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }.count
+        VStack(alignment: .leading, spacing: 12) {
+            Text("导入邮箱清单").font(.title2.bold())
+            Text("每行一个邮箱，重复项会自动跳过。仅创建待登录实例，请勿填写密码或验证码。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $text)
+                .font(.body.monospaced()).autocorrectionDisabled().scrollContentBackground(.hidden)
+                .focused($focused).accessibilityLabel("邮箱清单")
+                .frame(height: 180).padding(6).background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
+                .onChange(of: text) { problem = nil }
+            if let problem {
+                Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Text("\(count) / 500 行").monospacedDigit()
+                    .foregroundStyle(count > 500 ? Color.red : Color.secondary)
+                Spacer()
+                if workspace.busy { ProgressView().controlSize(.small) }
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("创建实例") { submit() }.keyboardShortcut(.defaultAction)
+                    .disabled(!(1...500).contains(count))
+            }
+        }
+        .padding(24).frame(width: 470).disabled(workspace.busy)
+        .interactiveDismissDisabled(workspace.busy)
+        .onAppear { focused = true }
+    }
+
+    private func submit() {
+        do {
+            let input = try JSONEncoder().encode(["text": text])
+            workspace.run(["contacts"], input: input) { message in
+                if let message {
+                    problem = message
+                } else {
+                    imported()
+                    dismiss()
+                }
+            }
+        } catch { problem = error.localizedDescription }
     }
 }
 

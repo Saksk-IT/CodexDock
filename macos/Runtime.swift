@@ -140,6 +140,9 @@ enum Runtime {
 
     // Pass account identities, file selections and notes over stdin, never in argv.
     static func call(_ arguments: [String], input: Data? = nil, control: JobControl? = nil) throws -> Data {
+        guard (input?.count ?? 0) + (control == nil ? 0 : 1) < 256 * 1024 else {
+            throw LaunchError(message: "操作内容过长，请分批提交。")
+        }
         let task = Process()
         task.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")
         task.arguments = arguments
@@ -239,8 +242,14 @@ final class Workspace: ObservableObject {
         if activities.count > 100 { activities.removeLast() }
     }
 
-    func run(_ arguments: [String] = [], input: Data? = nil) {
-        guard !busy else { return }
+    func run(_ arguments: [String] = [], input: Data? = nil, completion: ((String?) -> Void)? = nil) {
+        guard !busy else {
+            if !arguments.isEmpty {
+                let message = "上一项操作尚未完成，请稍后重试。"
+                if let completion { completion(message) } else { error = message }
+            }
+            return
+        }
         busy = true
         Task {
             defer { busy = false }
@@ -252,11 +261,12 @@ final class Workspace: ObservableObject {
                 let previous = state
                 state = snapshot
                 if arguments.first == "configure" || arguments.first == "create" {
-                    selection = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let id = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if previous?.instances.contains(where: { $0.id == id }) != true { selection = id }
                 }
-                if let action = arguments.first, ["import", "export", "check-proxy"].contains(action) {
+                if let action = arguments.first, ["import", "contacts", "export", "check-proxy"].contains(action) {
                     notice = try JSONDecoder().decode([String: String].self, from: result)["message"]
-                    if action == "import" { selection = "library" }
+                    if action == "import" || action == "contacts" { selection = "library" }
                 }
                 if arguments.first == "swap" {
                     let ids = Set(arguments.dropFirst())
@@ -288,8 +298,9 @@ final class Workspace: ObservableObject {
                     }
                 }
                 if arguments.isEmpty { refreshIfDue() }
+                completion?(nil)
             } catch {
-                self.error = error.localizedDescription
+                if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
             }
         }
     }
@@ -410,9 +421,11 @@ final class Workspace: ObservableObject {
         Task { try? await UNUserNotificationCenter.current().add(request) }
     }
 
-    func openDesktop(_ item: Instance, close: Bool = false) {
+    enum DesktopAction { case show, quit, restart }
+
+    func openDesktop(_ item: Instance, action: DesktopAction = .show) {
         guard let pid = item.pid else {
-            if !close { run(["desktop", item.id]) }
+            if action == .show { run(["desktop", item.id]) }
             return
         }
         guard !busy else { return }
@@ -428,11 +441,24 @@ final class Workspace: ObservableObject {
                       app.bundleURL?.resolvingSymlinksInPath().path == snapshot.desktop else {
                     throw LaunchError(message: "窗口已退出或发生变化，请重新选择实例。")
                 }
-                if close {
+                if action != .show {
                     guard app.terminate() else { throw LaunchError(message: "请先在桌面版中保存工作并退出。") }
                     for _ in 0..<20 where !app.isTerminated { try await Task.sleep(for: .milliseconds(250)) }
                     state = try await Task.detached { try Runtime.read() }.value
-                    if !app.isTerminated { notice = "已请求退出，请查看桌面版是否需要确认。" }
+                    guard app.isTerminated else {
+                        notice = "请查看桌面版是否需要确认。退出后可手动重新启动。"
+                        return
+                    }
+                    if action == .restart {
+                        guard let current = state?.instances.first(where: { $0.id == item.id }),
+                              !current.options.archived, current.pid == nil, state?.desktop == snapshot.desktop else {
+                            throw LaunchError(message: "实例或客户端已变化，请刷新后手动启动。")
+                        }
+                        state = try await Task.detached(priority: .userInitiated) {
+                            _ = try Runtime.call(["desktop", item.id])
+                            return try Runtime.read()
+                        }.value
+                    }
                 } else if !app.activate(options: [.activateAllWindows]) {
                     throw LaunchError(message: "无法显示此窗口，请刷新后重试。")
                 }

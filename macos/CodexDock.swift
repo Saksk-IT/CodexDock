@@ -63,6 +63,7 @@ struct DockApp: App {
                 #else
                 .onAppear { workspace.run() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    guard NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                     workspace.run()
                 }
                 #endif
@@ -127,6 +128,9 @@ struct Dashboard: View {
                 if showSidebar {
                     sidebar.frame(width: Self.columnWidth(width + drag, available: available))
                     separator(available: available)
+                        #if LAYOUT_TEST
+                        .background(LayoutProbe(name: "divider"))
+                        #endif
                 }
                 detail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -278,10 +282,12 @@ private struct InstanceView: View {
                 Spacer()
                 Button("编辑实例", action: edit)
                 if item.pid != nil {
-                    Button("退出桌面版") { closing = true }
-                        .confirmationDialog("请求退出此实例的桌面版？", isPresented: $closing) {
-                            Button("退出") { workspace.openDesktop(item, close: true) }
-                        } message: { Text("请先保存工作，此操作只会请求退出已核对的窗口进程。") }
+                    Button("退出或重启…") { closing = true }
+                        .confirmationDialog("如何处理此实例的桌面版？", isPresented: $closing, titleVisibility: .visible) {
+                            Button("重启桌面版") { workspace.openDesktop(item, action: .restart) }
+                            Button("退出桌面版") { workspace.openDesktop(item, action: .quit) }
+                            Button("取消", role: .cancel) {}
+                        } message: { Text("请先保存工作并退出 Skydive。重启会在原窗口正常退出后应用最新的项目和代理设置。") }
                 }
             }
             HStack(spacing: 10) {
@@ -360,7 +366,10 @@ private struct PathRow: View {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                 } label: { Image(systemName: "arrow.up.forward.square").frame(width: 22, height: 22).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).disabled(!available)
+                    .buttonStyle(.plain).fixedSize().foregroundStyle(.secondary).disabled(!available)
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: title))
+                    #endif
                     .accessibilityLabel("在访达中显示\(title)")
                     .help(available ? "在访达中显示" : "首次启动时创建目录")
             } else {
