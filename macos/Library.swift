@@ -175,7 +175,7 @@ struct LibraryView: View {
         guard panel.runModal() == .OK, let path = panel.url?.path else { return }
         do {
             var request: [String: Any] = ["path": path, "ids": items.map(\.id)]
-            if includePrivate { request["credentials"] = workspace.exportCredentials(for: items) }
+            if includePrivate { request["credentials"] = try workspace.exportCredentials(for: items) }
             let input = try JSONSerialization.data(withJSONObject: request)
             workspace.run(["export"], input: input)
         } catch { workspace.error = error.localizedDescription }
