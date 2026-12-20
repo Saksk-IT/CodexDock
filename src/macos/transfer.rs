@@ -101,9 +101,14 @@ fn merge_secret(slot: &mut Option<String>, incoming: Option<String>, label: &str
     }
 }
 
-fn merge_metadata(account: &mut AccountRecord, entry: &Entry) -> bool {
+fn merge_metadata(account: &mut AccountRecord, entry: &Entry, name_available: bool) -> bool {
     let mut changed = false;
-    if entry.auth.is_some() && !entry.name.is_empty() && account.name != entry.name {
+    if entry.auth.is_some()
+        && entry.name_explicit
+        && name_available
+        && !entry.name.is_empty()
+        && account.name != entry.name
+    {
         account.profile.name = entry.name.clone();
         changed = true;
     }
@@ -211,6 +216,7 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
         for entry in entries {
             let Entry {
                 name: label,
+                name_explicit,
                 email,
                 auth,
                 group,
@@ -222,6 +228,7 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
             } = entry;
             let entry = Entry {
                 name: label.clone(),
+                name_explicit,
                 email: email.clone(),
                 auth: auth.clone(),
                 group: group.clone(),
@@ -248,7 +255,12 @@ fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {
             );
             if let Some(index) = existing {
                 let id = store.accounts[index].id;
-                let mut changed = merge_metadata(&mut store.accounts[index], &entry);
+                let name_available = !store
+                    .accounts
+                    .iter()
+                    .any(|a| a.id != id && a.name == entry.name);
+                let mut changed =
+                    merge_metadata(&mut store.accounts[index], &entry, name_available);
                 if store.accounts[index].key.is_none() {
                     if let Some(pair) = pair.as_ref() {
                         store.accounts[index].key = Some(identity_key(pair));

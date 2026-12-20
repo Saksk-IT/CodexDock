@@ -13,6 +13,7 @@ use crate::portable::{
 #[derive(Default)]
 pub(super) struct Entry {
     pub name: String,
+    pub name_explicit: bool,
     pub email: Option<String>,
     pub tags: Vec<String>,
     pub group: String,
@@ -122,6 +123,9 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
         1024,
         "2FA 密钥",
     )?;
+    let name_explicit = ["account_name", "accountName", "name"]
+        .iter()
+        .any(|key| row.get(*key).is_some());
     let metadata = CodexPortableAccountMetadata::from_value(row);
     let mut details = PortableRecord::default();
     apply_portable_account_metadata(&mut details, &metadata);
@@ -144,6 +148,7 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
         tags: super::settings::normalize_tags(details.tags.unwrap_or_default())?,
         password,
         two_factor_secret,
+        name_explicit,
         ..Entry::default()
     };
     let supplied = read_json_string(row, &["email", "account_email", "accountEmail"]);
