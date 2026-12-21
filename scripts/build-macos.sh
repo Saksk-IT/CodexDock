@@ -44,6 +44,10 @@ xcrun swiftc -parse-as-library -O -warnings-as-errors -target "arm64-apple-macos
     -I crates/core/include "$CARGO_TARGET_DIR/$target/release/libcodexdock_core.a" -Xlinker -dead_strip \
     -file-prefix-map "$PWD=/build/source" macos/*.swift -o "$contents/MacOS/CodexDock"
 
+# ld emits OSO records with the absolute path of static Rust archive members.
+# Strip debug records before signing. The package test still checks both executables.
+xcrun strip -S "$contents/MacOS/CodexDock"
+
 cp macos/Info.plist "$contents/"
 for key in CFBundleVersion CFBundleShortVersionString; do
     plutil -replace "$key" -string "$version" "$contents/Info.plist"
