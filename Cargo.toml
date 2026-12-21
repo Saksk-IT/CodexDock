@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/core"]
+default-members = [".", "crates/core"]
+resolver = "2"
+
 [package]
 name = "codexdock"
 version = "0.5.12"
@@ -6,6 +11,7 @@ license = "CC-BY-NC-SA-4.0"
 description = "Native Windows and macOS workspace for Codex instances"
 
 [dependencies]
+codexdock-core = { path = "crates/core" }
 getrandom = "0.4"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 zeroize = "1.8"
@@ -15,7 +21,6 @@ sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 serde_json = "1"
-yaml_serde = "0.10.7"
 sha2 = "0.10"
 
 base64 = "0.22"

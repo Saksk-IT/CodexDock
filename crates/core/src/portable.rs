@@ -12,7 +12,7 @@ fn normalize_optional_ref(value: Option<&str>) -> Option<String> {
     })
 }
 
-pub(super) fn read_json_string(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
+pub fn read_json_string(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
     let raw = keys
         .iter()
         .find_map(|key| value.get(*key).and_then(|item| item.as_str()))?;
@@ -36,7 +36,7 @@ fn read_json_string_array(value: &serde_json::Value, keys: &[&str]) -> Option<Ve
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(super) struct CodexPortableAccountMetadata {
+pub struct CodexPortableAccountMetadata {
     #[serde(default)]
     tags: Option<Vec<String>>,
     #[serde(default)]
@@ -44,11 +44,11 @@ pub(super) struct CodexPortableAccountMetadata {
     #[serde(default)]
     account_structure: Option<String>,
     #[serde(default)]
-    pub(super) group_name: Option<String>,
+    pub group_name: Option<String>,
 }
 
 impl CodexPortableAccountMetadata {
-    pub(super) fn from_value(value: &serde_json::Value) -> Self {
+    pub fn from_value(value: &serde_json::Value) -> Self {
         Self {
             tags: read_json_string_array(value, &["tags"]),
             account_name: read_json_string(value, &["account_name", "accountName"]),
@@ -69,14 +69,14 @@ impl CodexPortableAccountMetadata {
 }
 
 #[derive(Default)]
-pub(super) struct PortableRecord {
+pub struct PortableRecord {
     pub tags: Option<Vec<String>>,
     pub account_name: Option<String>,
     pub account_structure: Option<String>,
 }
 
 /// 把导出文件里的标签/账号名/账号结构写回账号，返回是否发生变更。
-pub(super) fn apply_portable_account_metadata(
+pub fn apply_portable_account_metadata(
     account: &mut PortableRecord,
     metadata: &CodexPortableAccountMetadata,
 ) -> bool {
@@ -96,7 +96,7 @@ pub(super) fn apply_portable_account_metadata(
     changed
 }
 
-pub(super) fn parse_line_delimited_json_values(
+pub fn parse_line_delimited_json_values(
     json_content: &str,
 ) -> Result<Option<Vec<serde_json::Value>>, String> {
     let lines: Vec<(usize, &str)> = json_content
@@ -140,7 +140,7 @@ pub struct CodexTokens {
     pub refresh_token: Option<String>,
 }
 
-pub(super) fn decode_jwt_payload_value(token: &str) -> Option<serde_json::Value> {
+pub fn decode_jwt_payload_value(token: &str) -> Option<serde_json::Value> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return None;
@@ -163,7 +163,7 @@ fn first_json_string(value: &serde_json::Value, paths: &[&[&str]]) -> Option<Str
     })
 }
 
-pub(super) fn extract_codex_tokens_from_value(
+pub fn extract_codex_tokens_from_value(
     value: &serde_json::Value,
 ) -> Option<(CodexTokens, Option<String>)> {
     let obj = value.as_object()?;

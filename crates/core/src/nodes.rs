@@ -5,13 +5,13 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 #[derive(Serialize)]
-pub(crate) struct Node {
+pub struct Node {
     pub name: String,
     pub kind: String,
     pub value: Value,
 }
 
-pub(crate) fn parse(bytes: &[u8]) -> Result<(Vec<Node>, usize)> {
+pub fn parse(bytes: &[u8]) -> Result<(Vec<Node>, usize)> {
     ensure!(bytes.len() <= 8 * 1024 * 1024, "代理配置文件不能超过 8 MB");
     #[derive(Deserialize)]
     struct Source {
@@ -129,7 +129,7 @@ impl Node {
     }
 }
 
-pub(crate) fn config(mut node: Value, port: u16) -> Value {
+pub fn config(mut node: Value, port: u16) -> Value {
     // A fixed internal name avoids special names and rule syntax in YAML labels.
     node["name"] = json!("dock-node");
     json!({

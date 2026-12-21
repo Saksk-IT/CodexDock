@@ -204,6 +204,7 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
+ "codexdock-core",
  "data-encoding",
  "ed25519-dalek",
  "form_urlencoded",
@@ -227,9 +228,20 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows 0.58.0",
- "yaml_serde",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "codexdock-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "serde",
+ "serde_json",
+ "yaml_serde",
 ]
 
 [[package]]
