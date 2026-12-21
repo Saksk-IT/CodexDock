@@ -44,3 +44,12 @@ CDDrawingRange cd_drawing(const uint8_t *utf8, uintptr_t length);
 
 bool cd_low_alert(CDLimits, double percent);
 #include "Workflows.h"
+
+CDStaticText cd_mac_target(void);
+uint64_t cd_mac_max_bytes(void);
+bool cd_mac_version(const uint8_t *raw, uintptr_t length);
+bool cd_mac_newer(const uint8_t *next, uintptr_t next_len, const uint8_t *current, uintptr_t current_len);
+bool cd_valid_digest(const uint8_t *raw, uintptr_t length);
+typedef struct { uint8_t bytes[144]; uintptr_t length; } CDMessage;
+CDMessage cd_mac_message(const uint8_t *version, uintptr_t version_len, uint64_t size,
+                         const uint8_t *digest, uintptr_t digest_len);

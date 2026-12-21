@@ -1,6 +1,7 @@
 //! Collect old portable executables left by earlier updaters, including the
 //! last update installed by a pre-0.4.10 client. Never run a backup.
-use super::{fs, manifest, Path, PathBuf, Version, VERSION};
+use super::{fs, Path, PathBuf, Version, VERSION};
+use codexdock_core::release::Package;
 use std::os::windows::fs::MetadataExt;
 use windows::{
     core::{w, HSTRING, PCWSTR},
@@ -86,7 +87,7 @@ pub(super) fn collect(
         let Ok(meta) = entry.metadata() else { continue };
         if !meta.is_file()
             || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            || meta.len() > manifest::MAX_EXE
+            || meta.len() > Package::Windows.max_bytes()
             || !our_binary(&path, version)
         {
             continue;

@@ -1,4 +1,5 @@
 import Foundation
+import CodexDockCore
 import SwiftUI
 
 struct Release: Decodable {
@@ -9,15 +10,44 @@ struct Release: Decodable {
 
     var version: String { tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name }
 
+    static let maxBytes = Int(cd_mac_max_bytes())
+    static let target: String = {
+        let text = cd_mac_target()
+        return String(decoding: UnsafeBufferPointer(start: text.bytes, count: Int(text.length)), as: UTF8.self)
+    }()
+
     static func valid(_ version: String) -> Bool {
-        version.range(of: #"\A[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z"#, options: .regularExpression) != nil
+        var raw = version
+        return raw.withUTF8 { cd_mac_version($0.baseAddress, UInt($0.count)) }
+    }
+
+    static func newer(_ version: String, than installed: String) -> Bool {
+        var raw = version, old = installed
+        return raw.withUTF8 { next in
+            old.withUTF8 { cd_mac_newer(next.baseAddress, UInt(next.count), $0.baseAddress, UInt($0.count)) }
+        }
+    }
+
+    static func message(_ version: String, size: Int, hash: String) -> Data? {
+        guard size > 0 else { return nil }
+        var raw = version, digest = hash
+        var result = raw.withUTF8 { next in
+            digest.withUTF8 {
+                cd_mac_message(next.baseAddress, UInt(next.count), UInt64(size), $0.baseAddress, UInt($0.count))
+            }
+        }
+        let count = Int(result.length)
+        return withUnsafeBytes(of: &result.bytes) { bytes in
+            guard count > 0, count <= bytes.count else { return nil }
+            return Data(bytes.prefix(count))
+        }
     }
 
     var supportsMac: Bool {
         guard !prerelease && !draft, Self.valid(version) else { return false }
         let names = Set(assets.map(\.name))
         return ["dmg", "zip"].contains { suffix in
-            let archive = "CodexDock-macos-arm64-\(version).\(suffix)"
+            let archive = "\(Self.target)-\(version).\(suffix)"
             return names.contains(archive) && names.contains(archive + ".sha256")
         }
     }
@@ -27,15 +57,16 @@ struct Release: Decodable {
             return release.supportsMac ? release : nil
         }
         return try JSONDecoder().decode([Release].self, from: data).filter(\.supportsMac).max {
-            $0.version.compare($1.version, options: .numeric) == .orderedAscending
+            Self.newer($1.version, than: $0.version)
         }
     }
 
     static func validDigest(_ data: Data, version: String) -> Bool {
         guard valid(version), let line = String(data: data, encoding: .utf8) else { return false }
         let fields = line.split(whereSeparator: \.isWhitespace)
-        return fields.count == 2 && fields[0].count == 64 && fields[0].allSatisfy { $0.isASCII && $0.isHexDigit }
-            && fields[1] == "CodexDock-macos-arm64-\(version).dmg"
+        guard fields.count == 2, fields[1] == "\(target)-\(version).dmg" else { return false }
+        var hex = String(fields[0])
+        return hex.withUTF8 { cd_valid_digest($0.baseAddress, UInt($0.count)) }
     }
 }
 
@@ -59,7 +90,7 @@ private enum ReleaseReader {
 
     static func package(_ version: String, current: String) async throws -> MacUpdate {
         guard Release.valid(version) else { throw URLError(.badURL) }
-        let path = web + "/download/v\(version)/CodexDock-macos-arm64-\(version).zip"
+        let path = web + "/download/v\(version)/\(Release.target)-\(version).zip"
         let key = try MacUpdate.publicKey(in: Bundle.main.bundleURL)
         let signature = try await read(path + ".sig")
         let checksum = try await read(path + ".sha256")
@@ -72,7 +103,7 @@ private enum ReleaseReader {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https",
               let host = http.url?.host,
               ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(host),
-              let size = try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...60 * 1024 * 1024).contains(size)
+              let size = try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...Release.maxBytes).contains(size)
         else { throw URLError(.badServerResponse) }
         return try MacUpdate(version: version, current: current, zip: Data(contentsOf: tmp), checksum: checksum,
                              signature: signature, key: key)
@@ -88,7 +119,7 @@ private enum ReleaseReader {
             let data = try await read(web + "/latest/download/latest.json")
             let version = try JSONDecoder().decode(Index.self, from: data).version
             guard Release.valid(version) else { throw URLError(.cannotParseResponse) }
-            let dmg = web + "/download/v\(version)/CodexDock-macos-arm64-\(version).dmg"
+            let dmg = web + "/download/v\(version)/\(Release.target)-\(version).dmg"
             guard Release.validDigest(try await read(dmg + ".sha256"), version: version)
             else { throw URLError(.badServerResponse) }
             _ = try await read(dmg, head: true)
@@ -177,7 +208,7 @@ final class Updates: ObservableObject {
                 }
                 Journal.shared.add("update-check")
                 if prepared?.version != version { prepared = nil }
-                if version.compare(Self.version, options: .numeric) == .orderedDescending {
+                if Release.newer(version, than: Self.version) {
                     tag = "v" + version
                     if prepared != nil {
                         message = "\(version) 已通过签名校验。"

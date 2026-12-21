@@ -239,6 +239,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "semver",
  "serde",
  "serde_json",
  "yaml_serde",

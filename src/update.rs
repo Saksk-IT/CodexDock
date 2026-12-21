@@ -6,6 +6,7 @@ pub use backups::archive_previous;
 #[cfg(test)]
 mod tests;
 use anyhow::{bail, ensure, Context, Result};
+use codexdock_core::release::upgrade;
 use manifest::Manifest;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -93,7 +94,7 @@ fn check(
     ensure!(bytes.len() as u64 <= manifest::MAX_MANIFEST, "更新清单过大");
     let manifest: Manifest = serde_json::from_slice(&bytes).context("无法解析 GitHub 更新清单")?;
     let version = manifest.verify(key)?;
-    if version <= Version::parse(current)? {
+    if !upgrade(&version, &Version::parse(current)?) {
         return Ok(Check::NoUpdate(version));
     }
     let mut progress = |percent| {
@@ -137,7 +138,7 @@ fn install(
     current: &str,
 ) -> Result<PathBuf> {
     ensure!(
-        release.manifest.verify(key)? > Version::parse(current)?,
+        upgrade(&release.manifest.verify(key)?, &Version::parse(current)?),
         "不允许降级或重复安装"
     );
     release.manifest.verify_exe(&release.bytes)?;

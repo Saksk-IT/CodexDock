@@ -334,7 +334,13 @@ enum LayoutTest {
             return (try? MacUpdate(version: target, current: current, zip: zip ?? bytes, checksum: checksum,
                                    signature: sig ?? signature, key: publicKey ?? signer)) != nil
         }
-        guard accepts(), !accepts("1.2.4"), !accepts("1.2.3","1.2.3"), !accepts("1.2.3","1.2.10"),
+        guard Release.target == "CodexDock-macos-arm64", Release.maxBytes == 60 * 1024 * 1024,
+              Release.valid("01.002.003"), !Release.valid("1.0.0\n"), !Release.valid("1.0.0-dev"),
+              Release.newer("1.0.11", than: "1.0.9"), !Release.newer("1.0.1", than: "1.0.01"),
+              Release.message("1.2.3", size: bytes.count, hash: hash) == message,
+              Release.message("1.2.3", size: bytes.count, hash: "bad") == nil,
+              Release.message("1.2.3", size: Release.maxBytes + 1, hash: hash) == nil,
+              accepts(), !accepts("1.2.4"), !accepts("1.2.3","1.2.3"), !accepts("1.2.3","1.2.10"),
               !accepts(zip: bytes + Data([0])), !accepts(sig: Data(repeating: 0, count: 64)),
               !accepts(publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
               !MacUpdate.validLocation(Bundle.main.bundleURL)

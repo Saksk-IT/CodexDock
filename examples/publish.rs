@@ -10,6 +10,7 @@ mod protected;
 use anyhow::Context;
 use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use codexdock_core::release::{self, Package::Mac};
 use ed25519_dalek::{Signature, VerifyingKey};
 use ed25519_dalek::{Signer, SigningKey};
 #[cfg(windows)]
@@ -173,26 +174,21 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
 // detached 64-byte signature. The digest covers the exact uploaded ZIP.
 fn mac_message(version: &str, archive: &[u8]) -> Result<String> {
     let parsed = semver::Version::parse(version)?;
-    ensure!(
-        parsed.pre.is_empty() && parsed.build.is_empty(),
-        "仅支持 Mac 正式版"
-    );
-    ensure!(
-        archive.starts_with(b"PK\x03\x04") && archive.len() <= 60 * 1024 * 1024,
-        "Mac ZIP 无效"
-    );
-    Ok(format!(
-        "CodexDock-macos-arm64\n{version}\n{}\n{:x}\n",
-        archive.len(),
-        Sha256::digest(archive)
+    ensure!(release::stable(&parsed), "仅支持 Mac 正式版");
+    ensure!(Mac.valid_container(archive), "Mac ZIP 无效");
+    Ok(release::message(
+        Mac.target(),
+        version,
+        archive.len() as u64,
+        &format!("{:x}", Sha256::digest(archive)),
     ))
 }
 
 fn mac_signature(directory: &Path, version: &str, signer: Option<&Path>) -> Result<()> {
     // Validate the version before constructing any file name from it.
     semver::Version::parse(version)?;
-    let name = format!("CodexDock-macos-arm64-{version}.zip");
-    let archive = read_file(&directory.join(&name), 60 * 1024 * 1024)?;
+    let name = format!("{}-{version}.zip", Mac.target());
+    let archive = read_file(&directory.join(&name), Mac.max_bytes())?;
     let message = mac_message(version, &archive)?;
     let path = directory.join(format!("{name}.sig"));
     let public = fs::read_to_string(PUBLIC)?;
