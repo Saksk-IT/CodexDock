@@ -236,6 +236,13 @@ fn desktop_account_requires_the_expected_workspace_and_identity() -> Result<()> 
     assert_eq!(info["binding"], f.input["binding"]);
     assert_eq!(info["userId"], "demo");
     assert_eq!(info["workspace"], "test");
+    assert!(info.get("skydive").is_none());
+    raw["identity"]["plan"] = json!("Plus");
+    let info = f.session(&|_| Ok(raw.clone())).account()?;
+    assert_eq!(
+        info["skydive"],
+        json!({"endsAt":codexdock_core::skydive::ENDS_AT,"trial":null})
+    );
     raw["accountId"] = json!("changed");
     assert!(f.session(&|_| Ok(raw.clone())).account().is_err());
     Ok(())

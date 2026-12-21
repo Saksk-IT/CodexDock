@@ -61,13 +61,17 @@ extension Workspace {
             return try JSONDecoder().decode(Account.self, from: Runtime.call(["account", id]))
         }.value
         try Task.checkCancellation()
-        // Native quota checks don't fetch the usage chart. Keep it only for
-        // the same verified login, never across an account change.
+        // Desktop checks omit both usage sources. Only carry a trial forward
+        // for the same verified user and workspace while still eligible.
         if desktop != nil, let key = info.loginKey, let cached = accounts[id], cached.loginKey == key {
             info.daily = cached.daily
+            if info.skydive != nil, info.identity == cached.identity, let quota = cached.skydive {
+                info.skydive = quota
+            }
         }
         if let item = records.first(where: { $0.id == id }) { setInfo(info, for: item) }
-        refresh.finish(id, failed: info.limits == nil)
+        // A periodic desktop check must not postpone the next full refresh.
+        if desktop == nil { refresh.finish(id, failed: info.limits == nil) }
         return info
     }
 

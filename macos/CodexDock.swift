@@ -69,6 +69,10 @@ enum Entry {
 final class DockDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: Workspace?
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let workspace { Updates.shared.install(automatic: true, workspace: workspace) }
         ProxyEngine.shared.stop()
@@ -82,21 +86,27 @@ struct DockApp: App {
     @State private var accessGuide = false
     @AppStorage("seenAccessGuide") private var seenAccessGuide = false
     @AppStorage("showMenuBar") private var showMenuBar = true
+    #if LAYOUT_TEST
+    @Environment(\.openWindow) private var openWindow
+    #endif
+
     var body: some Scene {
         Window("CodexDock", id: "workspace") {
             Dashboard(workspace: workspace)
                 #if LAYOUT_TEST
                 .preferredColorScheme(workspace.layoutDark ? .dark : .light)
-                .task { await LayoutTest.run(workspace) }
+                .onAppear { LayoutTest.start(workspace, openWindow: openWindow) }
                 #else
                 .onAppear {
-                    delegate.workspace = workspace
-                    Journal.shared.add("startup")
+                    if delegate.workspace == nil {
+                        delegate.workspace = workspace
+                        Journal.shared.add("startup")
+                        workspace.restoreHistory()
+                    }
                     if let issue = UserDefaults.standard.string(forKey: "lastUpdateProblem") {
                         workspace.notice = issue
                         UserDefaults.standard.removeObject(forKey: "lastUpdateProblem")
                     }
-                    workspace.restoreHistory()
                     workspace.run()
                     if !seenAccessGuide { accessGuide = true }
                 }
@@ -195,18 +205,13 @@ struct Dashboard: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text("CodexDock").font(.headline).lineLimit(1)
-                    #if LAYOUT_TEST
-                    .background(SidebarProbe(key: "window-title"))
-                    #endif
-            }
             ToolbarItem(placement: .navigation) {
                 Button { showSidebar.toggle() } label: {
                     Label("显示或隐藏侧栏", systemImage: "sidebar.left")
                 }.keyboardShortcut("s", modifiers: [.control, .command])
             }
-            ToolbarItemGroup {
+            ToolbarItem { Spacer() }
+            ToolbarItemGroup(placement: .primaryAction) {
                 if !showSidebar {
                     Menu {
                         Button("实例总览") { workspace.selection = "overview" }
@@ -222,7 +227,14 @@ struct Dashboard: View {
                         Button("新建实例…") { editor = Draft() }
                     } label: { Label("切换页面", systemImage: "rectangle.stack") }
                 }
-                if workspace.busy || !workspace.jobs.isEmpty || !workspace.launching.isEmpty { ProgressView().controlSize(.small) }
+                if workspace.busy || !workspace.jobs.isEmpty || !workspace.launching.isEmpty {
+                    ProgressView().controlSize(.small)
+                        .padding(.leading, 10)
+                        .accessibilityLabel("正在刷新或执行任务")
+                        #if LAYOUT_TEST
+                        .background(SidebarProbe(key: "toolbar-progress"))
+                        #endif
+                }
                 SettingsLink {
                     Label(updates.tag == nil ? "设置" : "有新版本", systemImage: updates.tag == nil ? "gearshape" : "arrow.down.circle.fill")
                 }

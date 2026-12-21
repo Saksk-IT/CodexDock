@@ -59,6 +59,7 @@ elif command in ("native-account", "account"):
         assert sys.argv[2] == "unit" and request() == desktop()
     key = current if sys.argv[2] == "unit" else sys.argv[2]
     emit(dict(email=key + "@example.invalid", updated=int(time.time()), binding=key, loginKey=key,
+              plan="plus", userId=key, skydive=dict(endsAt=int(time.time()) + 86400, trial=None),
               limits=dict(short=100 if key == "spare" else 0, week=100)))
 elif command == "watch-turn":
     data = request()

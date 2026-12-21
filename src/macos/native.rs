@@ -227,11 +227,12 @@ impl Session<'_> {
         );
         let proof = transfer::binding(self.home)?.context("原实例未登录")?;
         ensure!(proof.identity == self.proof.identity, "桌面登录已变化");
-        Ok(
-            json!({"email":who["email"],"userId":who["userId"],"workspace":who["workspace"],
+        let mut account = json!({"email":who["email"],"userId":who["userId"],"workspace":who["workspace"],
             "plan":who["plan"],"limits":limits,"updated":chrono::Utc::now().timestamp(),
-            "binding":proof.stamp, "loginKey":catalog::identity_key(&proof.identity)}),
-        )
+            "binding":proof.stamp, "loginKey":catalog::identity_key(&proof.identity)});
+        // A desktop check only reads ordinary limits. It never queries Skydive.
+        service::attach_skydive(&mut account, None);
+        Ok(account)
     }
 
     fn quit_idle(&self) -> Result<()> {
