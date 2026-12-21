@@ -106,7 +106,7 @@ function Get-DockMacOnlyAssets([string]$Directory, $Record) {
         throw '缺少本机 Mac 签名或跳过 CI 的提交标记'
     }
     $mac = @(Get-DockReleaseMacAssets $Record -LocalDirectory $Directory)
-    if ($mac.Count -ne 5) { throw 'Mac 签名包不完整' }
+    if ($mac.Count -ne (5 + [int][bool]$Record.macIndex)) { throw 'Mac 签名包不完整' }
     $base = "https://github.com/$DockRepo/releases/download"
     $scratch = Join-Path $DockRoot "target/previous-windows-$([guid]::NewGuid())"
     New-Item -Path $scratch -ItemType Directory | Out-Null
@@ -126,6 +126,22 @@ function Get-DockMacOnlyAssets([string]$Directory, $Record) {
     $feed
 }
 
+# Carry the previous signed Mac pointer, even across consecutive Windows releases.
+# The ZIP stays at its own original tag. Never derive a Mac version from latest.json.
+function Get-DockPreviousMacIndex($Record) {
+    $dir = Join-Path $DockRoot "target/previous-mac-$([guid]::NewGuid())"
+    New-Item -Path $dir -ItemType Directory | Out-Null
+    $name = 'latest-macos-arm64.json'
+    $url = "https://github.com/$DockRepo/releases/download/v$($Record.previous)/$name"
+    Invoke-WebRequest -Uri $url -OutFile "$dir/$name" -MaximumRedirection 5 -TimeoutSec 60 -ErrorAction Stop
+    if ((Get-Item -LiteralPath "$dir/$name").Length -gt 16KB) { throw 'Mac 更新清单过大' }
+    $version = (Get-Content -Raw -LiteralPath "$dir/$name" | ConvertFrom-Json).version
+    if ($version -cnotmatch '^\d+\.\d+\.\d+$' -or [version]$version -gt [version]$Record.previous) {
+        throw '上一版 Mac 更新清单无效'
+    }
+    Get-DockMacIndexAsset $Record $dir $version -Carry
+}
+
 function Publish-DockGitHub([string]$Directory, $Record) {
     Assert-DockOrigin
     $sha = $Record.commit
@@ -138,6 +154,7 @@ function Publish-DockGitHub([string]$Directory, $Record) {
         $expected = @(Get-DockMacOnlyAssets $Directory $Record)
     } else {
         $expected = @(Get-DockAssets $Directory $version)
+        if ($Record.windowsOnly -and $Record.macIndex) { $expected += Get-DockPreviousMacIndex $Record }
     }
     $notes = (Invoke-DockGit show "$($sha):docs/releases/$version.md") -join [char]10
     if (!$notes.Trim()) { throw '缺少发布说明' }
@@ -146,13 +163,14 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     if ($release) {
         if ($release.prerelease -or $release.tag_name -cne $tag -or
             ($release.draft -and $release.target_commitish -ne $sha)) { throw '已有草稿或版本的目标不一致' }
-        # Signed Mac releases are checked with their complete seven-file set below.
+        # Signed Mac releases are checked with their complete asset set below.
         if (!$release.draft -and !$Record.macSigned) { Assert-DockAssets $release $expected }
     }
     if (!$release -or $release.draft) {
         $latest = Invoke-DockApi 'releases/latest' -AllowMissing
         Assert-DockLatest $latest $version
-        if ($Record.macOnly -and $latest.tag_name -cne "v$($Record.previous)") { throw '上一版已变化，请核对 Mac 发布记录' }
+        if (($Record.macOnly -or ($Record.windowsOnly -and $Record.macIndex)) -and
+            $latest.tag_name -cne "v$($Record.previous)") { throw '上一版已变化，请核对单平台发布记录' }
         if ($latest) { $Record.previous = $latest.tag_name.Substring(1) }
     } elseif ((Get-DockTag $tag) -ne $sha) { throw '已发布标签指向其他提交' }
 
@@ -165,11 +183,11 @@ function Publish-DockGitHub([string]$Directory, $Record) {
         Write-Host '已核对 Windows x64 安装包和更新清单'
     } elseif ($Record.macOnly) {
         if ($release) { Assert-DockAssets $release $expected -Partial:$release.draft }
-        Write-Host '已核对五个本机 Mac 文件和上一版 Windows 更新清单'
+        Write-Host '已核对本机 Mac 发布文件和上一版 Windows 更新清单'
     } elseif (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform -or $Record.macSigned) {
         # Only dual-platform releases need an artifact from the exact main push.
         $mac = @(Get-DockReleaseMacAssets $Record 720)
-        if ($mac.Count -ne (4 + [int][bool]$Record.macSigned)) { throw 'Mac 安装包或更新签名不完整，未公开发布' }
+        if ($mac.Count -ne (4 + [int][bool]$Record.macSigned + [int][bool]$Record.macIndex)) { throw 'Mac 安装包或更新签名不完整，未公开发布' }
         $expected += $mac
         $Record | Add-Member -NotePropertyName dualPlatform -NotePropertyValue $true -Force
         Save-DockReceipt $Record $Directory

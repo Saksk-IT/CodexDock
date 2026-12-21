@@ -121,7 +121,11 @@ fi
     done
     mkdir -p "$stage/mount-check"
     HOME="$stage/mount-check" "$mountpoint/CodexDock.app/Contents/MacOS/CodexDock" --smoke-test | grep -F 'CodexDock UI OK (0)'
-    hdiutil detach -quiet "$mountpoint"
+    # Launch Services may briefly retain the mounted application after the smoke test exits.
+    if ! hdiutil detach -quiet "$mountpoint"; then
+        sleep 1
+        hdiutil detach -quiet "$mountpoint"
+    fi
     trap - EXIT
     if [[ -d "$mountpoint" ]]; then rmdir "$mountpoint"; fi
 )

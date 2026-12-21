@@ -12,6 +12,7 @@ if ($MacOnly) {
     $expected = @(Get-DockMacOnlyAssets $Package $record)
 } else {
     $expected = @(Get-DockAssets $Package $version)
+    if ($record.windowsOnly -and $record.macIndex) { $expected += Get-DockPreviousMacIndex $record }
 }
 if ($record.dualPlatform) {
     if (!$record.macDigests) { throw '缺少 Mac 构建摘要' }
@@ -21,19 +22,30 @@ $dir = Join-Path $DockRoot "target/verify-$tag-$([guid]::NewGuid())"
 New-Item -Path $dir -ItemType Directory -Force | Out-Null
 if ((Get-Item -LiteralPath $dir).LinkType) { throw '请使用独立的本机验收目录' }
 $base = "https://github.com/$DockRepo/releases"
-# These requests must succeed without the maintainer's credentials.
+# The public redirect and all downloads must work without credentials.
 $web = @{Headers=@{'Cache-Control'='no-cache';'User-Agent'='CodexDock-release-check'}
     DisableKeepAlive=$true;TimeoutSec=120;MaximumRedirection=5;ErrorAction='Stop'}
 for ($try=1; ; $try++) {
     try {
-        $public = Invoke-RestMethod @web -Uri "https://api.github.com/repos/$DockRepo/releases/latest"
-        if ($public.tag_name -cne $tag -or $public.draft -or $public.prerelease) { throw '公开最新版尚未同步' }
-        Assert-DockAssets $public $expected
+        # The maintainer API checks the complete asset set. Independently confirm
+        # the anonymous Latest redirect and both actual client download URLs.
+        $published = Invoke-DockApi 'releases/latest'
+        if ($published.tag_name -cne $tag -or $published.draft -or $published.prerelease) { throw '最新版尚未同步' }
+        Assert-DockAssets $published $expected
+        $page = Invoke-WebRequest @web -Uri "$base/latest" -Method Head
+        if ($page.BaseResponse.RequestMessage.RequestUri.AbsoluteUri -cne "$base/tag/$tag") {
+            throw '匿名访问 Latest 未指向目标版本'
+        }
         foreach ($file in $expected) {
             $name = $file.Name
-            $url = if ($name -eq 'latest.json') { "$base/latest/download/$name" } else { "$base/download/$tag/$name" }
+            $url = if ($name -cin 'latest.json','latest-macos-arm64.json') { "$base/latest/download/$name" } else { "$base/download/$tag/$name" }
             $dest = Join-Path $dir $name
-            Invoke-WebRequest @web -Uri $url -OutFile $dest
+            if ($IsMacOS) {
+                & /usr/bin/curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 120 --speed-limit 1024 --speed-time 20 -H 'Cache-Control: no-cache' -o $dest $url
+                if ($LASTEXITCODE) { throw "匿名下载失败 $name" }
+            } else {
+                Invoke-WebRequest @web -Uri $url -OutFile $dest
+            }
             if ((Get-Item -LiteralPath $dest).Length -ne $file.Size -or
                 "sha256:$((Get-FileHash -LiteralPath $dest).Hash)" -ne $file.Digest) {
                 throw "公开附件与本机不符 $name"
@@ -50,6 +62,7 @@ for ($try=1; ; $try++) {
 if (!$MacOnly) { Test-DockPackage $dir $version }
 if ($record.macSigned) {
     Invoke-DockCargo run --locked --example publish '--' verify-mac $dir $version
+    if ($record.macIndex) { Invoke-DockCargo run --locked --example publish '--' verify-mac-index $dir $version }
 }
 $record.verified = $true
 Save-DockReceipt $record $Package

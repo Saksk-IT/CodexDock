@@ -212,7 +212,7 @@ function New-DockPackage {
     Invoke-DockCargo run --locked --example publish '--' publish $directory $sha
     $record = [pscustomobject]@{ version=$version; commit=$sha; previous=$prior; local=$false
         pushed=$false; published=$false; verified=$false; upgraded=$false; windowsOnly=$onlyWindows
-        dualPlatform=(!$onlyWindows); macDigests=$null; macSigned=(!$onlyWindows) }
+        dualPlatform=(!$onlyWindows); macDigests=$null; macSigned=(!$onlyWindows); macIndex=$true }
     Test-DockPackage $directory $version $sha
     $exe = Get-DockAssets $directory $version | Where-Object Name -like '*.exe'
     if ($exe.Digest -ne "sha256:$((Get-FileHash -LiteralPath $binary.FullName).Hash)") { throw '已签名产物与构建不一致' }

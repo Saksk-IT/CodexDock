@@ -116,6 +116,24 @@ function Get-DockMacAssets([string]$Directory,[string]$Version,[switch]$RequireK
     }
 }
 
+# Derive the Mac pointer from its signed ZIP, or verify an unmodified pointer
+# carried by a Windows-only release. Old receipts keep their original file set.
+function Get-DockMacIndexAsset($Record,[string]$Directory,[string]$Version,[switch]$Carry) {
+    $name = 'latest-macos-arm64.json'
+    $path = Join-Path $Directory $name
+    if ((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path -Force).LinkType) {
+        throw 'Mac 更新清单路径无效'
+    }
+    $action = if ($Carry) { 'verify-mac-index' } else { 'mac-index' }
+    Invoke-DockCargo run --locked --example publish '--' $action $Directory $Version
+    $file = Get-Item -LiteralPath $path -Force
+    if ($file.LinkType -or $file.PSIsContainer -or !$file.Length -or $file.Length -gt 16KB) { throw 'Mac 更新清单无效' }
+    $digest = 'sha256:' + (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+    if ($Record.macIndexDigest -and $Record.macIndexDigest -cne $digest) { throw 'Mac 更新清单已变化' }
+    $Record | Add-Member -NotePropertyName macIndexDigest -NotePropertyValue $digest -Force
+    [pscustomobject]@{Name=$name;Path=$path;Size=$file.Length;Digest=$digest}
+}
+
 function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0,[string]$LocalDirectory) {
     if ($Record.macOnly) {
         if (!$LocalDirectory -or !$Record.macDigests) { throw '缺少本机 Mac 签名包目录或摘要' }
@@ -144,5 +162,6 @@ function Get-DockReleaseMacAssets($Record,[int]$WaitSeconds=0,[string]$LocalDire
         if ($signature.Length -ne 64 -or $signature.LinkType) { throw 'Mac ZIP 签名文件异常' }
         [pscustomobject]@{Name=$signature.Name;Path=$signature.FullName;Size=$signature.Length
             Digest='sha256:'+(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()}
+        if ($Record.macIndex) { Get-DockMacIndexAsset $Record $dir $Record.version }
     }
 }

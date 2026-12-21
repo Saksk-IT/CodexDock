@@ -163,6 +163,40 @@ New-DockMacFixture "$folder/key" 16777228 (Get-Content -LiteralPath "$DockRoot/a
     catch { if ($_.Exception.Message -notmatch '文件已变化') { throw } }
 }
 Write-Host 'PASS Mac updater public key and signed asset retry'
+& {
+    $calls = [Collections.Generic.List[string]]::new()
+    $receipt = [pscustomobject]@{version='1.0.0';macOnly=$true;macIndex=$true;macDigests=$null}
+    $receipt.macDigests = ((Get-DockMacAssets "$folder/key" '1.0.0' -RequireKey).Digest -join ',')
+    function Invoke-DockCargo {
+        $calls.Add($args[5])
+        if ($args[5] -eq 'mac-index') {
+            [IO.File]::WriteAllText((Join-Path $args[6] 'latest-macos-arm64.json'), '{"version":"1.0.0"}')
+        }
+    }
+    $files = @(Get-DockReleaseMacAssets $receipt -LocalDirectory "$folder/key")
+    if ($files.Count -ne 6 -or $files[5].Name -cne 'latest-macos-arm64.json' -or
+        $receipt.macIndexDigest -cne $files[5].Digest -or ($calls -join ',') -ne 'verify-mac,mac-index') {
+        throw 'missing signed Mac pointer'
+    }
+    $prior = [pscustomobject]@{previous='1.0.2';windowsOnly=$true}
+    $remote = @{content='{"version":"1.0.0"}'}
+    function Invoke-WebRequest {
+        param($Uri,$OutFile,$MaximumRedirection,$TimeoutSec,$ErrorAction)
+        if ($Uri -cne 'https://github.com/Saksk-IT/CodexDock/releases/download/v1.0.2/latest-macos-arm64.json') {
+            throw 'unexpected feed request'
+        }
+        [IO.File]::WriteAllText($OutFile,$remote.content)
+    }
+    $old = Get-DockPreviousMacIndex $prior
+    if ($old.Digest -cne $files[5].Digest -or $calls[-1] -ne 'verify-mac-index') { throw 'Mac feed changed' }
+    $remote.content = '{"version":"1.0.1"}'
+    try { Get-DockPreviousMacIndex $prior; throw 'accepted different Mac feed on retry' }
+    catch { if ($_.Exception.Message -notmatch '清单已变化') { throw } }
+    $remote.content = '{"version":"1.0.3"}'
+    try { Get-DockPreviousMacIndex $prior; throw 'accepted future Mac version' }
+    catch { if ($_.Exception.Message -notmatch '清单无效') { throw } }
+}
+Write-Host 'PASS versioned Mac feed, Windows-only carry across releases and retry pinning'
 [IO.File]::AppendAllText("$folder/arm/CodexDock-macos-arm64-1.0.0.dmg",'changed')
 try { Get-DockMacAssets "$folder/arm" '1.0.0' | Out-Null; throw 'accepted mismatched DMG' }
 catch { if ($_.Exception.Message -notmatch '摘要不符') { throw } }
@@ -238,36 +272,41 @@ Write-Host 'PASS dual-platform draft, Mac interruption, previous version discove
 
 & {
     $server = @{release=$null;created=0;published=0;uploaded=0;interrupted=$true}
-    $fixtures = $fixtures[1..6]
+    $pointer = [pscustomobject]@{Name='latest-macos-arm64.json';Path='latest-macos-arm64.json';Size=90;Digest=('sha256:'+('c'*64))}
+    $fixtures = @($fixtures[1..6]) + @($pointer)
     $testRecord = [pscustomobject]@{version='1.0.0';commit=('a'*40);previous='0.9.0';local=$true
-        pushed=$false;published=$false;macOnly=$true;macSigned=$true}
+        pushed=$false;published=$false;macOnly=$true;macSigned=$true;macIndex=$true}
     try { Publish-DockGitHub 'fixture' $testRecord; throw 'accepted missing skip marker' }
     catch { if ($_.Exception.Message -notmatch '跳过 CI') { throw } }
     function Get-DockMacOnlyAssets { $fixtures }
     function Get-DockReleaseMacAssets { throw 'attempted remote archive' }
     Publish-DockGitHub 'fixture' $testRecord
     Publish-DockGitHub 'fixture' $testRecord
-    if (!$testRecord.published -or $server.published -ne 1 -or $server.uploaded -ne 6 -or
+    if (!$testRecord.published -or $server.published -ne 1 -or $server.uploaded -ne 7 -or
+        $server.release.assets.name -cnotcontains 'latest-macos-arm64.json' -or
         $server.release.assets.name -cnotcontains 'latest.json' -or ($server.release.assets.name -like '*.exe')) {
         throw 'incorrect Mac-only publication'
     }
 }
-Write-Host 'PASS local Mac-only retry, skip marker, five signed assets and unchanged Windows index'
+Write-Host 'PASS local Mac-only retry, skip marker, Mac pointer and unchanged Windows index'
 
 & {
     $server = @{release=$null;created=0;published=0;uploaded=0;interrupted=$true}
-    $fixtures = $expected[0..1]
+    $pointer = [pscustomobject]@{Name='latest-macos-arm64.json';Path='latest-macos-arm64.json';Size=90;Digest=('sha256:'+('c'*64))}
+    $fixtures = @($expected[0..1]) + @($pointer)
+    function Get-DockPreviousMacIndex { $pointer }
     $testRecord = [pscustomobject]@{version='1.0.0';commit=('a'*40);previous='0.9.0';local=$true
-        pushed=$false;published=$false;windowsOnly=$true;dualPlatform=$false;macSigned=$false}
+        pushed=$false;published=$false;windowsOnly=$true;dualPlatform=$false;macSigned=$false;macIndex=$true}
     function Get-DockReleaseMacAssets { throw 'attempted remote archive' }
     try { Publish-DockGitHub 'fixture' $testRecord; throw 'accepted missing Windows-only marker' }
     catch { if ($_.Exception.Message -notmatch '匹配的版本提交') { throw } }
     function Invoke-DockGit { 'Release notes'; '[windows-only]'; '[skip ci]' }
     Publish-DockGitHub 'fixture' $testRecord
     Publish-DockGitHub 'fixture' $testRecord
-    if (!$testRecord.published -or $server.published -ne 1 -or $server.uploaded -ne 2 -or
+    if (!$testRecord.published -or $server.published -ne 1 -or $server.uploaded -ne 3 -or
+        $server.release.assets.name -cnotcontains 'latest-macos-arm64.json' -or
         $server.release.assets.name -cnotcontains 'latest.json' -or !($server.release.assets.name -like '*.exe')) {
         throw 'incorrect Windows-only publication'
     }
 }
-Write-Host 'PASS Windows-only retry, release marker, EXE and signed index'
+Write-Host 'PASS Windows-only retry, release marker, EXE and both signed indexes'

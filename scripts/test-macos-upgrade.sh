@@ -21,3 +21,7 @@ bash scripts/compile-macos-updater.sh "v$from" "$stage"
 "$stage/upgrade" "$stage" "$package" "$from" "$to"
 mkdir "$stage/home"
 HOME="$stage/home" "$stage/CodexDock.app/Contents/MacOS/CodexDock" --smoke-test | grep -F 'CodexDock UI OK (0)'
+# Exercise the installed reader as well as the previous client's replacement path.
+if [[ -f "$package/latest-macos-arm64.json" ]]; then
+    HOME="$stage/home" "$stage/CodexDock.app/Contents/MacOS/CodexDock" --check-update-feed | grep -Fx "Verified Mac update feed $to"
+fi
