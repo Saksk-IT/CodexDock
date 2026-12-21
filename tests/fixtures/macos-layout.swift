@@ -708,11 +708,12 @@ enum LayoutTest {
         for action in ["remove-cancel","remove-confirm"] {
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
-            for _ in 0..<60 where !window.isKeyWindow || archivedMenu?.window !== window {
+            for _ in 0..<60 where !window.isKeyWindow || archivedMenu?.window !== window || window.attachedSheet != nil {
                 try await Task.sleep(for: .milliseconds(50))
             }
-            guard window.isKeyWindow, window.attachedSheet == nil else {
-                throw LaunchError(message: "归档删除测试未获得独立的主窗口")
+            if let sheet = window.attachedSheet {
+                if let surface = sheet.contentView { try capture(surface, page: "removal-blocked") }
+                throw LaunchError(message: "归档操作前有其他弹窗，\(workspace.error ?? "无工作台错误")")
             }
             window.contentView?.layoutSubtreeIfNeeded()
             try await chooseRemoval(item, in: window)
@@ -732,20 +733,24 @@ enum LayoutTest {
             let point = NSPoint(x: frame.midX, y: frame.midY)
             // Press only inside this disposable host. Looking up the native
             // control avoids a foreground change consuming synthetic events.
-            let hit = sheet.accessibilityHitTest(sheet.convertPoint(toScreen: point)) as? NSAccessibilityProtocol
-            let hitIdentifier = hit?.accessibilityIdentifier()
-            if hitIdentifier == action, hit?.accessibilityPerformPress() == true {
+            // SwiftUI's virtual buttons can implement the AppKit selectors
+            // without formally conforming to NSAccessibilityProtocol.
+            let hit = sheet.accessibilityHitTest(sheet.convertPoint(toScreen: point)) as AnyObject?
+            let label = action == "remove-cancel" ? "取消" : "删除实例"
+            let matches = hit?.accessibilityIdentifier?() == action ||
+                (hit?.accessibilityRole?() == .button &&
+                 (hit?.accessibilityTitle?() == label || hit?.accessibilityLabel?() == label))
+            if matches, hit?.accessibilityPerformPress?() == true {
                 print("PASS native button \(action)")
             } else {
-                // Older SwiftUI hosts may not expose the button's AX identifier.
-                // Send a normal down/up pair directly to the sheet so SwiftUI's
-                // control tracking sees the same gesture as a real click.
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                // Queue the release for controls that track the press synchronously.
+                for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
                     guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
                     else { throw LaunchError(message: "无法模拟点击") }
-                    sheet.sendEvent(event)
+                    if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
+                    else { sheet.sendEvent(event) }
                 }
             }
             for _ in 0..<100 where workspace.removal != nil || workspace.busy || window.attachedSheet != nil {
