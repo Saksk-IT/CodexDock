@@ -137,27 +137,25 @@ impl Catalog {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
         let (nodes, skipped) = crate::nodes::parse(bytes)?;
         Ok(Self {
-            nodes: nodes.into_iter().map(Node::seal).collect::<Result<_>>()?,
+            nodes: nodes.into_iter().map(Route::seal).collect::<Result<_>>()?,
             skipped,
         })
     }
 }
 
-impl Node {
-    fn seal(self) -> Result<Route> {
+impl Route {
+    fn seal(node: Node) -> Result<Self> {
         let id = Uuid::new_v4();
         Ok(Route {
             id,
-            name: self.name,
-            kind: self.kind,
+            name: node.name,
+            kind: node.kind,
             follow_system: false,
-            sealed: Protected::seal(&format!("proxy/{id}"), &self.value)
+            sealed: Protected::seal(&format!("proxy/{id}"), &node.value)
                 .context("无法加密代理节点")?,
         })
     }
-}
 
-impl Route {
     fn node(&self) -> Result<Value> {
         let raw = self
             .sealed
