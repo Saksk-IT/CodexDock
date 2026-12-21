@@ -358,9 +358,12 @@ struct RecoveryInspector: View {
                 if history { continue }
                 rules[item.id] = try? RecoveryPlan.load(item.id)
                 guard item.hasLogin else { throw LaunchError(message: "请先绑定账号。") }
-                let native = rules[item.id]?.options.mode.sends == true && item.pid != nil
-                let desktop = native ? try RecoveryDesktop(item) : nil
-                scans[item.id] = try await RecoveryTarget.inspect(item.id, [], since: item.started ?? 1, desktop: desktop)
+                if rules[item.id]?.options.mode.sends == true, item.pid != nil {
+                    let desktop = try RecoveryDesktop(item)
+                    scans[item.id] = try await RecoveryTarget.inspect(item.id, [], desktop: desktop, since: desktop.started)
+                } else {
+                    scans[item.id] = try await RecoveryTarget.preview(item.id, [], since: item.started ?? 1)
+                }
             } catch { if Task.isCancelled { return }; problems[item.id] = error.localizedDescription }
         }
     }

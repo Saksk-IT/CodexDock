@@ -1,14 +1,15 @@
 //! Desktop-only automatic recovery. Readiness and progress can be queried
-//! repeatedly. A start or interrupt is issued at most once, on the pinned link.
+//! repeatedly. A start is issued at most once, on the pinned link.
 use super::{
-    apps::Desktop, automatic, catalog, link::Link, recovery, service, storage, switch, transfer,
+    apps::Desktop, automatic, catalog, launch, link::Link, recovery, service, storage, switch,
+    transfer,
 };
 use crate::desktop_rpc::{history, sandboxes};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    fs,
     io::{self, Write},
     path::Path,
     thread,
@@ -86,6 +87,10 @@ fn inspect(home: &Path, id: Uuid, row: &Value, cwd: &Path) -> Result<Value> {
     let turn = json!({"id":row["turn"],"status":row["state"],"completedAt":row["completed"],
         "error":{"codexErrorInfo":row["error"]}});
     let mut result = automatic::inspect(id, row, &turn, cwd, home)?;
+    // The project directory alone cannot distinguish a different desktop
+    // project or a replaced rollout. Keep the local path out of the log.
+    let context = serde_json::to_vec(&(&row["path"], &row["project"]))?;
+    result["desktopContext"] = json!(format!("{:x}", Sha256::digest(context)));
     if row["active"] == true && row["waiting"] == true {
         result["state"] = json!("waiting");
     }
@@ -207,7 +212,38 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn act(&self, pause: bool, mut report: impl FnMut(&str) -> Result<()>) -> Result<Value> {
+    fn account(&self) -> Result<Value> {
+        let raw = self.rpc(json!({"op":"limits"}))?;
+        let limits = service::format_limits(&raw)?;
+        let who = &raw["identity"];
+        ensure!(
+            who["email"]
+                .as_str()
+                .is_some_and(|email| email.eq_ignore_ascii_case(&self.proof.identity.0))
+                && (limits["accountId"].is_null() || limits["accountId"] == self.proof.identity.1),
+            "桌面登录与原实例不符"
+        );
+        let proof = transfer::binding(self.home)?.context("原实例未登录")?;
+        ensure!(proof.identity == self.proof.identity, "桌面登录已变化");
+        Ok(
+            json!({"email":who["email"],"userId":who["userId"],"workspace":who["workspace"],
+            "plan":who["plan"],"limits":limits,"updated":chrono::Utc::now().timestamp(),
+            "binding":proof.stamp, "loginKey":catalog::identity_key(&proof.identity)}),
+        )
+    }
+
+    fn quit_idle(&self) -> Result<()> {
+        self.verify_binding()?;
+        (self.control)()?;
+        let reply = self.rpc(json!({"op":"quit"}))?;
+        ensure!(
+            reply["quitting"] == true,
+            "原桌面仍有任务或状态不明，已暂缓换号"
+        );
+        Ok(())
+    }
+
+    fn act(&self, mut report: impl FnMut(&str) -> Result<()>) -> Result<Value> {
         let input = self.input;
         let id = Uuid::parse_str(input["id"].as_str().context("缺少会话")?)?;
         let cwd = Path::new(input["cwd"].as_str().context("缺少项目")?);
@@ -215,54 +251,20 @@ impl Session<'_> {
         let _thread = switch::thread_lock(self.home, id)?;
         (self.control)()?;
         self.verify_binding()?;
-        if !pause {
-            let limits = service::format_limits(&self.rpc(json!({"op":"limits"}))?)?;
-            ensure!(
-                limits["accountId"] == input["accountId"] && automatic::enough(&limits, input),
-                "桌面账号或可用额度未通过核验"
-            );
-        }
+        let limits = service::format_limits(&self.rpc(json!({"op":"limits"}))?)?;
+        ensure!(
+            limits["accountId"] == input["accountId"] && automatic::enough(&limits, input),
+            "桌面账号或可用额度未通过核验"
+        );
         let raw = self.one(id)?;
         let current = inspect(self.home, id, &raw, cwd)?;
+        ensure!(
+            input["desktopContext"] == current["desktopContext"],
+            CHANGED
+        );
         let mut request = json!({"id":id,"turn":raw["turn"],"state":raw["state"],"error":raw["error"],
             "cwd":cwd,"path":raw["path"],"project":raw["project"],"model":raw["model"]});
         self.verify_binding()?;
-        if pause {
-            ensure!(
-                input["allowInterrupt"] == true
-                    && current["state"] == "running"
-                    && current["sent"] == false
-                    && automatic::same_turn(input, &current),
-                CHANGED
-            );
-            request["op"] = json!("stop");
-            request["beforeClose"] = json!(true);
-            (self.control)()?;
-            let start = chrono::Utc::now().timestamp();
-            ensure!(
-                self.rpc(request)?["stopping"] == true,
-                "原桌面未确认暂停，已保留窗口"
-            );
-            for _ in 0..12 {
-                thread::sleep(Duration::from_millis(250));
-                let row = inspect(self.home, id, &self.one(id)?, cwd)?;
-                ensure!(automatic::same_turn(&current, &row), CHANGED);
-                if row["state"] == "running" {
-                    continue;
-                }
-                ensure!(
-                    row["state"] == "interrupted"
-                        && row["ended"]
-                            .as_i64()
-                            .is_some_and(|at| at >= start && at <= chrono::Utc::now().timestamp()),
-                    "原桌面未确认本轮暂停"
-                );
-                fs::File::create_new(marker_dir(self.home)?.join(automatic::marker(&row)))?
-                    .sync_all()?;
-                return Ok(row);
-            }
-            bail!("暂停结果待核对，已保留窗口");
-        }
         automatic::verify(input, &current)?;
         let prompt = input["prompt"]
             .as_str()
@@ -351,6 +353,16 @@ pub(super) fn run(action: &str, app: &Desktop, home: &Path, input: &Value) -> Re
     };
     match action {
         "watch-turn" => session.review(),
+        "native-account" => session.account(),
+        "quit-idle" => {
+            session.quit_idle()?;
+            let until = Instant::now() + Duration::from_secs(8);
+            while launch::running(app).contains_key(&home.join("desktop")) {
+                ensure!(Instant::now() < until, "原桌面尚未正常退出，已停止换号");
+                thread::sleep(Duration::from_millis(200));
+            }
+            Ok(json!({"closed":true}))
+        }
         "open-thread" => {
             let id = Uuid::parse_str(input["id"].as_str().context(CHANGED)?)?;
             let response = session.rpc(json!({"op":"open","id":id,"cwd":input["cwd"]}))?;
@@ -373,9 +385,9 @@ pub(super) fn run(action: &str, app: &Desktop, home: &Path, input: &Value) -> Re
                 thread::sleep(Duration::from_millis(400));
             }
         }
-        "pause-turn" | "continue-turn" => {
+        "continue-turn" => {
             let mut phase = String::new();
-            session.act(action == "pause-turn", |event| {
+            session.act(|event| {
                 if input["progress"] == true && event != phase {
                     println!("{}", json!({"phase":event}));
                     io::stdout().flush()?;

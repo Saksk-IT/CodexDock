@@ -1,5 +1,5 @@
-//! Automatic recovery reads only local thread metadata and the last turn.
-//! Offline metadata only. Desktop operations never go through this client.
+//! User-requested rule previews only. This client cannot decide to close a
+//! desktop or send a turn. Live recovery always uses the desktop connection.
 use super::Client;
 use crate::macos::{automatic, recovery, switch};
 use anyhow::{ensure, Context, Result};
@@ -30,20 +30,18 @@ impl Client {
     }
 
     pub(super) async fn review(&mut self, input: &Value, home: &Path) -> Result<Value> {
-        let quitting = input["beforeQuit"] == true;
+        ensure!(
+            input["beforeQuit"] != true && input.get("pid").is_none(),
+            "请通过原桌面核对实时状态"
+        );
         let since = input["since"].as_i64().filter(|v| *v > 0);
         let mut rows = Vec::new();
-        if quitting || since.is_some() {
+        if let Some(start) = since {
             let mut cursor = None;
             let mut seen = HashSet::new();
             for _ in 0..10 {
                 let page = self.sessions(cursor.as_deref()).await?;
                 for session in page["threads"].as_array().context("无法核对桌面会话")? {
-                    ensure!(
-                        !quitting || idle(session),
-                        "有正在执行、待交互或状态未知的会话，保留桌面窗口"
-                    );
-                    let Some(start) = since else { continue };
                     let id = Uuid::parse_str(session["id"].as_str().context("会话缺少编号")?)?;
                     if !seen.insert(id)
                         || (idle(session) && session["updated"].as_i64().is_some_and(|t| t < start))
@@ -59,8 +57,7 @@ impl Client {
                     } else {
                         None
                     };
-                    // Never treat a task in a terminal or a foreign thread as
-                    // one that this desktop has given us permission to stop.
+                    // A terminal thread is not a desktop recovery candidate.
                     if row.as_ref().is_some_and(|r| r["desktop"] != true) {
                         ensure!(idle(session), "其他客户端仍有活动会话，保留窗口");
                         continue;
@@ -97,9 +94,7 @@ impl Client {
                 cursor.is_none(),
                 "会话超过 500 条，无法完整检查，请手动核对"
             );
-            if since.is_some() {
-                return Ok(json!(rows));
-            }
+            return Ok(json!(rows));
         }
         for target in recovery::selection(input)? {
             let cwd = target.cwd.context("未提供会话项目")?;

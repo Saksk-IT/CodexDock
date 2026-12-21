@@ -29,8 +29,10 @@ async request => {
   try {
     const rpc = (method, params) => manager.sendRequest(method, params, {priority:'interactive', timeoutMs:4000})
     const mac = request.platform === 'macos'
+    let identity
     const account = async () => {
       const {account, userId} = await rpc('account/read', {refreshToken:false})
+      if (mac) identity = {email:account?.email,plan:account?.planType,workspace:account?.workspaceName,userId}
       return account?.type === 'chatgpt' && typeof account.email === 'string' &&
         account.email.trim().toLowerCase() === request.email?.trim().toLowerCase() &&
         (!request.user || userId === request.user) &&
@@ -69,7 +71,13 @@ async request => {
     if (request.op === 'probe') return {connected:true, count:(await loaded()).size}
     if (request.op === 'quit') {
       if (request.email && !(await account())) return {mismatch:true}
-      for (const id of await loaded()) if ((await read(id)).status.type === 'active') return {busy:true}
+      const ids = await loaded()
+      for (const id of ids) {
+        const {status} = await read(id)
+        if (status.type === 'active' || (mac && (status.type !== 'idle' || status.activeFlags?.length))) return {busy:true}
+      }
+      // A new chat may have loaded while the other chats were checked.
+      if (mac && [...await loaded()].some(id => !ids.has(id))) return {busy:true}
       if (Date.now() >= expires) return {busy:true}
       desktop.quit({relaunch:false})
       return {quitting:true}
@@ -77,7 +85,8 @@ async request => {
     if (!(await account())) return {mismatch:true}
     if (mac && request.op === 'limits') {
       const limits = await rpc('account/rateLimits/read', null)
-      return {rateLimits:limits.rateLimitsByLimitId?.codex ?? limits.rateLimits,
+      return {identity,rateLimits:limits.rateLimitsByLimitId?.codex ?? limits.rateLimits,
+        rateLimitResetCredits:limits.rateLimitResetCredits,
         accountId:limits.accountId,ordinaryUsageAllowed:limits.ordinaryUsageAllowed}
     }
     if (request.op === 'open') {
@@ -126,13 +135,14 @@ async request => {
     }
     if (!same(thread) || !(await unchanged())) return {skip:true}
     if (request.op === 'stop') {
-      if (thread.status.type !== 'active' || request.state !== 'inProgress') return {skip:true}
+      if (mac || thread.status.type !== 'active' || request.state !== 'inProgress') return {skip:true}
       if (request.beforeClose && thread.status.activeFlags?.length !== 0) return {skip:true}
       if (Date.now() >= expires) return {skip:true}
       await rpc('turn/interrupt',{threadId:id,turnId:request.turn})
       return {stopping:true}
     }
     if (request.op !== 'start' || !request.prompt?.trim() || !['failed','interrupted'].includes(request.state)) return null
+    if (mac && (request.state !== 'failed' || request.error !== 'usageLimitExceeded')) return {skip:true}
     if (thread.status.type === 'notLoaded') {
       const restored = await rpc('thread/resume',{threadId:id,excludeTurns:true})
       thread = restored.thread

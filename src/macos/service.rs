@@ -360,7 +360,7 @@ pub(super) fn run(
     // catalog lock is released. They do not modify the login or send a turn.
     let _guard = (!matches!(
         action,
-        "thread" | "threads" | "turns" | "inspect" | "watch-turn"
+        "thread" | "threads" | "turns" | "inspect" | "preview-turn"
     ))
     .then(|| super::switch::job_lock(home))
     .transpose()?;
@@ -372,7 +372,7 @@ pub(super) fn run(
         let mut client = timeout(limit, Client::start(command(cli, home, &options)?))
             .await
             .context("CLI 连接超时")??;
-        if action == "watch-turn" {
+        if action == "preview-turn" {
             return timeout(limit, client.review(&input, home))
                 .await
                 .context("会话检查超时，已保留原窗口")?;

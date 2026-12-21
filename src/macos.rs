@@ -392,8 +392,8 @@ pub(super) fn run() -> Result<()> {
             println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
-        | "watch-turn" | "open-thread" | "native-ready" | "continue-turn"
-        | "pause-turn" | "authorize")
+        | "preview-turn" | "watch-turn" | "open-thread" | "native-ready"
+        | "native-account" | "continue-turn" | "quit-idle" | "authorize")
             if args.len() == 2 =>
         {
             let target = id(&args[1])?;
@@ -413,13 +413,16 @@ pub(super) fn run() -> Result<()> {
                     );
                 }
             }
-            if matches!(action, "watch-turn" | "continue-turn" | "pause-turn") {
+            if matches!(
+                action,
+                "preview-turn" | "watch-turn" | "continue-turn" | "quit-idle" | "native-account"
+            ) {
                 ensure!(
                     !options.flagged && !options.archived,
                     "已归档或标记降智的实例不参与自动续跑"
                 );
             }
-            if matches!(action, "continue-turn" | "pause-turn") {
+            if matches!(action, "continue-turn" | "quit-idle") {
                 ensure!(
                     env::var_os("CODEXDOCK_JOB").is_some(),
                     "请从工作台启动自动恢复"
@@ -427,19 +430,24 @@ pub(super) fn run() -> Result<()> {
             }
             // Hold the login stable before releasing the catalog. Independent
             // sessions, read-only views and the desktop can all share it.
-            let _reader = matches!(
+            let _lease = if action == "quit-idle" {
+                Some(switch::exclusive_client(&home)?)
+            } else if matches!(
                 action,
                 "threads"
                     | "turns"
                     | "inspect"
+                    | "preview-turn"
                     | "watch-turn"
                     | "open-thread"
                     | "native-ready"
+                    | "native-account"
                     | "continue-turn"
-                    | "pause-turn"
-            )
-            .then(|| switch::cli_lock(&home))
-            .transpose()?;
+            ) {
+                Some(switch::cli_lock(&home)?)
+            } else {
+                None
+            };
             drop(store);
             let live = env::var_os("CODEXDOCK_JOB").is_some();
             ensure!(action != "authorize" || live, "请从工作台授权");
@@ -450,9 +458,13 @@ pub(super) fn run() -> Result<()> {
             };
             let result = if matches!(
                 action,
-                "continue-turn" | "pause-turn" | "open-thread" | "native-ready"
-            ) || (action == "watch-turn" && req.get("pid").is_some())
-            {
+                "continue-turn"
+                    | "quit-idle"
+                    | "open-thread"
+                    | "native-ready"
+                    | "watch-turn"
+                    | "native-account"
+            ) {
                 native::run(action, &search.desktop()?, &home, &req)?
             } else {
                 service::run(action, &verified_cli(&search)?, &home, options, req)?
@@ -492,8 +504,10 @@ pub(super) fn run() -> Result<()> {
                 };
             if matches!(action, "desktop" | "desktop-bound") {
                 let _launch = switch::desktop_lock(&home)?;
+                let mut automatic = false;
                 if action == "desktop-bound" {
                     let expected = input()?;
+                    automatic = expected["automatic"] == true;
                     let account = id(expected["account"].as_str().context("请选择账号")?)?;
                     ensure!(
                         store.bound(item.id).is_some_and(|row| row.id == account)
@@ -502,10 +516,15 @@ pub(super) fn run() -> Result<()> {
                         "绑定已变更，已取消自动启动。请核对账号后手动启动。"
                     );
                 }
-                let project = item.project.is_some();
+                // A manual project launch can request a new chat. An automatic
+                // restart must leave existing threads in place and use the pipe.
+                let project = item.project.is_some() && !automatic;
+                let native = automatic
+                    || env::var_os("CODEXDOCK_NATIVE").as_deref()
+                        == Some(std::ffi::OsStr::new("1"));
                 let proxy = item.options.proxy.clone();
                 drop(store);
-                return launch::desktop(&search.desktop()?, &home, &work, project, &proxy);
+                return launch::desktop(&search.desktop()?, &home, &work, project, &proxy, native);
             }
             let cli = verified_cli(&search)?;
             if action.starts_with("terminal") {

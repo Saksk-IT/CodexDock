@@ -1,7 +1,10 @@
 use super::*;
 use crate::macos::tests::Sandbox;
 use rusqlite::{params, Connection};
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+};
 
 struct Fixture {
     root: Sandbox,
@@ -108,7 +111,7 @@ fn original_window_owns_turn_and_progress_including_approval() -> Result<()> {
         }
     };
     let mut phases = vec![];
-    let result = f.session(&call).act(false, |phase| {
+    let result = f.session(&call).act(|phase| {
         phases.push(phase.to_owned());
         Ok(())
     })?;
@@ -151,8 +154,8 @@ fn lost_reply_or_new_user_turn_never_resends_or_stops() -> Result<()> {
         };
         let mut session = f.session(&call);
         session.control = &control;
-        assert!(session.act(false, |_| Ok(())).is_err());
-        assert!(f.session(&call).act(false, |_| Ok(())).is_err());
+        assert!(session.act(|_| Ok(())).is_err());
+        assert!(f.session(&call).act(|_| Ok(())).is_err());
         assert_eq!(count.get(), 1);
     }
     Ok(())
@@ -165,6 +168,7 @@ fn stale_login_other_project_other_thread_and_cli_are_never_sent() -> Result<()>
         "loginKey",
         "email",
         "project",
+        "desktopContext",
         "turn",
         "id",
         "desktop",
@@ -186,50 +190,53 @@ fn stale_login_other_project_other_thread_and_cli_are_never_sent() -> Result<()>
                 _ => panic!("invalid entry reached desktop send"),
             }
         };
-        assert!(f.session(&call).act(false, |_| Ok(())).is_err(), "{field}");
+        assert!(f.session(&call).act(|_| Ok(())).is_err(), "{field}");
         assert!(!f.root.0.join(".dock-recovery").exists());
     }
     Ok(())
 }
 
 #[test]
-fn active_desktop_snapshot_guards_quit_and_only_exact_pause_gets_marker() -> Result<()> {
+fn busy_or_unconfirmed_desktop_never_receives_an_interrupt_or_a_start() -> Result<()> {
     let mut f = Fixture::new()?;
     f.input["since"] = json!(1234);
-    f.input["allowInterrupt"] = json!(true);
     f.input["beforeQuit"] = json!(true);
-    let halted = Cell::new(false);
     let mut row = f.thread.clone();
     row["active"] = json!(true);
     row["state"] = json!("inProgress");
     row["status"] = json!({"type":"active","activeFlags":[]});
     let call = |req: Value| -> Result<Value> {
         match req["op"].as_str().unwrap() {
-            "scan" => {
-                let mut r = row.clone();
-                if halted.get() {
-                    r["status"] = json!({"type":"idle"});
-                    r["active"] = json!(false);
-                    r["state"] = json!("interrupted");
-                    r["completed"] = json!(chrono::Utc::now().timestamp());
-                }
-                Ok(json!({"rows":[r]}))
-            }
-            "stop" => {
-                assert_eq!(req["beforeClose"], true);
-                assert_eq!(req["turn"], "original");
-                assert_eq!(req["id"], row["id"]);
-                halted.set(true);
-                Ok(json!({"stopping":true}))
-            }
-            _ => panic!("unexpected operation"),
+            "scan" => Ok(json!({"rows":[row]})),
+            "limits" => Ok(Fixture::limits()),
+            "quit" => Ok(json!({"busy":true})),
+            _ => panic!("unexpected interrupt or start"),
         }
     };
     assert!(f.session(&call).review().is_err());
-    assert!(!halted.get());
+    assert!(f.session(&call).quit_idle().is_err());
+    assert!(f.session(&call).act(|_| Ok(())).is_err());
     f.input["beforeQuit"] = json!(false);
     assert_eq!(f.session(&call).review()?[0]["state"], "running");
-    f.session(&call).act(true, |_| Ok(()))?;
-    assert_eq!(f.session(&call).review()?[0]["paused"], true);
+    f.input["binding"] = json!("stale");
+    assert!(f
+        .session(&|_| panic!("unexpected close"))
+        .quit_idle()
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn desktop_account_requires_the_expected_workspace_and_identity() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut raw = Fixture::limits();
+    raw["identity"] = json!({"email":f.input["email"],"userId":"demo","workspace":"test"});
+    let info = f.session(&|_| Ok(raw.clone())).account()?;
+    assert_eq!(info["loginKey"], f.input["loginKey"]);
+    assert_eq!(info["binding"], f.input["binding"]);
+    assert_eq!(info["userId"], "demo");
+    assert_eq!(info["workspace"], "test");
+    raw["accountId"] = json!("changed");
+    assert!(f.session(&|_| Ok(raw.clone())).account().is_err());
     Ok(())
 }

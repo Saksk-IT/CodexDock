@@ -133,9 +133,9 @@ extension Workspace {
         fields["week"] = plan.week
         fields["prompt"] = plan.prompt
         fields["desktop"] = row.desktop
-        fields["reveal"] = recoveryLog[id]?.first?.entries.count == 1
+        fields["desktopContext"] = row.desktopContext
+        fields["reveal"] = plan.options.mode == .single
         fields["progress"] = true
-        if row.state == "interrupted" { fields["pausedAt"] = row.ended }
         let input = try JSONSerialization.data(withJSONObject: fields)
         let job = JobControl()
         recoveryJobs[id, default: [:]][row.id] = job

@@ -3,6 +3,9 @@
 set -euo pipefail
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
 [[ $# == 1 && -f "$1" ]]
+if command -v node >/dev/null; then
+    node "$(dirname "$0")/../tests/fixtures/desktop-rpc.cjs"
+fi
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/codexdock-test.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 sandbox=$(cd "$sandbox" && pwd -P)
@@ -309,7 +312,7 @@ env = dict(os.environ, FIXTURE_AUTO="1")
 account = json.loads(subprocess.check_output([exe,"account",profile],env=env))
 def watch():
     query = {"items":[{"id":thread,"cwd":os.environ["FIXTURE_CWD"]}]}
-    return json.loads(subprocess.check_output([exe,"watch-turn",profile],env=env,
+    return json.loads(subprocess.check_output([exe,"preview-turn",profile],env=env,
                       input=json.dumps(query).encode()))[0]
 row = watch()
 assert row["state"] == "quota" and not row["sent"]
@@ -346,10 +349,10 @@ scan = {"since":int(time.time())-60}
 def query(action, data):
     return json.loads(subprocess.check_output([exe,action,profile],env=env,timeout=8,
                                                input=json.dumps(data).encode()))
-rows = query("watch-turn",scan)
+rows = query("preview-turn",scan)
 assert [r["state"] for r in rows] == ["quota","quota","running","waiting","completed","previous"]
 assert rows[0]["project"] != rows[1]["project"]
-assert subprocess.run([exe,"watch-turn",profile],env=env,input=json.dumps(dict(scan,beforeQuit=True)),
+assert subprocess.run([exe,"preview-turn",profile],env=env,input=json.dumps(dict(scan,beforeQuit=True)),
                       text=True,capture_output=True).returncode != 0
 def start(target, verb="continue-turn", **extra):
     request = dict(target,binding=account["binding"], loginKey=account["loginKey"], email=account["email"],
@@ -360,12 +363,16 @@ def start(target, verb="continue-turn", **extra):
     return job
 trap = home / "unexpected-cli"
 env["FIXTURE_REJECT_CLI"] = str(trap)
-for verb, target in [("pause-turn",rows[2]),("continue-turn",rows[0]),("continue-turn",rows[1])]:
-    with start(target,verb,pid=42,started=1,allowInterrupt=True) as pending:
-        assert pending.wait(timeout=8) != 0
-        assert not trap.exists() and "继续测试" not in pending.stderr.read().decode()
+for verb in ["native-account","watch-turn","open-thread","quit-idle","native-ready","continue-turn","pause-turn"]:
+    for pin in [{}, dict(pid=42,started=1)]:
+        with start(rows[0],verb,**pin) as pending:
+            assert pending.wait(timeout=8) != 0
+            assert not trap.exists() and "继续测试" not in pending.stderr.read().decode()
+with start(rows[1],pid=42,started=1) as pending:
+    assert pending.wait(timeout=8) != 0
+    assert not trap.exists() and "继续测试" not in pending.stderr.read().decode()
 del env["FIXTURE_REJECT_CLI"]
-assert not any(r["sent"] for r in query("watch-turn",scan))
+assert not any(r["sent"] for r in query("preview-turn",scan))
 assert auth.read_bytes() == login
 print("PASS offline scan, no CLI on disconnected desktop, no turn or login changes")
 # A claim left by the desktop must survive unbind and rebind.

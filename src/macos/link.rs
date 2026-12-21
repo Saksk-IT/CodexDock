@@ -76,7 +76,7 @@ impl Link {
             .read_exact(&mut ready)
             .context("原生桌面连接繁忙，未发送")?;
         ensure!(ready == [1], RESTART);
-        if matches!(request["op"].as_str(), Some("start" | "stop")) {
+        if matches!(request["op"].as_str(), Some("start" | "quit")) {
             super::native::check_control()?;
         }
         // No retries after sending any part of a command.
@@ -131,7 +131,7 @@ fn exchange(mut stream: UnixStream, link: &Link, transport: &mut Transport) -> R
         secret == link.secret
             && matches!(
                 request["op"].as_str(),
-                Some("probe" | "scan" | "limits" | "start" | "stop" | "open")
+                Some("probe" | "scan" | "limits" | "start" | "quit" | "open")
             )
     );
     send(&mut stream, &transport.execute(request).ok())

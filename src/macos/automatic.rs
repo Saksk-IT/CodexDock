@@ -10,14 +10,6 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(super) fn marker(row: &Value) -> String {
-    format!(
-        "paused-{}-{}",
-        row["turn"].as_str().unwrap_or(""),
-        row["ended"]
-    )
-}
-
 pub(super) fn inspect(
     id: Uuid,
     row: &Value,
@@ -100,19 +92,14 @@ pub(super) fn inspect(
     // A preview can contain the first user message. Recovery history is
     // separate from the opt-in reply archive, so keep only an explicit name.
     let title = row["name"].as_str().filter(|s| !s.trim().is_empty());
-    let mut result = json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent,
+    Ok(
+        json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent,
         "desktop": row["source"]=="vscode", "title":title.map(|s| s.chars().take(140).collect::<String>()),
-        "ended":turn["completedAt"].as_i64(), "updated":row["updatedAt"].as_i64()});
-    if state == "interrupted" && result["ended"].is_i64() {
-        result["paused"] = json!(home
-            .join(".dock-recovery")
-            .join(marker(&result))
-            .try_exists()?);
-    }
-    Ok(result)
+        "ended":turn["completedAt"].as_i64(), "updated":row["updatedAt"].as_i64()}),
+    )
 }
 
-pub(super) fn same_turn(request: &Value, current: &Value) -> bool {
+fn same_turn(request: &Value, current: &Value) -> bool {
     ["id", "cwd", "project", "turn"]
         .iter()
         .all(|k| current[k].is_string() && current[k] == request[k])
@@ -122,14 +109,7 @@ pub(super) fn same_turn(request: &Value, current: &Value) -> bool {
 
 pub(super) fn verify(request: &Value, current: &Value) -> Result<()> {
     ensure!(
-        (current["state"] == "quota"
-            || (current["state"] == "interrupted"
-                && current["desktop"] == true
-                && current["paused"] == true
-                && current["ended"].is_i64()
-                && request["pausedAt"] == current["ended"]))
-            && current["sent"] == false
-            && same_turn(request, current),
+        current["state"] == "quota" && current["sent"] == false && same_turn(request, current),
         "会话已有进展、项目变化或本轮已发送，未重复续跑"
     );
     Ok(())

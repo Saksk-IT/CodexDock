@@ -10,6 +10,7 @@ struct RecoveryPolicy: Codable, Equatable {
     var mode: RecoveryMode = .off
     var parallel = 5
     var serialDirectory = false
+    // Kept for compatibility with saved policies. A running turn blocks switching.
     var allowInterrupt = false
     var automaticPool = false
     var excluded = Set<String>()
@@ -58,7 +59,7 @@ enum RecoveryVault {
     }
 }
 
-// A window number alone can be reused after a client restart. Carry both
+// A process ID alone can be reused after a client restart. Carry both
 // values from the verified snapshot through each job, including queued jobs.
 struct RecoveryDesktop: Encodable {
     let pid: Int32
@@ -83,8 +84,8 @@ struct RecoveryTarget: Codable, Identifiable {
     let sent: Bool
     var title: String?
     var desktop: Bool?
+    var desktopContext: String?
     var ended, updated: Double?
-    var paused: Bool?
 
     var canSend: Bool { desktop == true && state == "quota" && !sent }
     var selection: [String: String] { ["id": id, "cwd": cwd] }
@@ -107,18 +108,30 @@ struct RecoveryTarget: Codable, Identifiable {
 
     func matches(_ other: Self) -> Bool {
         id == other.id && turn == other.turn && project == other.project && cwd == other.cwd &&
-            (desktop != true || other.desktop == true)
+            desktopContext == other.desktopContext && (desktop != true || other.desktop == true)
     }
 
-    static func inspect(_ id: String, _ rows: [[String: String]], beforeQuit: Bool = false,
-                        since: UInt64? = nil, desktop: RecoveryDesktop? = nil) async throws -> [Self] {
-        try Task.checkCancellation()
+    static func inspect(_ id: String, _ rows: [[String: String]], desktop: RecoveryDesktop,
+                        since: UInt64? = nil, beforeQuit: Bool = false) async throws -> [Self] {
         var request: [String: Any] = ["items": rows, "beforeQuit": beforeQuit]
         request["since"] = since
-        desktop?.pin(&request)
+        desktop.pin(&request)
+        return try await read("watch-turn", id, request)
+    }
+
+    // Only for previewing a rule without a connected desktop. This result
+    // cannot be used to decide whether an open window can be closed.
+    static func preview(_ id: String, _ rows: [[String: String]], since: UInt64? = nil) async throws -> [Self] {
+        var request: [String: Any] = ["items": rows]
+        request["since"] = since
+        return try await read("preview-turn", id, request)
+    }
+
+    private static func read(_ verb: String, _ id: String, _ request: [String: Any]) async throws -> [Self] {
+        try Task.checkCancellation()
         let data = try JSONSerialization.data(withJSONObject: request)
         let result = try await Task.detached {
-            try JSONDecoder().decode([Self].self, from: Runtime.call(["watch-turn", id], input: data))
+            try JSONDecoder().decode([Self].self, from: Runtime.call([verb, id], input: data))
         }.value
         try Task.checkCancellation()
         return result
@@ -204,16 +217,13 @@ struct RecoveryPlan: Codable {
         return options.mode == .single ? Array(eligible.prefix(1)) : eligible
     }
 
-    func checkActivity(_ rows: [RecoveryTarget]) throws -> [RecoveryTarget] {
+    func checkActivity(_ rows: [RecoveryTarget]) throws {
         guard !rows.contains(where: { $0.state == "waiting" || $0.state == "unknown" }) else {
             throw LaunchError(message: "有会话等待审批、输入或核对，保留桌面窗口。")
         }
-        let running = rows.filter { $0.state == "running" }
-        guard running.isEmpty || (options.discover && options.mode == .multi && options.allowInterrupt &&
-            running.allSatisfy({ !excludes($0) && !$0.sent && $0.desktop == true })) else {
+        guard !rows.contains(where: { $0.state == "running" }) else {
             throw LaunchError(message: "其他任务仍在运行，结束后再检查。")
         }
-        return running
     }
 }
 

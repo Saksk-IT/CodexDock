@@ -21,14 +21,16 @@ const request = {
 async function scenario(change={}, opts={}) {
   let thread = {...original,...opts.thread}
   let latest = opts.turn || old
-  let disposed = 0, started = 0, resumed = 0, stopped = 0, reads=0
+  let disposed = 0, started = 0, resumed = 0, stopped = 0, reads=0, quits=0, lists=0
+  const opened=[]
   const manager = {
     async sendRequest(method, params) {
       if (params?.threadId) assert.equal(params.threadId, original.id)
       switch(method) {
         case 'account/read': return {account:{type:'chatgpt',email:request.email,accountId:request.workspace},userId:request.user}
         case 'account/rateLimits/read':return {rateLimitsByLimitId:{codex:{available:true}},privateField:'unrelated'}
-        case 'thread/loaded/list':return {data:[original.id]}
+        case 'thread/loaded/list':
+          return {data:++lists > 1 && opts.newChat ? [original.id, 'other'] : [original.id]}
         case 'thread/read':
           if (++reads === 2 && opts.race) latest = {id:'manual',status:'completed'}
           return {thread}
@@ -52,7 +54,10 @@ async function scenario(change={}, opts={}) {
     },
     [Symbol.dispose]() {disposed++}
   }
-  const appServices={desktopApplication:{quit(){throw Error('unexpected quit')}},
+  const appServices={desktopApplication:{
+    quit(opts){assert.equal(opts.relaunch,false);quits++},
+    showMainWindow({path}){opened.push(path)}
+  },
     appServerManagers:{async open(host){assert.equal(host,'local');return {status:'ready',manager}}}}
   const runtime={c:{1:{exports:{appServices,setAppServices(){}}}},m:{1:function setAppServices(){}}}
   const run=runInNewContext(source.replace('import(s)','fixture(s)'),{
@@ -64,17 +69,25 @@ async function scenario(change={}, opts={}) {
   try { reply=await run({...request,...change}) }
   catch(e){if(!opts.lost || e.message!=='response lost')throw e}
   assert.equal(disposed,1)
-  return {reply,started,resumed,stopped}
+  return {reply,started,resumed,stopped,quits,opened}
 }
 
 async function test(){
-  const fresh=await scenario()
+  const fresh=await scenario({reveal:true})
   assert.equal(fresh.reply.started,'native-turn')
   assert.equal(fresh.started,1)
   assert.equal(fresh.resumed,1)
+  assert.deepEqual(fresh.opened,['/local/thread-a'])
   const loaded=await scenario({},{thread:{status:{type:'idle'}}})
   assert.equal(loaded.started,1)
   assert.equal(loaded.resumed,0)
+  assert.deepEqual(loaded.opened,[])
+  assert.deepEqual((await scenario({op:'open'})).opened,['/local/thread-a'])
+  assert.deepEqual((await scenario({op:'open',cwd:'/Elsewhere'})).opened,[])
+  const idle={thread:{status:{type:'idle'}}}
+  assert.equal((await scenario({op:'quit'},idle)).quits,1)
+  assert.equal((await scenario({op:'quit'},{...idle,newChat:true})).quits,0)
+  assert.equal((await scenario({op:'quit',user:'other'},idle)).quits,0)
   for(const [change,opts] of [
     [{turn:'other'}],[{email:'other@example.invalid'}],[{workspace:'other'}],[{user:'other'}],
     [{cwd:'/project'}],[{path:'/other'}],[{project:'other'}],[{approval:'never'}],[{sandboxes:[]}],
@@ -86,13 +99,16 @@ async function test(){
   const pause={op:'stop',state:'inProgress',beforeClose:true}
   for(const flags of [[],['waitingOnApproval']]){
     const state={thread:{status:{type:'active',activeFlags:flags}},turn:{id:old.id,status:'inProgress'}}
-    assert.equal((await scenario(pause,state)).stopped,flags.length?0:1)
+    assert.equal((await scenario(pause,state)).stopped,0)
+    assert.equal((await scenario({op:'quit'},state)).quits,0)
+    assert.equal((await scenario({...pause,platform:undefined},state)).stopped,flags.length?0:1)
     const scan=await scenario({op:'scan',ids:[original.id]},state)
     assert.equal(scan.reply.rows[0].waiting,flags.length>0)
     assert.equal(scan.reply.rows[0].path,original.path)
   }
   const {reply}=await scenario({op:'limits'})
   assert.equal(reply.rateLimits.available,true)
+  assert.equal(reply.identity.email,request.email)
   assert.equal(reply.privateField,undefined)
   const windows=await scenario({platform:undefined,cwd:'/project',path:undefined})
   assert.equal(windows.started,1)

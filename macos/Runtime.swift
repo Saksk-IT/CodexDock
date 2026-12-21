@@ -82,7 +82,7 @@ struct Account: Decodable {
     let updated: Double
     let limits: Limits?
     let warning, message, reply: String?
-    let daily: [UsageDay]?
+    var daily: [UsageDay]?
     var binding: String?
     var loginKey: String?
     var userId: String?
@@ -171,7 +171,7 @@ struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-// Keep stdin open while a job is running. Rust owns and reaps the CLI child.
+// Closing stdin cancels the helper. A native observer leaves the desktop turn running.
 final class JobControl: @unchecked Sendable {
     private let lock = NSLock()
     private var file: FileHandle?
