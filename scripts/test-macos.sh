@@ -118,6 +118,7 @@ printf '{"id":"%s","name":"测试 B","options":{"proxy":"localhost:7711"}}' "$b"
 "$runtime" account "$b" | python3 -c 'import json,sys
 r=json.load(sys.stdin)
 assert r["limits"]["week"]==86.5 and r["limits"]["short"]==100
+assert r["skydive"]["trial"] is None and "warning" not in r
 assert r["limits"]["credits"]==1 and r["daily"][0]["tokens"]==1024'
 # A quota job may coexist with a read-only session query.
 python3 - "$runtime" "$b" <<'PY'

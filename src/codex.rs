@@ -271,6 +271,17 @@ pub async fn run(
     sync(&mut cli, exe, root, &home, account, job).await
 }
 
+async fn refresh_trial(account: &mut Account, home: &Path, proxy: Option<Endpoint>) {
+    account.skydive = crate::skydive_quota::read(
+        home,
+        &account.contact.plan,
+        account.uid.as_deref(),
+        account.workspace.account_id.as_deref(),
+        proxy.map(Endpoint::url),
+    )
+    .await;
+}
+
 async fn sync(
     cli: &mut Client,
     exe: &Path,
@@ -333,6 +344,7 @@ async fn sync(
     if matches!(job, Job::Login) {
         // Fetch a fresh quota snapshot separately after the login is installed.
         account.quota = None;
+        account.skydive = None;
         account.cards = None;
         account.card_until = None;
         account.allowed = None;
@@ -374,6 +386,7 @@ async fn sync(
             if let Some((reason, _)) = account.wake_blocker() {
                 // Keep the fresh quota snapshot so the row also explains the skip.
                 let note = format!("已跳过唤醒 · {reason}，未发送消息");
+                refresh_trial(&mut account, home, cli.proxy).await;
                 return Ok(Update {
                     login_file: None,
                     account,
@@ -405,13 +418,17 @@ async fn sync(
             let _ = merge_limits(&mut account, &r);
         }
     }
-    if !matches!(job, Job::Verify) {
-        if let Ok(Ok(v)) = timeout(
-            Duration::from_secs(7),
-            cli.call("account/usage/read", json!({})),
-        )
-        .await
-        {
+    if matches!(job, Job::Verify) {
+        refresh_trial(&mut account, home, cli.proxy).await;
+    } else {
+        let ((), usage) = tokio::join!(
+            refresh_trial(&mut account, home, cli.proxy),
+            timeout(
+                Duration::from_secs(7),
+                cli.call("account/usage/read", json!({}))
+            ),
+        );
+        if let Ok(Ok(v)) = usage {
             if let Some(rows) = v["dailyUsageBuckets"].as_array() {
                 account.daily = rows
                     .iter()

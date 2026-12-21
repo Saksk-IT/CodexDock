@@ -1,4 +1,5 @@
 import AppKit
+import CFNetwork
 import Combine
 import Foundation
 import UserNotifications
@@ -71,6 +72,19 @@ struct Limits: Decodable {
     var accountId: String?
 }
 
+struct SkydiveQuota: Decodable {
+    struct Trial: Decodable {
+        let remaining: Double
+        let exhausted: Bool
+        let minutes: Int
+        let resetAt: Double?
+        let willReset: Bool?
+    }
+
+    let endsAt: Double
+    let trial: Trial?
+}
+
 struct UsageDay: Decodable {
     let date: String
     let tokens: Int
@@ -86,6 +100,7 @@ struct Account: Decodable {
     var binding: String?
     var loginKey: String?
     var userId: String?
+    var skydive: SkydiveQuota?
 
     var identity: [String: String] {
         var fields = ["email": email]
@@ -201,6 +216,23 @@ final class JobControl: @unchecked Sendable {
 }
 
 enum Runtime {
+    // Finder launches do not normally inherit HTTPS_PROXY. Ask the system for
+    // this host only. The helper gives the account's task route precedence.
+    private static func skydiveProxy() -> String? {
+        guard let url = URL(string: "https://chatgpt.com"),
+              let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
+              let proxies = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as? [[String: Any]],
+              let first = proxies.first, let type = first[kCFProxyTypeKey as String] as? String,
+              type == kCFProxyTypeHTTPS as String || type == kCFProxyTypeHTTP as String,
+              let host = first[kCFProxyHostNameKey as String] as? String,
+              let port = first[kCFProxyPortNumberKey as String] as? Int, (1...65535).contains(port) else { return nil }
+        var proxy = URLComponents()
+        proxy.scheme = "http"
+        proxy.host = host
+        proxy.port = port
+        return proxy.string
+    }
+
     static func displayError(_ diagnostics: String) -> String {
         let summary = diagnostics.components(separatedBy: "\nCaused by:").first ?? diagnostics
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -240,6 +272,9 @@ enum Runtime {
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys.filter({ $0.hasPrefix("CODEXDOCK_NODE_") }) { environment[key] = nil }
         let route = try ProxyEngine.shared.connection(arguments, environment: &environment)
+        if let action = arguments.first, ["account", "test", "wake", "redeem", "authorize", "web-login"].contains(action) {
+            environment["CODEXDOCK_SKYDIVE_PROXY"] = skydiveProxy()
+        }
         for key in ["CODEXDOCK_DESKTOP", "CODEXDOCK_CLI"] {
             if let path = UserDefaults.standard.string(forKey: key), !path.isEmpty {
                 environment[key] = path

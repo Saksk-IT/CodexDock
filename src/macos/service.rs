@@ -1,7 +1,7 @@
 //! Small, short-lived connections to the selected profile's official CLI.
 //! Never forward server errors, stderr, authentication data or full thread records.
 use super::{launch, storage::Options};
-use crate::{credits, upstream};
+use crate::{credits, skydive_quota, upstream};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Stdio, time::Duration};
@@ -614,12 +614,36 @@ pub(super) fn run(
                 }
             }
         }
-        if let Ok(Ok(usage)) = timeout(
-            Duration::from_secs(7),
-            client.call("account/usage/read", json!({})),
-        )
-        .await
-        {
+        let plan = result["plan"].as_str().unwrap_or_default();
+        let trial = async {
+            let proxy = match options.background_route() {
+                "" if ureq::Proxy::try_from_env().is_none() => {
+                    std::env::var("CODEXDOCK_SKYDIVE_PROXY").ok()
+                }
+                "" => None,
+                "direct" => Some("direct".to_owned()),
+                route => Some(format!("http://{}", launch::endpoint(route).ok()?)),
+            };
+            skydive_quota::read(
+                home,
+                plan,
+                result["userId"].as_str(),
+                result["limits"]["accountId"].as_str(),
+                proxy,
+            )
+            .await
+        };
+        let (trial, usage) = tokio::join!(
+            trial,
+            timeout(
+                Duration::from_secs(7),
+                client.call("account/usage/read", json!({}))
+            ),
+        );
+        if plan.eq_ignore_ascii_case("plus") {
+            result["skydive"] = json!({"endsAt":skydive_quota::ENDS_AT, "trial":trial});
+        }
+        if let Ok(Ok(usage)) = usage {
             let daily: Vec<Value> = usage["dailyUsageBuckets"].as_array().into_iter().flatten()
                 .filter_map(|d| Some(json!({"date":d["startDate"].as_str()?.get(..10)?,"tokens":d["tokens"].as_u64()?}))).collect();
             result["daily"] = json!(daily);

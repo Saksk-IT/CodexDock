@@ -210,6 +210,84 @@ pub(crate) fn check(c: &mut Canvas, x: f32, y: f32, yes: bool, act: Action) {
         c.line(x + 7., y + 12., x + 14., y + 5., PAPER, 2.)
     }
 }
+fn skydive_height(a: &Account) -> f32 {
+    if a.active() && a.contact.plan.eq_ignore_ascii_case("plus") {
+        52.
+    } else {
+        0.
+    }
+}
+
+fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
+    let Rect(x, y, w, _) = r;
+    let status = if at >= crate::skydive_quota::ENDS_AT {
+        Some("试用已结束")
+    } else if let Some(trial) = &a.skydive {
+        trial.reset_at.filter(|&t| t <= at).map(|_| "待刷新")
+    } else {
+        Some("暂不可用")
+    };
+    c.fill(Rect(x, y, w, 1.), LINE, 0.);
+    c.t(x, y + 2., 87., "Skydive 剩余", 12, INK, true);
+    if let Some(status) = status {
+        c.right(x + 90., y + 2., w - 90., status, 12, SUB, false);
+        return;
+    }
+    let Some(trial) = &a.skydive else { return };
+    let p = trial.remaining;
+    let color = if p <= 10. { RED } else { TONES[0] };
+    let percent = if !trial.exhausted && p < 1. {
+        "<1%".to_owned()
+    } else {
+        format!("{}%", (p * 100.).round() / 100.)
+    };
+    let estimate = if trial.exhausted {
+        "0 分钟".to_owned()
+    } else if p < 100. / 60. {
+        "不足 1 分钟".to_owned()
+    } else {
+        format!("约 {} 分钟", trial.minutes)
+    };
+    c.t(x + 88., y + 2., 62., &percent, 14, color, true);
+    c.right(x + w - 78., y + 2., 78., &estimate, 12, INK, false);
+    let bar = w - 230.;
+    if bar > 10. {
+        c.fill(Rect(x + 148., y + 12., bar, 6.), LINE, 3.);
+        c.fill(
+            Rect(x + 148., y + 12., bar * p.clamp(0., 100.) as f32 / 100., 6.),
+            color,
+            3.,
+        );
+    }
+    if let Some(t) = trial.reset_at {
+        c.t(
+            x,
+            y + 22.,
+            124.,
+            &format!("{} 重置", date(Some(t))),
+            11,
+            SUB,
+            false,
+        );
+        c.right(
+            x + 124.,
+            y + 22.,
+            w - 124.,
+            &countdown_at(t, at),
+            11,
+            SUB,
+            false,
+        );
+    } else {
+        let text = match trial.will_reset {
+            Some(true) => "首次使用后 7 天重置",
+            Some(false) => "本期不再重置",
+            None => "重置时间未知",
+        };
+        c.t(x, y + 22., w, text, 11, SUB, false);
+    }
+}
+
 #[path = "workspace.rs"]
 mod workspace;
 fn plan(a: &Account) -> String {

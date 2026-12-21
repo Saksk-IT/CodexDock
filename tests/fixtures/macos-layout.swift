@@ -1156,9 +1156,26 @@ enum LayoutTest {
             workspace.accounts[a.id] = Account(email: "example@example.invalid", plan: "Plus",
                 workspace: "开发", updated: now, limits: limits, warning: nil, message: nil, reply: nil,
                 daily: (10...23).map { UsageDay(date: "2026-01-\($0)", tokens: (($0 * 179) % 1400 + 200) * 100000) }, binding: "proof")
-            workspace.accounts[linked.id] = workspace.accounts[a.id]
+            let snapshot = #"{"endsAt":\#(now+900000),"trial":{"remaining":82,"exhausted":false,"minutes":49,"resetAt":\#(now+287400),"willReset":true}}"#
+            let sky = try JSONDecoder().decode(SkydiveQuota.self, from: Data(snapshot.utf8))
+            var active = workspace.accounts[a.id]
+            active?.skydive = sky
+            workspace.setInfo(active, for: linked)
+            let pending = SkydiveQuota.Trial(remaining: 100, exhausted: false, minutes: 60, resetAt: nil, willReset: true)
+            let roundedTrial = SkydiveQuota.Trial(remaining: 0, exhausted: false, minutes: 0, resetAt: nil, willReset: false)
             workspace.accounts[spare.id] = Account(email: spare.name, plan: "Plus", workspace: nil, updated: now,
-                limits: limits, warning: nil, message: nil, reply: nil, daily: nil, binding: "proof")
+                limits: limits, warning: nil, message: nil, reply: nil, daily: nil, binding: "proof",
+                skydive: SkydiveQuota(endsAt: now+900000, trial: pending))
+            guard workspace.quotaInfo(a)?.skydive?.trial?.remaining == 82,
+                  roundedTrial.percentage == "<1%", roundedTrial.estimate == "不足 1 分钟",
+                  workspace.quotaInfo(linked)?.skydive?.trial?.estimate == "约 49 分钟",
+                  workspace.quotaInfo(spare)?.skydive?.trial?.resetText == "首次使用后 7 天重置",
+                  workspace.quotaInfo(b)?.skydive == nil, workspace.quotaInfo(a)?.limits?.week == 48
+            else { throw LaunchError(message: "Skydive 试用额度与账号或实例不符") }
+            workspace.setInfo(nil, for: a)
+            guard workspace.quotaInfo(linked) == nil, workspace.quotaInfo(spare)?.skydive?.trial?.remaining == 100
+            else { throw LaunchError(message: "清除绑定时试用额度归属异常") }
+            workspace.setInfo(active, for: a)
             try verifyRegression(workspace, a, b)
             try await verifyQueue(sample("a", limits))
             try verifyUpdater()

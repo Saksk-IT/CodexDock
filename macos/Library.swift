@@ -326,7 +326,7 @@ private struct LibraryRow: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name + "\n" + subtitle + "\n查看账号详情")
                 if let quota = info?.limits {
-                    QuotaPair(limits: quota)
+                    QuotaPair(limits: quota, skydive: info?.skydive)
                 } else if item.hasLogin {
                     Text(workspace.quotaStatus(item)).font(.callout).foregroundStyle(.secondary)
                 }

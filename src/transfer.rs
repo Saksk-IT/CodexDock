@@ -551,6 +551,7 @@ fn merge_row(a: &mut Account, row: Incoming, running: bool, root: &Path) -> Resu
             a.retry = None;
             a.issue.clear();
             a.quota = None;
+            a.skydive = None;
             a.allowed = None;
             a.updated = 0;
             a.cards = None;

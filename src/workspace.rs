@@ -288,10 +288,14 @@ fn unit(
     let py = match (a, m.account(i)) {
         (Some(a), Some(k)) => {
             c.hit(Rect(l, y + 78., inner, 47.), ("more", k));
+            let extra = skydive_height(a);
             if a.active() {
                 metric(c, Rect(l, y + 140., inner, 64.), a, false, rule, color);
                 metric(c, Rect(l, y + 216.6, inner, 64.), a, true, rule, color);
-                mini(c, a, Rect(l, y + 293.2, inner, 71.), i, color);
+                if extra > 0. {
+                    skydive_meter(c, Rect(l, y + 293.2, inner, extra), a, now());
+                }
+                mini(c, a, Rect(l, y + 293.2 + extra, inner, 71.), i, color);
             } else {
                 let status = Verification::for_account(m, a, tasks);
                 let title = if status == Verification::Retry {
@@ -326,7 +330,7 @@ fn unit(
                     false,
                 );
             }
-            y + 364.2
+            y + 364.2 + extra
         }
         _ => {
             c.glyph("user", x + w / 2. - 13., y + 234., 26., SUB);
@@ -669,7 +673,9 @@ pub fn draw(
             .clone()
             .map(|i| {
                 let p = &m.units[i].profile;
-                let base = if m.account(i).is_none() { 498. } else { 461.2 };
+                let base = m
+                    .account(i)
+                    .map_or(498., |k| 461.2 + skydive_height(&m.accounts[k]));
                 base + match (p.last_pid, &p.launch_mode) {
                     (Some(_), InstanceLaunchMode::App) => 52.,
                     (Some(_), InstanceLaunchMode::Cli) => 36.8,

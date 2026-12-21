@@ -749,16 +749,28 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         return start + 275.;
     }
     let cw = (width - 28.) / 3.;
-    let pitch = if cards { 242. } else { 69. };
     let cols = if cards { 3 } else { 1 };
-    let height = ids.len().div_ceil(cols) as f32 * pitch;
+    let base = if cards { 242. } else { 69. };
+    let mut height = 0.;
+    let rows = ids
+        .chunks(cols)
+        .map(|ids| {
+            let extra = ids
+                .iter()
+                .map(|&k| skydive_height(&m.accounts[k]))
+                .fold(0., f32::max);
+            let y = start + height;
+            height += base + extra;
+            (y, extra)
+        })
+        .collect::<Vec<_>>();
     if !cards {
         c.panel(Rect(l, start, width, height))
     }
     for (j, &k) in ids.iter().enumerate() {
         let x = l + (j % cols) as f32 * (cw + 14.);
-        let y = start + (j / cols) as f32 * pitch;
-        if y > c.height || y + pitch < crate::frame::HEIGHT {
+        let (y, extra) = rows[j / cols];
+        if y > c.height || y + base + extra < crate::frame::HEIGHT {
             continue;
         }
         let a = &m.accounts[k];
@@ -768,7 +780,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
             x,
             y,
             if cards { cw } else { width },
-            if cards { 228. } else { 69. },
+            if cards { 228. } else { 69. } + extra,
         );
         if cards {
             c.panel(r);
@@ -781,7 +793,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
                 c.fill(Rect(l, y, width, 1.), LINE, 0.)
             }
             if selected {
-                c.fill(Rect(l + 1., y + 1., width - 2., 67.), 0xf5f8ff, 9.)
+                c.fill(Rect(l + 1., y + 1., width - 2., 67. + extra), 0xf5f8ff, 9.)
             }
         }
         c.hit(r, ("select", k));
@@ -819,6 +831,10 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
                 status,
                 at,
             );
+            if skydive_height(a) > 0. {
+                skydive_meter(c, Rect(x + 16., y + 158., cw - 32., extra), a, at);
+            }
+            let y = y + extra;
             if a.active() {
                 let line = (cw - 32. - 190.) / 2.;
                 c.fill(Rect(x + 16., y + 176., line, 1.), LINE, 0.);
@@ -862,7 +878,10 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
                 &state,
                 status,
                 at,
-            )
+            );
+            if extra > 0. {
+                skydive_meter(c, Rect(qx, y + 65., end - qx - 101., extra), a, at);
+            }
         }
     }
     start + height + if cards { 2. } else { 16. }

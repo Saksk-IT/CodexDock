@@ -240,6 +240,8 @@ pub struct Account {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portable: Option<crate::protected::Protected>,
     pub quota: Option<CodexQuota>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skydive: Option<crate::skydive_quota::Trial>,
     pub allowed: Option<bool>,
     pub updated: i64,
     pub issue: String,

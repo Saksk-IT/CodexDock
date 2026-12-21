@@ -51,6 +51,7 @@ mod preview;
 mod protected;
 #[cfg(windows)]
 mod proxy;
+mod skydive_quota;
 #[cfg(windows)]
 mod store;
 #[cfg(windows)]

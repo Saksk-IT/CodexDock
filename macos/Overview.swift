@@ -29,19 +29,37 @@ extension Workspace {
     }
 }
 
+private struct QuotaBar: View {
+    let value: Double
+    var body: some View {
+        GeometryReader { rect in
+            Capsule().fill(.secondary.opacity(0.19))
+            Capsule().fill(value <= 10 ? Color.orange : Color.accentColor)
+                .frame(width: rect.size.width * CGFloat(min(100, max(0, value))) / 100)
+        }.frame(height: 6).accessibilityHidden(true)
+    }
+}
+
 struct QuotaPair: View {
     let limits: Limits
+    var skydive: SkydiveQuota?
 
     var body: some View {
-        HStack(spacing: 14) {
-            column("5 小时剩余", value: limits.short, reset: limits.shortReset)
-            column("本周剩余", value: limits.week, reset: limits.weekReset)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 14) {
+                column("5 小时剩余", value: limits.short, reset: limits.shortReset)
+                column("本周剩余", value: limits.week, reset: limits.weekReset)
+            }
+            if let skydive {
+                Divider()
+                SkydiveMeter(quota: skydive)
+            }
         }
+        .frame(width: 230)
     }
 
     private func column(_ title: String, value: Double?, reset: Double?) -> some View {
         let low = (value ?? 100) <= 10
-        let color = low ? Color.orange : Color.accentColor
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Text(title).font(.callout)
@@ -51,10 +69,7 @@ struct QuotaPair: View {
             HStack(spacing: 7) {
                 Text(percent(value)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
                     .fixedSize()
-                GeometryReader { rect in
-                    Capsule().fill(.secondary.opacity(0.19))
-                    Capsule().fill(color).frame(width: rect.size.width * CGFloat(min(100, max(0, value ?? 0))) / 100)
-                }.frame(height: 6).accessibilityHidden(true)
+                QuotaBar(value: value ?? 0)
             }
             TimelineView(.periodic(from: .now, by: 60)) { tick in
                 let time = countdown(reset, now: tick.date)
@@ -65,6 +80,71 @@ struct QuotaPair: View {
         .frame(width: 108, alignment: .leading)
         .accessibilityElement(children: .combine)
         .help(reset.map { "重置于 " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .standard) } ?? "未提供重置时间")
+    }
+}
+
+extension SkydiveQuota.Trial {
+    var percentage: String {
+        !exhausted && remaining < 1 ? "<1%" : percent(remaining)
+    }
+
+    var estimate: String {
+        if exhausted { return "0 分钟" }
+        return remaining < 100 / 60.0 ? "不足 1 分钟" : "约 \(minutes) 分钟"
+    }
+
+    var resetText: String {
+        if let resetAt {
+            let date = Date(timeIntervalSince1970: resetAt)
+            return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) + " 重置"
+        }
+        switch willReset {
+        case true: return "首次使用后 7 天重置"
+        case false: return "本期不再重置"
+        case nil: return "重置时间未知"
+        }
+    }
+}
+
+private struct SkydiveMeter: View {
+    let quota: SkydiveQuota
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            let now = tick.date.timeIntervalSince1970
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Text("Skydive 剩余").font(.callout).fixedSize()
+                    if now >= quota.endsAt {
+                        status("试用已结束")
+                    } else if let trial = quota.trial {
+                        if let reset = trial.resetAt, reset <= now {
+                            status("待刷新")
+                        } else {
+                            Text(trial.percentage).font(.callout.bold()).fixedSize()
+                            QuotaBar(value: trial.remaining)
+                            Text(trial.estimate).fixedSize()
+                        }
+                    } else {
+                        status("暂不可用")
+                    }
+                }
+                if let trial = quota.trial, now < quota.endsAt, (trial.resetAt ?? .infinity) > now {
+                    HStack(spacing: 4) {
+                        Text(trial.resetText)
+                        Spacer(minLength: 0)
+                        if let reset = trial.resetAt { Text(countdown(reset, now: tick.date) + "后") }
+                    }.foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                }
+            }.font(.caption).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+        .help("Skydive 试用额度独立计算，剩余时间按每周 60 分钟估算。")
+    }
+
+    @ViewBuilder private func status(_ text: String) -> some View {
+        Spacer(minLength: 0)
+        Text(text).foregroundStyle(.secondary)
     }
 }
 
@@ -169,7 +249,7 @@ struct InstanceOverview: View {
                             }.font(.callout)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).help("查看实例详情")
-                    if let limits = info?.limits { QuotaPair(limits: limits) }
+                    if let limits = info?.limits { QuotaPair(limits: limits, skydive: info?.skydive) }
                 }
                 Divider()
                 HStack(spacing: 8) {
