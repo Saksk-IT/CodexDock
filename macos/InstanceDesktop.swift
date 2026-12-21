@@ -41,11 +41,13 @@ struct DesktopClients: Decodable, Equatable {
     }
 
     @MainActor
-    func close(_ id: String, bundle: String, force: Bool) async throws {
+    func close(_ id: String, bundle: String, force: Bool, nativeQuit: Data? = nil) async throws {
         let latest = try await Self.inspect(id)
-        guard includes(latest) else { throw LaunchError(message: "实例在确认后重新启动，请重新选择。") }
+        guard includes(latest), nativeQuit == nil || (latest.desktop != nil && !force) else {
+            throw LaunchError(message: "实例在确认后重新启动或退出，请重新选择。")
+        }
         let companions = try latest.skydive.map { try Self.resolve($0, bundle: bundle, companion: true) }
-        let main = try latest.desktop.map { try Self.resolve($0, bundle: bundle, companion: false) }
+        let main = try nativeQuit == nil ? latest.desktop.map { try Self.resolve($0, bundle: bundle, companion: false) } : nil
         guard latest.includes(try await Self.inspect(id)) else {
             throw LaunchError(message: "实例进程已变化，未退出新进程。")
         }
@@ -57,7 +59,13 @@ struct DesktopClients: Decodable, Equatable {
             try await Self.stop(companions, id: id, force: force)
             Journal.shared.add("skydive-close", profile: id)
         }
-        if let main, !main.isTerminated {
+        if let nativeQuit {
+            // The helper checks the exact PID and start time, then uses the
+            // desktop's own idle check and quit. Never signal it from here.
+            _ = try await Task.detached {
+                try Runtime.call(["quit-idle", id], input: nativeQuit, control: JobControl())
+            }.value
+        } else if let main, !main.isTerminated {
             try await Self.stop([main], id: id, force: force)
         }
         guard try await Self.inspect(id).idle else {

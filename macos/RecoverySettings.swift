@@ -12,7 +12,6 @@ struct RecoverySettings: View {
     @State private var short = SharedCore.short
     @State private var week = SharedCore.week
     @State private var prompt = RecoveryPlan.standardPrompt
-    @State private var quitDesktop = true
     @State private var approved = false
     @State private var checking = false
     @State private var message: String?
@@ -93,7 +92,6 @@ struct RecoverySettings: View {
         .onChange(of: short) { approved = false }
         .onChange(of: week) { approved = false }
         .onChange(of: prompt) { copied = false; approved = false }
-        .onChange(of: quitDesktop) { approved = false }
     }
 
     private var description: String {
@@ -125,18 +123,8 @@ struct RecoverySettings: View {
             if policy.mode == .multi {
                 Stepper("每个实例最多同时 \(policy.parallel) 条", value: $policy.parallel, in: 1...SharedCore.parallel(.max))
                 Toggle("同一工作目录一次只运行一条", isOn: $policy.serialDirectory)
-                if policy.discover {
-                    Toggle("倒计时 8 秒后允许中断正在执行的任务", isOn: $policy.allowInterrupt)
-                    if policy.allowInterrupt {
-                        Text("仅恢复本批明确暂停的任务。需要审批、输入或无法确认时将保留窗口。")
-                            .font(.callout).foregroundStyle(.orange)
-                    }
-                }
             }
-            if !policy.discover {
-                Toggle("允许正常退出并重开本实例桌面版", isOn: $quitDesktop)
-            }
-            Text("换号会正常退出桌面版和关联的 Skydive，随后先打开原桌面再续跑。请保存工作。")
+            Text("有任务执行或等待交互时会暂缓换号。换号后重开原实例，只在原会话续跑。首次启用时请等任务结束，再从工作台重启该实例。")
                 .foregroundStyle(.secondary).font(.callout)
             ForEach(policy.excluded.sorted(), id: \.self) { path in
                 HStack {
@@ -189,7 +177,6 @@ struct RecoverySettings: View {
                 prompt = plan.prompt
                 short = plan.short
                 week = plan.week
-                quitDesktop = plan.quitDesktop
                 backups = Set(plan.backups)
                 policy = plan.options
             } else {
@@ -215,15 +202,15 @@ struct RecoverySettings: View {
             do {
                 var inspected = [RecoveryTarget]()
                 if policy.mode.sends && !policy.discover {
-                    inspected = try await RecoveryTarget.inspect(item.id, rows)
-                    guard !rows.isEmpty, inspected.count == rows.count else {
-                        throw LaunchError(message: "仅 \(inspected.count) 条通过。请排除运行中、非本地、子代理或缺少项目的会话。")
+                    inspected = try await RecoveryTarget.preview(item.id, rows)
+                    guard !rows.isEmpty, inspected.count == rows.count, inspected.allSatisfy({ $0.desktop == true }) else {
+                        throw LaunchError(message: "仅 \(inspected.count) 条通过。请选择已停止且项目可用的本地桌面会话。")
                     }
                 }
                 guard save else {
                     if policy.discover {
-                        guard let start = item.started else { throw LaunchError(message: "请先启动桌面版。") }
-                        inspected = try await RecoveryTarget.inspect(item.id, [], since: start)
+                        let desktop = try RecoveryDesktop(item)
+                        inspected = try await RecoveryTarget.inspect(item.id, [], desktop: desktop, since: desktop.started)
                     }
                     let count = inspected.filter { $0.canSend && !policy.excluded.contains($0.cwd) }.count
                     message = "已核对 \(inspected.count) 条，其中 \(count) 条因额度中断。未换号或发送。"
@@ -249,9 +236,9 @@ struct RecoverySettings: View {
                 }
                 var saved = policy
                 if saved.mode == .notify { saved.automaticPool = true; saved.discover = true }
-                if !saved.discover || saved.mode != .multi { saved.allowInterrupt = false }
+                saved.allowInterrupt = false
                 let plan = RecoveryPlan(targets: inspected, backups: ids, logins: keys, short: short, week: week,
-                                        prompt: text, quitDesktop: saved.discover || quitDesktop, policy: saved)
+                                        prompt: text, quitDesktop: true, policy: saved)
                 try plan.save(scope)
                 workspace.recoveryChanged(scope)
                 dismiss()

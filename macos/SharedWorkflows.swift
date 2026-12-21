@@ -31,17 +31,16 @@ extension SharedCore {
 
 extension SharedCore {
     static let switchCountdown = Int(cd_switch_countdown())
-    enum RecoveryDecision { case skip, resume, pause, needsAttention, running }
+    enum RecoveryDecision { case skip, resume, needsAttention, running }
 
     static func review(_ row: RecoveryTarget, selected: Bool, excluded: Bool,
-                       cancelled: Bool, canPause: Bool) -> RecoveryDecision {
+                       cancelled: Bool) -> RecoveryDecision {
         let review = CDReview(active: row.state == "running", excluded: excluded, claimed: row.sent,
-                              selected: selected, cancelled: cancelled, can_pause: canPause)
+                              selected: selected && row.desktop == true, cancelled: cancelled, can_pause: false)
         var state = row.state
         switch state.withUTF8({ cd_review(review, $0.baseAddress, UInt($0.count)) }) {
         case CDResume: return .resume
-        case CDPause: return .pause
-        case CDRunning, CDActiveClaimed, CDActiveExcluded: return .running
+        case CDPause, CDRunning, CDActiveClaimed, CDActiveExcluded: return .running
         case CDSkip, CDExcluded, CDClaimed: return .skip
         default: return .needsAttention
         }
@@ -84,6 +83,7 @@ extension RecoveryBatch.Phase {
         case .running: return CDRunningStep
         case .waiting: return CDWaitingStep
         case .done: return CDDoneStep
+        case .failed, .interrupted: return CDFailedStep
         case .uncertain: return CDUnknownStep
         case .cancelled: return CDStoppedStep
         }

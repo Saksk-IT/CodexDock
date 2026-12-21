@@ -4,6 +4,7 @@ struct RecoveryBatch: Identifiable, Codable {
     enum Phase: String, Codable {
         case queued = "排队", checking = "核验中", sent = "待确认", accepted = "已接收"
         case running = "执行中", waiting = "等待交互", done = "本轮完成", uncertain = "待核对", cancelled = "已取消"
+        case failed = "本轮失败", interrupted = "本轮中断"
     }
     struct Step: Codable {
         let phase: Phase
@@ -35,7 +36,7 @@ struct RecoveryBatch: Identifiable, Codable {
     var completed: Int { Int(totals.done) }
     var summary: String {
         let counts = Dictionary(grouping: entries, by: \.phase)
-        let phases: [Phase] = [.queued, .checking, .sent, .accepted, .running, .waiting, .done, .uncertain, .cancelled]
+        let phases: [Phase] = [.queued, .checking, .sent, .accepted, .running, .waiting, .done, .failed, .interrupted, .uncertain, .cancelled]
         return phases.compactMap { phase in
             counts[phase].map { "\(phase.rawValue) \($0.count)" }
         }.joined(separator: " · ")
@@ -114,9 +115,10 @@ extension Workspace {
         recoveryStatus[id] = message
     }
 
-    private func send(_ row: RecoveryTarget, id: String, plan: RecoveryPlan, info: Account) async throws {
+    private func send(_ row: RecoveryTarget, id: String, plan: RecoveryPlan, info: Account, desktop: RecoveryDesktop) async throws -> RecoveryBatch.Phase {
         try Task.checkCancellation()
         var fields: [String: Any] = info.identity
+        desktop.pin(&fields)
         fields["loginKey"] = info.loginKey
         fields["binding"] = info.binding
         fields["id"] = row.id
@@ -127,8 +129,9 @@ extension Workspace {
         fields["week"] = plan.week
         fields["prompt"] = plan.prompt
         fields["desktop"] = row.desktop
+        fields["desktopContext"] = row.desktopContext
+        fields["reveal"] = plan.options.mode == .single
         fields["progress"] = true
-        if row.state == "interrupted" { fields["pausedAt"] = row.ended }
         let input = try JSONSerialization.data(withJSONObject: fields)
         let job = JobControl()
         recoveryJobs[id, default: [:]][row.id] = job
@@ -146,21 +149,26 @@ extension Workspace {
                 }
             })
         }.value
-        struct Result: Decodable { let id: String; let completed: Bool }
+        struct Result: Decodable { let id: String; let completed: Bool; let state: String? }
         let result = try JSONDecoder().decode(Result.self, from: data)
-        guard result.id == row.id && result.completed else { throw LaunchError(message: "请在原会话核对进度。") }
+        guard result.id == row.id else { throw LaunchError(message: "请在原会话核对进度。") }
+        if result.completed { return .done }
+        if result.state == "failed" { return .failed }
+        if result.state == "interrupted" { return .interrupted }
+        throw LaunchError(message: "原桌面未确认本轮结果，请核对原会话。")
     }
 
-    func dispatch(_ rows: [RecoveryTarget], id: String, plan: RecoveryPlan, account: Account) async {
+    func dispatch(_ rows: [RecoveryTarget], id: String, plan: RecoveryPlan, account: Account, desktop: RecoveryDesktop) async {
         var queue = RecoveryQueue(rows, plan: plan)
+        var paused = false
         await withTaskGroup(of: String.self) { group in
             while !Task.isCancelled {
-                while !Task.isCancelled, let target = queue.take() {
+                while !paused, !Task.isCancelled, let target = queue.take() {
                     progress(id, thread: target.id, phase: .checking)
                     group.addTask { @MainActor in
                         do {
-                            try await self.send(target, id: id, plan: plan, info: account)
-                            self.progress(id, thread: target.id, phase: .done)
+                            let phase = try await self.send(target, id: id, plan: plan, info: account, desktop: desktop)
+                            self.progress(id, thread: target.id, phase: phase)
                         } catch {
                             self.progress(id, thread: target.id, phase: .uncertain, detail: error.localizedDescription)
                         }
@@ -168,6 +176,9 @@ extension Workspace {
                     }
                 }
                 guard let finished = await group.next() else { break }
+                // A missing receipt must not free a concurrency slot for a
+                // second send. Keep observing the other acknowledged turns.
+                if recoveryLog[id]?.first?.entries.contains(where: { $0.phase == .uncertain }) == true { paused = true }
                 queue.finish(finished)
             }
         }

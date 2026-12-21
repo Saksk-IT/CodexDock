@@ -82,7 +82,7 @@ struct Account: Decodable {
     let updated: Double
     let limits: Limits?
     let warning, message, reply: String?
-    let daily: [UsageDay]?
+    var daily: [UsageDay]?
     var binding: String?
     var loginKey: String?
     var userId: String?
@@ -161,7 +161,7 @@ struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-// Keep stdin open while a job is running. Rust owns and reaps the CLI child.
+// Closing stdin cancels the helper. A native observer leaves the desktop turn running.
 final class JobControl: @unchecked Sendable {
     private let lock = NSLock()
     private var file: FileHandle?
@@ -236,6 +236,11 @@ enum Runtime {
             }
         }
         environment["CODEXDOCK_JOB"] = control == nil ? nil : "1"
+        environment["CODEXDOCK_NATIVE"] = nil
+        if let action = arguments.first, ["desktop", "desktop-bound"].contains(action), arguments.count == 2,
+           let plan = try? RecoveryPlan.load(arguments[1]), plan.options.mode.sends {
+            environment["CODEXDOCK_NATIVE"] = "1"
+        }
         #if LAYOUT_TEST
         let testHome = try LayoutTest.testHome()
         let mock = testHome.appendingPathComponent("simulate-recovery.py")

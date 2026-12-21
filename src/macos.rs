@@ -7,7 +7,9 @@ mod clients;
 mod desktop_state;
 mod engine;
 mod launch;
+mod link;
 mod login;
+mod native;
 #[path = "launch/profile.rs"]
 mod profile;
 mod records;
@@ -101,6 +103,9 @@ fn verified_cli(search: &Search) -> Result<PathBuf> {
 
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--desktop-link"] {
+        return link::host();
+    }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
         println!("CodexDock {}\nlist | create NAME [PROJECT] | edit UUID NAME [PROJECT] | desktop UUID | cli UUID | resume UUID [THREAD] | terminal UUID | terminal-resume UUID [THREAD] | terminal-resume-here UUID THREAD | terminal-login UUID | terminal-logout UUID | configure | batch | account UUID | threads UUID | inspect UUID | check-proxy UUID [client|task] | proxy-ip UUID [client|task] | import | contacts | export", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -387,7 +392,8 @@ pub(super) fn run() -> Result<()> {
             println!("{result}");
         }
         action @ ("account" | "threads" | "turns" | "inspect" | "test" | "wake" | "redeem"
-        | "watch-turn" | "continue-turn" | "pause-turn" | "authorize")
+        | "preview-turn" | "watch-turn" | "open-thread" | "native-ready"
+        | "native-account" | "continue-turn" | "quit-idle" | "authorize")
             if args.len() == 2 =>
         {
             let target = id(&args[1])?;
@@ -397,7 +403,7 @@ pub(super) fn run() -> Result<()> {
                 store.get(target)?
             };
             let home = store.prepare_home(item.id)?;
-            let mut options = store.effective(target)?;
+            let options = store.effective(target)?;
             if let Ok(a) = store.account(target) {
                 if let Some(key) = &a.key {
                     ensure!(
@@ -407,41 +413,62 @@ pub(super) fn run() -> Result<()> {
                     );
                 }
             }
-            if matches!(action, "watch-turn" | "continue-turn" | "pause-turn") {
+            if matches!(
+                action,
+                "preview-turn" | "watch-turn" | "continue-turn" | "quit-idle" | "native-account"
+            ) {
                 ensure!(
                     !options.flagged && !options.archived,
                     "已归档或标记降智的实例不参与自动续跑"
                 );
             }
-            if matches!(action, "continue-turn" | "pause-turn") {
+            if matches!(action, "continue-turn" | "quit-idle") {
                 ensure!(
                     env::var_os("CODEXDOCK_JOB").is_some(),
                     "请从工作台启动自动恢复"
                 );
-                options.task_proxy.clear();
             }
-            let project = store.workdir(item);
             // Hold the login stable before releasing the catalog. Independent
             // sessions, read-only views and the desktop can all share it.
-            let _reader = matches!(
+            let _lease = if action == "quit-idle" {
+                Some(switch::exclusive_client(&home)?)
+            } else if matches!(
                 action,
-                "threads" | "turns" | "inspect" | "watch-turn" | "continue-turn" | "pause-turn"
-            )
-            .then(|| switch::cli_lock(&home))
-            .transpose()?;
+                "threads"
+                    | "turns"
+                    | "inspect"
+                    | "preview-turn"
+                    | "watch-turn"
+                    | "open-thread"
+                    | "native-ready"
+                    | "native-account"
+                    | "continue-turn"
+            ) {
+                Some(switch::cli_lock(&home)?)
+            } else {
+                None
+            };
             drop(store);
             let live = env::var_os("CODEXDOCK_JOB").is_some();
             ensure!(action != "authorize" || live, "请从工作台授权");
-            let mut req = if action == "account" && !live {
+            let req = if action == "account" && !live {
                 json!({})
             } else {
                 input()?
             };
-            if action == "continue-turn" {
-                ensure!(req.is_object(), "无效的续跑参数");
-                req["instanceProject"] = json!(project);
-            }
-            let result = service::run(action, &verified_cli(&search)?, &home, options, req)?;
+            let result = if matches!(
+                action,
+                "continue-turn"
+                    | "quit-idle"
+                    | "open-thread"
+                    | "native-ready"
+                    | "watch-turn"
+                    | "native-account"
+            ) {
+                native::run(action, &search.desktop()?, &home, &req)?
+            } else {
+                service::run(action, &verified_cli(&search)?, &home, options, req)?
+            };
             println!("{result}");
         }
         action @ ("desktop"
@@ -477,8 +504,10 @@ pub(super) fn run() -> Result<()> {
                 };
             if matches!(action, "desktop" | "desktop-bound") {
                 let _launch = switch::desktop_lock(&home)?;
+                let mut automatic = false;
                 if action == "desktop-bound" {
                     let expected = input()?;
+                    automatic = expected["automatic"] == true;
                     let account = id(expected["account"].as_str().context("请选择账号")?)?;
                     ensure!(
                         store.bound(item.id).is_some_and(|row| row.id == account)
@@ -487,10 +516,15 @@ pub(super) fn run() -> Result<()> {
                         "绑定已变更，已取消自动启动。请核对账号后手动启动。"
                     );
                 }
-                let project = item.project.is_some();
+                // A manual project launch can request a new chat. An automatic
+                // restart must leave existing threads in place and use the pipe.
+                let project = item.project.is_some() && !automatic;
+                let native = automatic
+                    || env::var_os("CODEXDOCK_NATIVE").as_deref()
+                        == Some(std::ffi::OsStr::new("1"));
                 let proxy = item.options.proxy.clone();
                 drop(store);
-                return launch::desktop(&search.desktop()?, &home, &work, project, &proxy);
+                return launch::desktop(&search.desktop()?, &home, &work, project, &proxy, native);
             }
             let cli = verified_cli(&search)?;
             if action.starts_with("terminal") {

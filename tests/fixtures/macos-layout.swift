@@ -806,12 +806,12 @@ enum LayoutTest {
         plan.policy?.allowInterrupt = true
         let sent = RecoveryTarget(id: active.id, cwd: active.cwd, project: active.project, turn: active.turn,
                                   state: active.state, sent: true, desktop: true)
-        guard try plan.checkActivity([active]).count == 1, SharedCore.switchCountdown == 8,
+        guard (try? plan.checkActivity([active])) == nil, SharedCore.switchCountdown == 8,
               (try? plan.checkActivity([waiting])) == nil, (try? plan.checkActivity([sent])) == nil,
               (try? plan.checkActivity([row(9, "CLI", "running", desktop: false)])) == nil,
               (try? plan.checkActivity([row(10, "Project B", "unknown")])) == nil,
               (try? plan.checkActivity([row(11, "Project B", "future-state")])) == nil else {
-            throw LaunchError(message: "可选暂停影响了等待交互会话")
+            throw LaunchError(message: "旧规则不应中断运行中或等待交互的会话")
         }
         plan.policy?.mode = .single
         plan.policy?.excluded = [one.cwd]
@@ -831,6 +831,14 @@ enum LayoutTest {
             .init(target: one, phase: .done), .init(target: two, phase: .queued),
             .init(target: three, phase: .running, started: Date()), .init(target: active, phase: .waiting, started: Date())
         ], switched: true)
+        var outcomes = RecoveryBatch(previous: "old", incoming: "new", entries: [
+            .init(target: one, phase: .failed), .init(target: two, phase: .interrupted),
+            .init(target: three, phase: .cancelled)
+        ], switched: true)
+        outcomes.close("test", interrupted: true)
+        guard outcomes.totals.failed == 2, outcomes.totals.stopped == 1, outcomes.completed == 0,
+              outcomes.entries.map(\.phase) == [.failed, .interrupted, .cancelled]
+        else { throw LaunchError(message: "失败、中断与停止派发的统计或记录异常") }
         let counts = batch.totals
         let observation = [("active", true), ("active", false), ("systemError", false),
                            ("idle", true), ("notLoaded", false)]
@@ -939,8 +947,9 @@ enum LayoutTest {
         window.setContentSize(NSSize(width: 1032, height: 668))
     }
 
-    static func verifyDesktopBeforeSending() async throws {
+    static func verifyDesktopBeforeSending(_ mode: RecoveryMode = .multi) async throws {
         let home = try testHome()
+        let expectedCount = mode == .single ? 1 : 2
         let helper = home.appendingPathComponent("simulate-recovery.py")
         let root = home.deletingLastPathComponent()
         let fixture = root.appendingPathComponent("WindowTest.app")
@@ -954,17 +963,29 @@ enum LayoutTest {
             try? RecoveryPlan.remove("unit")
         }
         try fm.copyItem(at: root.appendingPathComponent("macos-recovery.py"), to: helper)
+        if mode == .single { try Data().write(to: home.appendingPathComponent("single-mode")) }
         workspace.state = try Runtime.read()
         let rows = ["one", "two"].map { key in
             let path = home.appendingPathComponent(key).path
-            return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false)
+            return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false, desktop: true)
         }
-        let plan = RecoveryPlan(targets: rows, backups: ["original", "spare"], logins: ["original", "spare"],
+        let plan = RecoveryPlan(targets: mode == .single ? [] : rows, backups: ["original", "spare"], logins: ["original", "spare"],
                                 short: 5, week: 10, prompt: "test", quitDesktop: true,
-                                policy: RecoveryPolicy(mode: .multi, parallel: 2))
+                                policy: RecoveryPolicy(mode: mode, parallel: 2, allowInterrupt: true, discover: mode == .single))
         try plan.save("unit")
-        workspace.scheduleRecovery("unit")
         func exists(_ key: String) -> Bool { fm.fileExists(atPath: home.appendingPathComponent(key).path) }
+        let busy = home.appendingPathComponent("other-running")
+        try Data().write(to: busy)
+        workspace.scheduleRecovery("unit")
+        for _ in 0..<100 where workspace.recoveryTasks["unit"] != nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard workspace.recoveryTasks["unit"] == nil, workspace.recoveryStatus["unit"]?.contains("其他任务仍在运行") == true,
+              !exists("verified-idle"), !exists("original-closed"), !exists("swapped"), !exists("start-desktop") else {
+            throw LaunchError(message: "其他项目运行时未保留原窗口")
+        }
+        try fm.removeItem(at: busy)
+        workspace.scheduleRecovery("unit")
         for _ in 0..<220 {
             if exists("start-desktop") || workspace.recoveryTasks["unit"] == nil { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -974,7 +995,7 @@ enum LayoutTest {
         }
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        config.activates = true
+        config.activates = false
         let window = try await NSWorkspace.shared.openApplication(at: fixture, configuration: config)
         guard window.bundleIdentifier?.hasPrefix("io.github.saksk-it.CodexDock.windowtest.") == true,
               window.bundleURL?.standardizedFileURL == fixture.standardizedFileURL else {
@@ -982,26 +1003,29 @@ enum LayoutTest {
         }
         app = window
         try Data(String(window.processIdentifier).utf8).write(to: home.appendingPathComponent("window-pid"), options: .atomic)
+        func running() -> Bool {
+            exists("sent-one") && exists("sent-two") == (mode == .multi) &&
+                workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == expectedCount
+        }
         for _ in 0..<100 {
-            if workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == 2 ||
-                workspace.recoveryTasks["unit"] == nil { break }
+            if running() || workspace.recoveryTasks["unit"] == nil { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        guard exists("sent-one"), exists("sent-two"), InstanceWindow.visible(window.processIdentifier),
-              workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == 2 else {
-            throw LaunchError(message: "未收到两个项目的执行状态 \(workspace.recoveryStatus["unit"] ?? "-")")
+        guard running(), InstanceWindow.visible(window.processIdentifier) else {
+            throw LaunchError(message: "\(mode.rawValue)执行状态异常 \(workspace.recoveryStatus["unit"] ?? "-")")
         }
         try Data().write(to: home.appendingPathComponent("complete"))
         for _ in 0..<100 where workspace.recoveryTasks["unit"] != nil || workspace.busy {
             try await Task.sleep(for: .milliseconds(100))
         }
         let stored = try RecoveryBatch.read("unit")
-        guard let batch = stored.first, batch.completed == 2, batch.switched, batch.result != nil,
+        guard let batch = stored.first, batch.completed == expectedCount, batch.entries.count == expectedCount,
+              batch.switched, batch.result != nil,
               batch.entries.allSatisfy({ $0.steps?.map(\.phase) == [.checking, .sent, .accepted, .running, .done] }),
               workspace.jobs.isEmpty, workspace.recoveryTasks.isEmpty, workspace.pendingLogWrites.isEmpty else {
             throw LaunchError(message: "并发恢复完成后仍占用实例或日志异常")
         }
-        print("PASS Swift recovery, verified new binding, visible fixture desktop before send, two projects running, completed log")
+        print("PASS Swift \(mode.rawValue), verified original desktop, new binding, visible window and completed log")
     }
 
     static func verifyWindows() async throws {
@@ -1146,6 +1170,10 @@ enum LayoutTest {
                 throw LaunchError(message: "无法读取安装包版本或图标")
             }
             NSApp.applicationIconImage = icon
+            if CommandLine.arguments.contains("--test-recovery") {
+                try await verifyDesktopBeforeSending(CommandLine.arguments.contains("--single") ? .single : .multi)
+                exit(0)
+            }
             if CommandLine.arguments.contains("--test-windows") {
                 try await Task.sleep(for: .milliseconds(500))
                 guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
@@ -1191,9 +1219,9 @@ enum LayoutTest {
             let now = Date().timeIntervalSince1970
             let limits = Limits(short: 72.5, week: 48, shortReset: now + 9000, weekReset: now + 325000,
                                 allowed: true, credits: 1, expiry: nil)
-            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false)
-            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false)
-            let sent = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t3", state: "quota", sent: true)
+            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false, desktop: true)
+            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false, desktop: true)
+            let sent = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t3", state: "quota", sent: true, desktop: true)
             let rule = RecoveryPlan(targets: [target], backups: ["backup"], logins: ["a", "b"], short: 5, week: 10,
                                     prompt: "继续", quitDesktop: false)
             let low = Limits(short: 0, week: 90, shortReset: nil, weekReset: nil, allowed: false, credits: nil, expiry: nil)

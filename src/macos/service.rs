@@ -5,18 +5,13 @@ use crate::{cli_transport, upstream};
 use anyhow::{bail, ensure, Context, Result};
 use codexdock_core::{
     quota::{Report, WakeBlock},
-    recovery::{self, Progress},
     rpc::{self, Redemption, Request, ResponsePolicy},
     sessions::PAGE_SIZE,
     task,
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-    time::timeout,
-};
+use tokio::{process::Command, time::timeout};
 use uuid::Uuid;
 
 mod scan;
@@ -151,7 +146,7 @@ impl Client {
     }
 }
 
-fn format_limits(raw: &Value) -> Result<Value> {
+pub(super) fn format_limits(raw: &Value) -> Result<Value> {
     let Report {
         quota: q,
         allowed,
@@ -244,88 +239,6 @@ fn login_key(binding: &super::transfer::Binding) -> String {
     super::catalog::identity_key(&binding.identity)
 }
 
-async fn resume(
-    mut cmd: Command,
-    id: Uuid,
-    home: &Path,
-    cwd: &Path,
-    input: &Value,
-    current: &Value,
-) -> Result<Value> {
-    let text = input["prompt"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains('\0'))
-        .context("续跑指令长度需为 1 至 2000 字")?;
-    cmd.env_remove("CODEX_APP_TOOLS_PIPE_PATH")
-        .env_remove("CODEX_ELECTRON_USER_DATA_PATH")
-        .current_dir(cwd);
-    let own_project = match input["instanceProject"]
-        .as_str()
-        .and_then(|s| Path::new(s).canonicalize().ok())
-    {
-        Some(path) => cwd.canonicalize()? == path,
-        None => false,
-    };
-    let thread = id.to_string();
-    cmd.args(recovery::resume_args(&thread, own_project));
-    let dir = home.join(".dock-recovery");
-    super::storage::private_dir(&dir)?;
-    super::automatic::mark(&dir, current["turn"].as_str().context("缺少轮次")?)?;
-    // Claim before launch. On interruption an uncertain send must never be retried.
-    let mut child = cmd.spawn()?;
-    let mut pipe = child.stdin.take().context("无法发送续跑指令")?;
-    pipe.write_all(text.as_bytes()).await?;
-    drop(pipe);
-    let mut output = BufReader::new(child.stdout.take().context("无法确认任务")?);
-    let mut stream = recovery::Resume::new(&thread);
-    let mut phase = "";
-    // The GUI receives only status transitions. Never forward CLI messages,
-    // prompts, tool parameters or paths from the JSON event stream.
-    let mut report = |value: &'static str| -> Result<()> {
-        if input["progress"] == true && phase != value {
-            use std::io::Write;
-            println!("{}", json!({"phase":value}));
-            std::io::stdout().flush()?;
-            phase = value;
-        }
-        Ok(())
-    };
-    report("sent")?;
-    loop {
-        let mut line = Vec::new();
-        const MAX: u64 = 16 * 1024 * 1024;
-        let n = (&mut output).take(MAX).read_until(b'\n', &mut line).await?;
-        ensure!(n != 0, "未确认续跑完成，请在原会话查看");
-        ensure!(n < MAX as usize, "任务输出过大，请在原会话确认");
-        let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        match stream.event(&msg) {
-            Progress::WrongThread => bail!("会话不符，请手动核对"),
-            Progress::Matched => report("accepted")?,
-            Progress::Waiting => report("waiting")?,
-            Progress::Running => report("running")?,
-            Progress::Completed => break,
-            Progress::Failed => bail!("续跑未完成，请在原会话查看"),
-            Progress::Other => {}
-        }
-    }
-    // A tool or child process may inherit stdout long after the turn ends.
-    // Bound shutdown and drain concurrently instead of waiting for EOF.
-    let exit = timeout(Duration::from_secs(8), async {
-        let mut sink = tokio::io::sink();
-        tokio::select! {
-            status = child.wait() => status,
-            _ = tokio::io::copy(&mut output, &mut sink) => child.wait().await,
-        }
-    })
-    .await
-    .context("已收到完成事件，客户端退出状态待核对")??;
-    ensure!(exit.success(), "未确认续跑完成，请在原会话查看");
-    Ok(json!({"id":id,"completed":true}))
-}
-
 pub(super) fn run(
     action: &str,
     cli: &Path,
@@ -339,7 +252,7 @@ pub(super) fn run(
     // catalog lock is released. They do not modify the login or send a turn.
     let _guard = (!matches!(
         action,
-        "thread" | "threads" | "turns" | "inspect" | "watch-turn" | "continue-turn" | "pause-turn"
+        "thread" | "threads" | "turns" | "inspect" | "preview-turn"
     ))
     .then(|| super::switch::job_lock(home))
     .transpose()?;
@@ -351,54 +264,10 @@ pub(super) fn run(
         let mut client = timeout(limit, Client::start(command(cli, home, &options)?))
             .await
             .context("CLI 连接超时")??;
-        if matches!(action, "watch-turn" | "pause-turn") {
-            return timeout(limit, async {
-                if action == "pause-turn" {
-                    client.pause(&input, home).await
-                } else {
-                    client.review(&input, home).await
-                }
-            })
-            .await
-            .context("会话检查超时，已保留原窗口")?;
-        }
-        if action == "continue-turn" {
-            let id = Uuid::parse_str(input["id"].as_str().context("缺少会话")?)?;
-            let cwd = Path::new(input["cwd"].as_str().context("缺少目录")?);
-            let _thread = super::switch::thread_lock(home, id)?;
-            let current = timeout(limit, async {
-                let mut account = client.account().await?;
-                account["limits"] = client.limits().await?;
-                verify_identity(&input, &account)?;
-                ensure!(
-                    super::automatic::enough(&account["limits"], &input),
-                    "新登录额度不足或未知"
-                );
-                let (row, _) = client.watch(id, cwd, home).await?;
-                super::automatic::verify(&input, &row)?;
-                let proof = super::transfer::binding(home)?.context("无法确认本机登录")?;
-                ensure!(
-                    input["binding"] == proof.stamp && input["loginKey"] == login_key(&proof),
-                    "登录已变更，未发送"
-                );
-                Ok::<_, anyhow::Error>(row)
-            })
-            .await
-            .context("续跑前核验超时")??;
-            drop(client);
-            return timeout(
-                Duration::from_secs(3600),
-                resume(
-                    command(cli, home, &options)?,
-                    id,
-                    home,
-                    cwd,
-                    &input,
-                    &current,
-                ),
-            )
-            .await
-            .context("续跑已超时，请在原会话确认")?;
+        if action == "preview-turn" {
+            return timeout(limit, client.review(&input, home))
+                .await
+                .context("会话检查超时，已保留原窗口")?;
         }
         if action == "authorize" {
             ensure!(

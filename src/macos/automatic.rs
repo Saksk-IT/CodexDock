@@ -41,7 +41,7 @@ pub(super) fn inspect(
             .iter()
             .all(|key| row[key].is_null())
             && (row["threadSource"].is_null() || row["threadSource"] == "user"),
-        "仅支持本地用户的 OpenAI 桌面或 CLI 会话"
+        "自动恢复仅支持本地桌面会话"
     );
     let path = Path::new(row["path"].as_str().context("缺少本地会话文件")?);
     let sessions = home.join("sessions");
@@ -101,23 +101,17 @@ pub(super) fn inspect(
     )
 }
 
-pub(super) fn same_turn(request: &Value, current: &Value) -> bool {
+fn same_turn(request: &Value, current: &Value) -> bool {
     ["id", "cwd", "project", "turn"]
         .iter()
         .all(|k| current[k].is_string() && current[k] == request[k])
-        && (request["desktop"] != true || current["desktop"] == true)
+        && request["desktop"] == true
+        && current["desktop"] == true
 }
 
 pub(super) fn verify(request: &Value, current: &Value) -> Result<()> {
     ensure!(
-        (current["state"] == "quota"
-            || (current["state"] == "interrupted"
-                && current["desktop"] == true
-                && current["paused"] == true
-                && current["ended"].is_i64()
-                && request["pausedAt"] == current["ended"]))
-            && current["sent"] == false
-            && same_turn(request, current),
+        current["state"] == "quota" && current["sent"] == false && same_turn(request, current),
         "会话已有进展、项目变化或本轮已发送，未重复续跑"
     );
     Ok(())
@@ -198,12 +192,17 @@ mod tests {
         fs::create_dir(home.join("sessions"))?;
         let path = home.join("sessions").join(format!("rollout-{id}.jsonl"));
         fs::write(&path, [])?;
-        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"cli","ephemeral":false,"preview":"private-message"});
+        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"vscode","originator":"Codex Desktop","ephemeral":false,"preview":"private-message"});
         let failed =
             json!({"id":"t1","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
         let good = inspect(id, &row, &failed, &home, &home)?;
         assert!(good["title"].is_null() && !good.to_string().contains("private-message"));
         verify(&good, &good)?;
+        let mut cli = row.clone();
+        cli["source"] = json!("cli");
+        let cli = inspect(id, &cli, &failed, &home, &home)?;
+        assert!(verify(&cli, &cli).is_err());
+        assert!(verify(&good, &cli).is_err());
         for patch in [
             json!({"status":{"type":"active"}}),
             json!({"parentThreadId":"other"}),

@@ -204,9 +204,9 @@ final class ProxyEngine: @unchecked Sendable {
 
     func connection(_ arguments: [String], environment: inout [String: String]) throws -> String {
         guard arguments.count >= 2, let action = arguments.first, UUID(uuidString: arguments[1]) != nil else { return "" }
-        let client = ["desktop", "desktop-bound", "continue-turn", "pause-turn"].contains(action) || action.hasPrefix("terminal")
+        let client = ["desktop", "desktop-bound"].contains(action) || action.hasPrefix("terminal")
         let probe = ["proxy-ip", "check-proxy"].contains(action)
-        guard client || probe || ["threads","turns","inspect","authorize","web-login","test","wake","account","redeem","watch-turn"].contains(action) else { return "" }
+        guard client || probe || ["threads","turns","inspect","authorize","web-login","test","wake","account","redeem","preview-turn"].contains(action) else { return "" }
         let response = try Runtime.call(["route", arguments[1]])
         let routes = try JSONDecoder().decode([String: String].self, from: response)
         let slot = client || (probe && arguments.last != "task") ? "client" : "task"

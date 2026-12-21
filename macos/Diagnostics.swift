@@ -20,7 +20,7 @@ final class Journal: @unchecked Sendable {
         "list","node-run","node-probe","node-import","node-config","route","configure","edit","create",
         "binding-status","remove-instance","bind","classify","save-account","batch","import","contacts","export","swap",
         "check-proxy","proxy-ip","web-login","authorize","redeem","test","wake","account","threads",
-        "turns","inspect","watch-turn","continue-turn","pause-turn","desktop","terminal","terminal-login","terminal-logout",
+        "turns","inspect","preview-turn","watch-turn","open-thread","native-ready","native-account","quit-idle","continue-turn","desktop","terminal","terminal-login","terminal-logout",
         "terminal-resume","terminal-resume-here","overview","library","routes","activities","sessions",
         "recovery","instance","startup","ui","update-check","update-download","update-install","permissions",
         "client-update","proxy-engine","task","queue","archive","clear-history","clear-log","diagnostics",

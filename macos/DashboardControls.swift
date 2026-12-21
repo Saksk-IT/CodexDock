@@ -96,6 +96,7 @@ struct BatchProgress: View {
             .init("完成", Int(counts.done), .green),
             .init("处理中", Int(counts.sending + counts.submitted + counts.running), .accentColor),
             .init("等待交互", Int(counts.waiting), .purple),
+            .init("失败或中断", Int(counts.failed), .red),
             .init("待核对", Int(counts.unknown), .orange),
             .init("排队", Int(counts.queued), .secondary.opacity(0.4)),
             .init("取消", Int(counts.stopped), .secondary)

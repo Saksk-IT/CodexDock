@@ -3,6 +3,9 @@
 set -euo pipefail
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
 [[ $# == 1 && -f "$1" ]]
+if command -v node >/dev/null; then
+    node "$(dirname "$0")/../tests/fixtures/desktop-rpc.cjs"
+fi
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/codexdock-test.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 sandbox=$(cd "$sandbox" && pwd -P)
@@ -309,7 +312,7 @@ env = dict(os.environ, FIXTURE_AUTO="1")
 account = json.loads(subprocess.check_output([exe,"account",profile],env=env))
 def watch():
     query = {"items":[{"id":thread,"cwd":os.environ["FIXTURE_CWD"]}]}
-    return json.loads(subprocess.check_output([exe,"watch-turn",profile],env=env,
+    return json.loads(subprocess.check_output([exe,"preview-turn",profile],env=env,
                       input=json.dumps(query).encode()))[0]
 row = watch()
 assert row["state"] == "quota" and not row["sent"]
@@ -327,7 +330,8 @@ def resume(**change):
         return code == 0 and json.loads(out)["completed"]
 assert not resume(email="other@example.invalid") and not resume(week=90)
 assert not resume(turn="other") and not resume(project="changed") and not watch()["sent"]
-assert resume() and watch()["sent"] and not resume()
+# Without a verified instance connection, a desktop turn is never sent.
+assert not resume() and not watch()["sent"]
 def state():
     return json.loads(subprocess.check_output([exe,"list"]))
 def assign(data, valid):
@@ -336,9 +340,8 @@ def assign(data, valid):
 owner = next(a for a in state()["library"] if a["ownerId"]==profile)
 assert owner["email"]=="demo@example.invalid"
 login = auth.read_bytes()
-import time, select
-gate = home / "finish"
-env.update(FIXTURE_BATCH="1",FIXTURE_GATE=str(gate))
+import time
+env.update(FIXTURE_BATCH="1")
 for i in range(2,9):
     (home / "sessions" / ("rollout-"+thread[:-1]+str(i)+".jsonl")).touch()
 (pathlib.Path(os.environ["FIXTURE_CWD"]) / "project-2").mkdir()
@@ -346,10 +349,10 @@ scan = {"since":int(time.time())-60}
 def query(action, data):
     return json.loads(subprocess.check_output([exe,action,profile],env=env,timeout=8,
                                                input=json.dumps(data).encode()))
-rows = query("watch-turn",scan)
+rows = query("preview-turn",scan)
 assert [r["state"] for r in rows] == ["quota","quota","running","waiting","completed","previous"]
 assert rows[0]["project"] != rows[1]["project"]
-assert subprocess.run([exe,"watch-turn",profile],env=env,input=json.dumps(dict(scan,beforeQuit=True)),
+assert subprocess.run([exe,"preview-turn",profile],env=env,input=json.dumps(dict(scan,beforeQuit=True)),
                       text=True,capture_output=True).returncode != 0
 def start(target, verb="continue-turn", **extra):
     request = dict(target,binding=account["binding"], loginKey=account["loginKey"], email=account["email"],
@@ -358,27 +361,24 @@ def start(target, verb="continue-turn", **extra):
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
     job.stdin.write((json.dumps(request)+"\n").encode())
     return job
-with start(rows[3],"pause-turn",allowInterrupt=True) as waiting:
-    assert waiting.wait(timeout=8) != 0
-with start(rows[2],"pause-turn",allowInterrupt=True) as running:
-    assert running.wait(timeout=8) == 0 and json.loads(running.stdout.read())["state"] == "interrupted"
-with start(rows[0]) as one, start(rows[1]) as two:
-    for job in [one,two]:
-        for phase in ["sent","accepted","running","waiting","running"]:
-            assert select.select([job.stdout],[],[],6)[0]
-            assert json.loads(job.stdout.readline()) == {"phase":phase}
-    assert query("threads",{})["threads"] and query("turns",{"id":rows[0]["id"]})["turns"]
-    assert one.poll() is None and two.poll() is None
-    assign({"first":owner["binding"],"unbind":True},False)
-    with start(rows[0]) as duplicate:
-        assert duplicate.wait(timeout=6) != 0
-    one.stdin.close()
-    assert one.wait(timeout=6) != 0 and two.poll() is None
-    gate.touch()
-    assert two.wait(timeout=6) == 0 and json.loads(two.stdout.read())["completed"]
-assert all(r["sent"] for r in query("watch-turn",scan)[:2])
+trap = home / "unexpected-cli"
+env["FIXTURE_REJECT_CLI"] = str(trap)
+for verb in ["native-account","watch-turn","open-thread","quit-idle","native-ready","continue-turn","pause-turn"]:
+    for pin in [{}, dict(pid=42,started=1)]:
+        with start(rows[0],verb,**pin) as pending:
+            assert pending.wait(timeout=8) != 0
+            assert not trap.exists() and "继续测试" not in pending.stderr.read().decode()
+with start(rows[1],pid=42,started=1) as pending:
+    assert pending.wait(timeout=8) != 0
+    assert not trap.exists() and "继续测试" not in pending.stderr.read().decode()
+del env["FIXTURE_REJECT_CLI"]
+assert not any(r["sent"] for r in query("preview-turn",scan))
 assert auth.read_bytes() == login
-print("PASS parallel recovery, session reads, pause, cancel, binding and duplicate guards")
+print("PASS offline scan, no CLI on disconnected desktop, no turn or login changes")
+# A claim left by the desktop must survive unbind and rebind.
+(home / ".dock-recovery").mkdir(mode=0o700,exist_ok=True)
+(home / ".dock-recovery" / row["turn"]).write_text("claimed\n")
+assert watch()["sent"]
 assign({"first":"stale","unbind":True},False)
 assert auth.read_bytes()==login
 assign({"first":owner["binding"],"unbind":True},True)
