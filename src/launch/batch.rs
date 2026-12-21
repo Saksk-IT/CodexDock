@@ -133,18 +133,7 @@ impl Row {
         } else {
             "failed"
         };
-        let policy = serde_json::from_str::<Value>(&self.policy).unwrap_or_default();
-        let write = policy["file_system"]["entries"]
-            .as_array()
-            .is_some_and(|entries| entries.iter().any(|e| e["access"] == "write"));
-        let sandboxes: &[&str] = match policy["type"].as_str() {
-            Some("disabled" | "danger-full-access") => &["dangerfullaccess"],
-            Some("managed") if write => &["readonly", "workspacewrite"],
-            Some("managed") => &["readonly"],
-            Some("read-only") => &["readonly"],
-            Some("workspace-write") => &["workspacewrite", "readonly"],
-            _ => &[],
-        };
+        let sandboxes = crate::desktop_rpc::sandboxes(&self.policy);
         json!({"op":op,"id":self.id,"turn":if owned {self.new_turn} else {Some(self.turn)},"cwd":self.dir,
           "project":self.project,"state":state,"error":self.error,"model":self.model,"approval":self.approval,"sandboxes":sandboxes})
     }

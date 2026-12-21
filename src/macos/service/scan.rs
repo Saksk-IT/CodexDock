@@ -1,19 +1,11 @@
 //! Automatic recovery reads only local thread metadata and the last turn.
-//! Only a positively acknowledged pause in this batch can resume a stopped turn.
-use super::{login_key, Client};
-use crate::macos::{automatic, recovery, storage, switch, transfer};
+//! Offline metadata only. Desktop operations never go through this client.
+use super::Client;
+use crate::macos::{automatic, recovery, switch};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
-
-fn marker(row: &Value) -> String {
-    format!(
-        "paused-{}-{}",
-        row["turn"].as_str().unwrap_or(""),
-        row["ended"]
-    )
-}
 
 fn idle(row: &Value) -> bool {
     matches!(
@@ -23,12 +15,7 @@ fn idle(row: &Value) -> bool {
 }
 
 impl Client {
-    pub(super) async fn watch(
-        &mut self,
-        id: Uuid,
-        cwd: &Path,
-        home: &Path,
-    ) -> Result<(Value, Value)> {
+    async fn watch(&mut self, id: Uuid, cwd: &Path, home: &Path) -> Result<Value> {
         let data = self
             .call("thread/read", json!({"threadId":id,"includeTurns":false}))
             .await?;
@@ -39,14 +26,7 @@ impl Client {
             )
             .await?;
         let turn = &latest["data"][0];
-        let mut row = automatic::inspect(id, &data["thread"], turn, cwd, home)?;
-        if row["state"] == "interrupted" && row["ended"].is_i64() {
-            row["paused"] = json!(home
-                .join(".dock-recovery")
-                .join(marker(&row))
-                .try_exists()?);
-        }
-        Ok((row, turn["id"].clone()))
+        automatic::inspect(id, &data["thread"], turn, cwd, home)
     }
 
     pub(super) async fn review(&mut self, input: &Value, home: &Path) -> Result<Value> {
@@ -75,10 +55,7 @@ impl Client {
                         continue;
                     };
                     let mut row = if let Ok(_lock) = switch::thread_lock(home, id) {
-                        self.watch(id, Path::new(path), home)
-                            .await
-                            .ok()
-                            .map(|pair| pair.0)
+                        self.watch(id, Path::new(path), home).await.ok()
                     } else {
                         None
                     };
@@ -127,54 +104,15 @@ impl Client {
         for target in recovery::selection(input)? {
             let cwd = target.cwd.context("未提供会话项目")?;
             if let Ok(_lock) = switch::thread_lock(home, target.id) {
-                if let Ok((row, _)) = self.watch(target.id, &cwd, home).await {
-                    if !matches!(row["state"].as_str(), Some("running" | "waiting")) {
+                if let Ok(row) = self.watch(target.id, &cwd, home).await {
+                    if row["desktop"] == true
+                        && !matches!(row["state"].as_str(), Some("running" | "waiting"))
+                    {
                         rows.push(row);
                     }
                 }
             }
         }
         Ok(json!(rows))
-    }
-
-    pub(super) async fn pause(&mut self, input: &Value, home: &Path) -> Result<Value> {
-        let id = Uuid::parse_str(input["id"].as_str().context("缺少会话")?)?;
-        let cwd = Path::new(input["cwd"].as_str().context("缺少目录")?);
-        let _lock = switch::thread_lock(home, id)?;
-        let (current, turn) = self.watch(id, cwd, home).await?;
-        let proof = transfer::binding(home)?.context("无法确认本机登录")?;
-        ensure!(
-            input["allowInterrupt"] == true
-                && current["desktop"] == true
-                && current["state"] == "running"
-                && current["sent"] == false
-                && automatic::same_turn(input, &current)
-                && input["binding"] == proof.stamp
-                && input["loginKey"] == login_key(&proof),
-            "任务或登录状态已变化，保留原窗口"
-        );
-        let start = chrono::Utc::now().timestamp();
-        self.call("turn/interrupt", json!({"threadId":id,"turnId":turn}))
-            .await?;
-        for _ in 0..12 {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let (row, _) = self.watch(id, cwd, home).await?;
-            ensure!(automatic::same_turn(&current, &row), "会话已变化，停止切换");
-            if row["state"] == "running" {
-                continue;
-            }
-            ensure!(
-                row["state"] == "interrupted"
-                    && row["ended"]
-                        .as_i64()
-                        .is_some_and(|at| at >= start && at <= chrono::Utc::now().timestamp()),
-                "未确认任务暂停，保留原窗口"
-            );
-            let dir = home.join(".dock-recovery");
-            storage::private_dir(&dir)?;
-            std::fs::File::create_new(dir.join(marker(&row)))?.sync_all()?;
-            return Ok(row);
-        }
-        anyhow::bail!("暂停结果待核对，保留原窗口")
     }
 }

@@ -12,7 +12,6 @@ struct RecoverySettings: View {
     @State private var short = 5
     @State private var week = 10
     @State private var prompt = RecoveryPlan.standardPrompt
-    @State private var quitDesktop = true
     @State private var approved = false
     @State private var checking = false
     @State private var message: String?
@@ -93,7 +92,6 @@ struct RecoverySettings: View {
         .onChange(of: short) { approved = false }
         .onChange(of: week) { approved = false }
         .onChange(of: prompt) { copied = false; approved = false }
-        .onChange(of: quitDesktop) { approved = false }
     }
 
     private var description: String {
@@ -133,10 +131,7 @@ struct RecoverySettings: View {
                     }
                 }
             }
-            if !policy.discover {
-                Toggle("允许正常退出并重开本实例桌面版", isOn: $quitDesktop)
-            }
-            Text("换号会正常退出桌面版和关联的 Skydive，随后先打开原桌面再续跑。请保存工作。")
+            Text("换号会正常退出桌面版和关联的 Skydive，重开原实例后只在原会话续跑。首次启用时请保存工作，再从工作台重启该实例。")
                 .foregroundStyle(.secondary).font(.callout)
             ForEach(policy.excluded.sorted(), id: \.self) { path in
                 HStack {
@@ -189,7 +184,6 @@ struct RecoverySettings: View {
                 prompt = plan.prompt
                 short = plan.short
                 week = plan.week
-                quitDesktop = plan.quitDesktop
                 backups = Set(plan.backups)
                 policy = plan.options
             } else {
@@ -216,8 +210,8 @@ struct RecoverySettings: View {
                 var inspected = [RecoveryTarget]()
                 if policy.mode.sends && !policy.discover {
                     inspected = try await RecoveryTarget.inspect(item.id, rows)
-                    guard !rows.isEmpty, inspected.count == rows.count else {
-                        throw LaunchError(message: "仅 \(inspected.count) 条通过。请排除运行中、非本地、子代理或缺少项目的会话。")
+                    guard !rows.isEmpty, inspected.count == rows.count, inspected.allSatisfy({ $0.desktop == true }) else {
+                        throw LaunchError(message: "仅 \(inspected.count) 条通过。请选择已停止且项目可用的本地桌面会话。")
                     }
                 }
                 guard save else {
@@ -251,7 +245,7 @@ struct RecoverySettings: View {
                 if saved.mode == .notify { saved.automaticPool = true; saved.discover = true }
                 if !saved.discover || saved.mode != .multi { saved.allowInterrupt = false }
                 let plan = RecoveryPlan(targets: inspected, backups: ids, logins: keys, short: short, week: week,
-                                        prompt: text, quitDesktop: saved.discover || quitDesktop, policy: saved)
+                                        prompt: text, quitDesktop: true, policy: saved)
                 try plan.save(scope)
                 workspace.recoveryChanged(scope)
                 dismiss()

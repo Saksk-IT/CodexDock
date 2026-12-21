@@ -914,7 +914,7 @@ enum LayoutTest {
         workspace.state = try Runtime.read()
         let rows = ["one", "two"].map { key in
             let path = home.appendingPathComponent(key).path
-            return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false)
+            return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false, desktop: true)
         }
         let plan = RecoveryPlan(targets: rows, backups: ["original", "spare"], logins: ["original", "spare"],
                                 short: 5, week: 10, prompt: "test", quitDesktop: true,
@@ -1135,8 +1135,8 @@ enum LayoutTest {
             let now = Date().timeIntervalSince1970
             let limits = Limits(short: 72.5, week: 48, shortReset: now + 9000, weekReset: now + 325000,
                                 allowed: true, credits: 1, expiry: nil)
-            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false)
-            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false)
+            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false, desktop: true)
+            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false, desktop: true)
             let sent = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t3", state: "quota", sent: true)
             let rule = RecoveryPlan(targets: [target], backups: ["backup"], logins: ["a", "b"], short: 5, week: 10,
                                     prompt: "继续", quitDesktop: false)

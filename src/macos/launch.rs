@@ -1,4 +1,4 @@
-use super::{apps::Desktop, profile, storage::write_private};
+use super::{apps::Desktop, link, profile, storage::write_private};
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::HashMap,
@@ -264,17 +264,36 @@ fn open_desktop(app: &Desktop, home: &Path, work: &Path, project: bool, proxy: &
         !running(app).contains_key(&data),
         "该实例已打开，请刷新工作台"
     );
-    let status = desktop_command(&app.bundle, home, work, project, proxy)?.status()?;
-    ensure!(
-        status.success(),
-        "LaunchServices 无法打开桌面版，请检查安装"
-    );
+    let native = if env::var_os("CODEXDOCK_NATIVE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let mut cmd = command(&app.executable, home, work);
+        cmd.env("CODEX_ELECTRON_USER_DATA_PATH", &data)
+            .arg(assignment("--user-data-dir=", &data));
+        if let Some(url) = route(&mut cmd, proxy, false)? {
+            if url.is_empty() {
+                cmd.arg("--no-proxy-server");
+            } else {
+                cmd.arg(format!("--proxy-server={url}"));
+            }
+        }
+        // Preserve the selected thread instead of opening a new chat URL.
+        Some(link::spawn(cmd, &env::current_exe()?)?)
+    } else {
+        let status = desktop_command(&app.bundle, home, work, project, proxy)?.status()?;
+        ensure!(
+            status.success(),
+            "LaunchServices 无法打开桌面版，请检查安装"
+        );
+        None
+    };
     let until = Instant::now() + Duration::from_secs(15);
     let mut last = None;
     while Instant::now() < until {
         thread::sleep(Duration::from_millis(500));
         let current = running(app).get(&data).copied();
-        if current.is_some() && current == last {
+        if let Some((pid, started)) = current.filter(|_| current == last) {
+            if let Some(link) = native {
+                link.remember(home, pid, started)?;
+            }
             return Ok(());
         }
         last = current;

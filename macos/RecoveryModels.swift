@@ -58,6 +58,26 @@ enum RecoveryVault {
     }
 }
 
+// A window number alone can be reused after a client restart. Carry both
+// values from the verified snapshot through each job, including queued jobs.
+struct RecoveryDesktop: Encodable {
+    let pid: Int32
+    let started: UInt64
+
+    init(_ item: Instance) throws {
+        guard let pid = item.pid, let started = item.started, pid > 0, started > 0 else {
+            throw LaunchError(message: "无法核对原桌面进程，请从工作台启动该实例。")
+        }
+        self.pid = pid
+        self.started = started
+    }
+
+    func pin(_ fields: inout [String: Any]) {
+        fields["pid"] = pid
+        fields["started"] = started
+    }
+}
+
 struct RecoveryTarget: Codable, Identifiable {
     let id, cwd, project, turn, state: String
     let sent: Bool
@@ -66,7 +86,7 @@ struct RecoveryTarget: Codable, Identifiable {
     var ended, updated: Double?
     var paused: Bool?
 
-    var canSend: Bool { state == "quota" && !sent }
+    var canSend: Bool { desktop == true && state == "quota" && !sent }
     var selection: [String: String] { ["id": id, "cwd": cwd] }
     var session: Session {
         Session(id: id, title: title ?? String(id.prefix(8)), cwd: cwd, status: nil, updated: updated)
@@ -91,10 +111,11 @@ struct RecoveryTarget: Codable, Identifiable {
     }
 
     static func inspect(_ id: String, _ rows: [[String: String]], beforeQuit: Bool = false,
-                        since: UInt64? = nil) async throws -> [Self] {
+                        since: UInt64? = nil, desktop: RecoveryDesktop? = nil) async throws -> [Self] {
         try Task.checkCancellation()
         var request: [String: Any] = ["items": rows, "beforeQuit": beforeQuit]
         request["since"] = since
+        desktop?.pin(&request)
         let data = try JSONSerialization.data(withJSONObject: request)
         let result = try await Task.detached {
             try JSONDecoder().decode([Self].self, from: Runtime.call(["watch-turn", id], input: data))
@@ -177,7 +198,7 @@ struct RecoveryPlan: Codable {
         guard options.mode.sends else { return [] }
         let eligible = rows.filter { row in
             guard row.canSend, !cancelled.contains(row.turn), !excludes(row) else { return false }
-            if options.discover { return row.desktop == true }
+            if options.discover { return true }
             return targets.contains { $0.id == row.id && $0.cwd == row.cwd && $0.project == row.project }
         }
         return options.mode == .single ? Array(eligible.prefix(1)) : eligible

@@ -10,7 +10,7 @@ extension Workspace {
         }
         task.cancel()
         recoveryJobs[id]?.values.forEach { $0.cancel() }
-        recoveryStatus[id] = "正在取消本批，请核对已发送的任务"
+        recoveryStatus[id] = "正在停止派发，已接收的任务由原桌面继续执行"
     }
 
     func disableRecovery(_ id: String, inherit: Bool = false) {
@@ -92,8 +92,11 @@ extension Workspace {
         Task { try? await UNUserNotificationCenter.current().add(note) }
     }
 
-    private func pause(_ row: RecoveryTarget, id: String, info: Account) async throws -> RecoveryTarget {
+    private func pause(_ row: RecoveryTarget, id: String, info: Account, desktop: RecoveryDesktop) async throws -> RecoveryTarget {
         var fields: [String: Any] = row.selection
+        desktop.pin(&fields)
+        fields.merge(info.identity) { _, new in new }
+        fields["desktop"] = row.desktop
         fields["allowInterrupt"] = true
         fields["project"] = row.project
         fields["turn"] = row.turn
@@ -113,7 +116,7 @@ extension Workspace {
         return stopped
     }
 
-    private func recoveryDesktop(_ item: Instance, account: String, bundle: String?) async throws {
+    private func recoveryDesktop(_ item: Instance, account: String, bundle: String?) async throws -> RecoveryDesktop {
         let id = item.id
         let snapshot = try await Task.detached { try Runtime.read() }.value
         guard let bundle, snapshot.desktop == bundle,
@@ -141,6 +144,7 @@ extension Workspace {
             catch { if !InstanceWindow.visible(pid) { throw error } }
         }
         guard InstanceWindow.visible(pid) else { throw LaunchError(message: "未能确认原桌面窗口已显示，请手动定位。") }
+        return try RecoveryDesktop(opened)
     }
 
     private func recover(_ item: Instance) async {
@@ -160,7 +164,7 @@ extension Workspace {
             recoveryTasks[id] = nil
             recoveryJobs[id] = nil
             nextRecovery[id] = Date().addingTimeInterval(exchanged || failure ? 180 : 60)
-            if Task.isCancelled && !failure { result = "已取消本批，已发送的任务请回原会话核对。" }
+            if Task.isCancelled && !failure { result = "已停止派发，已接收的任务由原桌面继续执行。" }
             if exchanged {
                 let count = recoveryLog[id]?.first?.completed ?? 0
                 result = "已切换账号，完成 \(count) 条。\(result)"
@@ -196,11 +200,15 @@ extension Workspace {
                 result = "额度达到阈值，请手动切换账号"
                 return
             }
-            guard item.pid == nil || plan.quitDesktop else {
-                result = "等待退出桌面版和 Skydive"
+            guard policy.mode.sends, bundle != nil else {
+                result = "自动恢复需要原生桌面。请检查客户端并重新保存恢复规则。"
                 return
             }
+            let originalDesktop = try item.pid.map { _ in try RecoveryDesktop(item) }
             let selections = plan.targets.map(\.selection)
+            // Existing windows may predate the native link. Use the CLI only
+            // for read-only discovery, then reopen the original instance with
+            // the native link before any pause or send.
             let rows = try await RecoveryTarget.inspect(id, selections, since: since)
             let cancelled = cancelledTurns[id] ?? []
             let pending = plan.pending(rows, skipping: cancelled)
@@ -237,7 +245,7 @@ extension Workspace {
                 throw LaunchError(message: "登录或额度已变更，未切换。")
             }
             let request = SwitchRequest(target: item, account: backup, clients: .init(desktop: nil, skydive: []),
-                                        bundle: bundle, restart: plan.quitDesktop)
+                                        bundle: bundle, restart: true)
             let snapshot = try await Task.detached { try Runtime.read() }.value
             let (current, incoming) = try request.resolve(in: snapshot)
             guard current.pid == item.pid, current.started == item.started, current.binding == a, incoming.binding == b,
@@ -255,9 +263,13 @@ extension Workspace {
                 ready.contains { $0.state == old.state && old.matches($0) }
             }) else { throw LaunchError(message: "倒计时期间任务已变化，保留窗口。") }
             var paused = [RecoveryTarget]()
-            for row in active { paused.append(try await pause(row, id: id, info: first)) }
+            for row in active {
+                guard let originalDesktop else { throw LaunchError(message: "无法核对原桌面，未暂停任务。") }
+                paused.append(try await pause(row, id: id, info: first, desktop: originalDesktop))
+            }
             func verifiedTargets(beforeQuit: Bool) async throws -> [RecoveryTarget] {
-                let latest = try await RecoveryTarget.inspect(id, selections, beforeQuit: beforeQuit, since: since)
+                let latest = try await RecoveryTarget.inspect(id, selections, beforeQuit: beforeQuit, since: since,
+                                                              desktop: nil)
                 guard try plan.checkActivity(latest).isEmpty else { throw LaunchError(message: "检测到新任务，未切换。") }
                 let final = latest.filter { row in
                     if row.canSend { return pending.contains { $0.matches(row) } }
@@ -297,21 +309,24 @@ extension Workspace {
                   changed.library.contains(where: { $0.id == backup.id && $0.ownerId == id }) else {
                 throw LaunchError(message: "无法确认新账号归属，请检查绑定关系。")
             }
-            if closed || (plan.quitDesktop && bundle != nil) {
-                status("正在重开原桌面")
-                desktopProgress[id] = .opening
-                try await Task { @MainActor in
-                    try await recoveryDesktop(item, account: backup.id, bundle: bundle)
-                }.value
-                closed = false
-            }
+            status("正在重开原桌面")
+            desktopProgress[id] = .opening
+            let desktop = try await Task { @MainActor in
+                try await recoveryDesktop(item, account: backup.id, bundle: bundle)
+            }.value
+            closed = false
             desktopProgress[id] = nil
+            try Task.checkCancellation()
+            status("正在连接原桌面会话服务")
+            _ = try await Task.detached {
+                try Runtime.call(["native-ready", id], input: JSONEncoder().encode(desktop))
+            }.value
             let fresh = try await readForRecovery(id)
             guard fresh.identity == second.identity, fresh.loginKey == second.loginKey,
                   plan.score(fresh, excluding: first) != nil else {
                 throw LaunchError(message: "新登录或额度未通过核验，已停止。")
             }
-            await dispatch(final, id: id, plan: plan, account: fresh)
+            await dispatch(final, id: id, plan: plan, account: fresh, desktop: desktop)
             failure = !Task.isCancelled && recoveryLog[id]?.first?.completed != final.count
             result = failure ? "部分任务待核对，请查看上次恢复。" : "请在原会话查看结果。"
         } catch {
@@ -319,7 +334,7 @@ extension Workspace {
             result = error.localizedDescription
             if closed && !exchanged, let account = item.accountId {
                 do {
-                    try await Task { @MainActor in
+                    _ = try await Task { @MainActor in
                         try await recoveryDesktop(item, account: account, bundle: bundle)
                     }.value
                 } catch {

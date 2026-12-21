@@ -246,6 +246,11 @@ enum Runtime {
             }
         }
         environment["CODEXDOCK_JOB"] = control == nil ? nil : "1"
+        environment["CODEXDOCK_NATIVE"] = nil
+        if let action = arguments.first, ["desktop", "desktop-bound"].contains(action), arguments.count == 2,
+           let plan = try? RecoveryPlan.load(arguments[1]), plan.options.mode.sends {
+            environment["CODEXDOCK_NATIVE"] = "1"
+        }
         #if LAYOUT_TEST
         let testHome = try LayoutTest.testHome()
         let mock = testHome.appendingPathComponent("simulate-recovery.py")

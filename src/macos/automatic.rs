@@ -10,6 +10,14 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) fn marker(row: &Value) -> String {
+    format!(
+        "paused-{}-{}",
+        row["turn"].as_str().unwrap_or(""),
+        row["ended"]
+    )
+}
+
 pub(super) fn inspect(
     id: Uuid,
     row: &Value,
@@ -47,7 +55,7 @@ pub(super) fn inspect(
             .iter()
             .all(|key| row[key].is_null())
             && (row["threadSource"].is_null() || row["threadSource"] == "user"),
-        "仅支持本地用户的 OpenAI 桌面或 CLI 会话"
+        "自动恢复仅支持本地桌面会话"
     );
     let path = Path::new(row["path"].as_str().context("缺少本地会话文件")?);
     let sessions = home.join("sessions");
@@ -92,18 +100,24 @@ pub(super) fn inspect(
     // A preview can contain the first user message. Recovery history is
     // separate from the opt-in reply archive, so keep only an explicit name.
     let title = row["name"].as_str().filter(|s| !s.trim().is_empty());
-    Ok(
-        json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent,
+    let mut result = json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent,
         "desktop": row["source"]=="vscode", "title":title.map(|s| s.chars().take(140).collect::<String>()),
-        "ended":turn["completedAt"].as_i64(), "updated":row["updatedAt"].as_i64()}),
-    )
+        "ended":turn["completedAt"].as_i64(), "updated":row["updatedAt"].as_i64()});
+    if state == "interrupted" && result["ended"].is_i64() {
+        result["paused"] = json!(home
+            .join(".dock-recovery")
+            .join(marker(&result))
+            .try_exists()?);
+    }
+    Ok(result)
 }
 
 pub(super) fn same_turn(request: &Value, current: &Value) -> bool {
     ["id", "cwd", "project", "turn"]
         .iter()
         .all(|k| current[k].is_string() && current[k] == request[k])
-        && (request["desktop"] != true || current["desktop"] == true)
+        && request["desktop"] == true
+        && current["desktop"] == true
 }
 
 pub(super) fn verify(request: &Value, current: &Value) -> Result<()> {
@@ -188,12 +202,17 @@ mod tests {
         fs::create_dir(home.join("sessions"))?;
         let path = home.join("sessions").join(format!("rollout-{id}.jsonl"));
         fs::write(&path, [])?;
-        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"cli","ephemeral":false,"preview":"private-message"});
+        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"vscode","originator":"Codex Desktop","ephemeral":false,"preview":"private-message"});
         let failed =
             json!({"id":"t1","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
         let good = inspect(id, &row, &failed, &home, &home)?;
         assert!(good["title"].is_null() && !good.to_string().contains("private-message"));
         verify(&good, &good)?;
+        let mut cli = row.clone();
+        cli["source"] = json!("cli");
+        let cli = inspect(id, &cli, &failed, &home, &home)?;
+        assert!(verify(&cli, &cli).is_err());
+        assert!(verify(&good, &cli).is_err());
         for patch in [
             json!({"status":{"type":"active"}}),
             json!({"parentThreadId":"other"}),

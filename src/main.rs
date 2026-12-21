@@ -33,6 +33,8 @@ mod codex;
 mod credits;
 #[cfg(windows)]
 mod desktop;
+#[path = "launch/desktop_rpc.rs"]
+mod desktop_rpc;
 #[cfg(windows)]
 mod forms;
 #[cfg(windows)]

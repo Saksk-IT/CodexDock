@@ -96,6 +96,7 @@ struct BatchProgress: View {
             .init("完成", batch.completed, .green),
             .init("处理中", entries.filter { $0.phase.active && $0.phase != .waiting }.count, .accentColor),
             .init("等待交互", entries.filter { $0.phase == .waiting }.count, .purple),
+            .init("失败或中断", entries.filter { $0.phase == .failed || $0.phase == .interrupted }.count, .red),
             .init("待核对", entries.filter { $0.phase == .uncertain }.count, .orange),
             .init("排队", entries.filter { $0.phase == .queued }.count, .secondary.opacity(0.4)),
             .init("取消", entries.filter { $0.phase == .cancelled }.count, .secondary)

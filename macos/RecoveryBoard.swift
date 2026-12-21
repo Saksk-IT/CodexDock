@@ -116,7 +116,7 @@ struct RecoveryBoard: View {
                         .background((rule == nil ? Color.secondary : .accentColor).opacity(0.10), in: Capsule())
                         .fixedSize()
                     Spacer(minLength: 0)
-                    if busy { Button("取消本批") { workspace.cancelRecovery(id) } }
+                    if busy { Button("停止派发") { workspace.cancelRecovery(id) } }
                     Button("实例设置") { settings = row }.disabled(busy)
                     MoreActions(title: "实例恢复操作") {
                         Button("查看实例") { workspace.selection = id }
@@ -245,7 +245,7 @@ struct RecoveryInspector: View {
                     }.fixedSize()
                     Spacer()
                     if batch.result == nil && batch.id == logs.first?.id && workspace.recoveryTasks[item.id] != nil {
-                        Button("取消本批", role: .destructive) { workspace.cancelRecovery(item.id) }
+                        Button("停止派发", role: .destructive) { workspace.cancelRecovery(item.id) }
                     }
                 }
                 HStack {
@@ -291,6 +291,9 @@ struct RecoveryInspector: View {
                                     .font(.callout).foregroundStyle(.secondary)
                                 Button("查看") { reading = row }.help("读取此实例的原会话")
                                 if history {
+                                    if item.pid != nil && row.desktop == true {
+                                        Button("打开原会话") { open(row, in: item) }.fixedSize()
+                                    }
                                     Button("日志") { logFilter = RecoveryLogFilter(item: item, thread: row.id) }
                                 }
                             }.padding(.vertical, 5)
@@ -319,6 +322,18 @@ struct RecoveryInspector: View {
         .task(id: request) { await review() }
     }
 
+    private func open(_ row: RecoveryTarget, in item: Instance) {
+        Task {
+            do {
+                var fields: [String: Any] = row.selection
+                try RecoveryDesktop(item).pin(&fields)
+                let input = try JSONSerialization.data(withJSONObject: fields)
+                _ = try await Task.detached { try Runtime.call(["open-thread", item.id], input: input) }.value
+                dismiss()
+            } catch { problem = error.localizedDescription }
+        }
+    }
+
     private func toggle(_ path: String, in item: Instance, rule: RecoveryPlan) {
         do {
             var plan = rule, options = rule.options
@@ -343,7 +358,9 @@ struct RecoveryInspector: View {
                 if history { continue }
                 rules[item.id] = try? RecoveryPlan.load(item.id)
                 guard item.hasLogin else { throw LaunchError(message: "请先绑定账号。") }
-                scans[item.id] = try await RecoveryTarget.inspect(item.id, [], since: item.started ?? 1)
+                let native = rules[item.id]?.options.mode.sends == true && item.pid != nil
+                let desktop = native ? try RecoveryDesktop(item) : nil
+                scans[item.id] = try await RecoveryTarget.inspect(item.id, [], since: item.started ?? 1, desktop: desktop)
             } catch { if Task.isCancelled { return }; problems[item.id] = error.localizedDescription }
         }
     }

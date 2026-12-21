@@ -28,11 +28,13 @@ async request => {
   const manager = connection.manager
   try {
     const rpc = (method, params) => manager.sendRequest(method, params, {priority:'interactive', timeoutMs:4000})
+    const mac = request.platform === 'macos'
     const account = async () => {
       const {account, userId} = await rpc('account/read', {refreshToken:false})
       return account?.type === 'chatgpt' && typeof account.email === 'string' &&
         account.email.trim().toLowerCase() === request.email?.trim().toLowerCase() &&
         (!request.user || userId === request.user) &&
+        (!mac || request.workspaceName == null || account.workspaceName === request.workspaceName) &&
         (!request.workspace || !account.accountId || account.accountId === request.workspace)
     }
     const last = async threadId => {
@@ -73,14 +75,19 @@ async request => {
       return {quitting:true}
     }
     if (!(await account())) return {mismatch:true}
+    if (mac && request.op === 'limits') {
+      const limits = await rpc('account/rateLimits/read', null)
+      return {rateLimits:limits.rateLimitsByLimitId?.codex ?? limits.rateLimits,
+        accountId:limits.accountId,ordinaryUsageAllowed:limits.ordinaryUsageAllowed}
+    }
     if (request.op === 'open') {
       const t = await read(request.id)
-      if (!local(t)) return {skip:true}
+      if (!local(t) || (mac && t.cwd !== request.cwd)) return {skip:true}
       await desktop.showMainWindow({path:'/local/'+t.id})
       return {opened:true}
     }
     if (request.op === 'scan') {
-      const ids = await loaded()
+      const ids = mac && request.only ? new Set() : await loaded()
       const wanted = new Set(request.ids)
       for (const id of wanted) ids.add(id)
       const list = [...ids]
@@ -92,7 +99,12 @@ async request => {
           if (!active && !wanted.has(id)) return null
           const flags = t.status.activeFlags
           const latest = await last(id)
-          return {id,active,local:local(t),cwd:t.cwd,model:t.model,project:t.projectId,
+          const detail = mac ? {
+            source:t.source,originator:t.originator,modelProvider:t.modelProvider,
+            path:t.path,name:typeof t.name === 'string' ? t.name.slice(0,140) : null,
+            updatedAt:t.updatedAt,status:t.status,ephemeral:t.ephemeral
+          } : {}
+          return {id,active,local:local(t),cwd:t.cwd,model:t.model,project:t.projectId,...detail,
             waiting:active && (!Array.isArray(flags) || flags.length > 0),
             turn:latest?.id,state:latest?.status,completed:latest?.completedAt,
             error:typeof latest?.error?.codexErrorInfo === 'string' ? latest.error.codexErrorInfo : null}
@@ -102,8 +114,9 @@ async request => {
       return {rows:results}
     }
     const id=request.id
-    const norm = p => String(p).replace(/^\\\\\?\\/,'').replaceAll('/','\\').toLowerCase()
-    const same = t => local(t) && norm(t.cwd) === norm(request.cwd) &&
+    const norm = p => mac ? p : String(p).replace(/^\\\\\?\\/,'').replaceAll('/','\\').toLowerCase()
+    const same = t => local(t) && (!mac || (t.path === request.path && t.ephemeral === false)) &&
+      norm(t.cwd) === norm(request.cwd) &&
       (t.projectId ?? null) === request.project && (!request.model || !t.model || t.model === request.model)
     let thread = await read(id)
     const unchanged = async () => {
@@ -133,7 +146,14 @@ async request => {
     if (!(await account()) || !(await unchanged())) return {skip:true}
     thread=await read(id)
     if (!same(thread) || thread.status.type !== 'idle' || Date.now() >= expires) return {skip:true}
+    // The local user may have finished another turn during the idle read.
+    if (mac && (!(await unchanged()) || Date.now() >= expires)) return {skip:true}
     const reply=await rpc('turn/start',{threadId:id,input:[{type:'text',text:request.prompt,text_elements:[]}]})
+    // Showing a single restored chat must never delay or invalidate the
+    // receipt. Multi-thread batches leave the foreground selection alone.
+    if (mac && request.reveal && reply?.turn?.id && reply.turn.id !== request.turn) {
+      Promise.resolve().then(() => desktop.showMainWindow({path:'/local/'+id})).catch(() => {})
+    }
     return {started:reply?.turn?.id}
   } finally {
     manager?.[Symbol.dispose]?.()

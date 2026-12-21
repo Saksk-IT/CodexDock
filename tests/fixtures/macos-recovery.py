@@ -40,7 +40,7 @@ def row(name, account):
 if command == "list":
     item = dict(row("unit", current), accountId=current)
     if opened.exists():
-        item.update(pid=int(opened.read_text()), started=int(time.time()))
+        item.update(pid=int(opened.read_text()), started=123456)
     accounts = [dict(row(name, name), isAccount=True, ownerId="unit" if name == current else None)
                 for name in ("original", "spare")]
     emit(dict(instances=[item], library=accounts, desktop=window, cli="test-only", models=[], efforts=[]))
@@ -51,7 +51,7 @@ elif command == "account":
 elif command == "watch-turn":
     items = request()["items"]
     assert len(items) == 2
-    emit([dict(item, project=item["cwd"], turn="turn-" + item["id"], state="quota", sent=False)
+    emit([dict(item, project=item["cwd"], turn="turn-" + item["id"], state="quota", sent=False, desktop=True)
           for item in items])
 elif command == "switch-plan":
     assert request()["second"] == "spare" and not swapped
@@ -63,11 +63,18 @@ elif command == "bind":
     emit({})
 elif command == "desktop-bound":
     assert request() == {"account": "spare", "second": "spare"} and swapped
+    assert os.environ["CODEXDOCK_NATIVE"] == "1"
     (root / "start-desktop").touch()
     wait_for(opened)
     emit({})
+elif command == "native-ready":
+    assert request() == dict(pid=int(opened.read_text()), started=123456)
+    (root / "native-ready").touch()
+    emit(dict(ready=True))
 elif command == "continue-turn":
     data = request()
+    assert (root / "native-ready").is_file() and data["desktop"]
+    assert data["pid"] == int(opened.read_text()) and data["started"] == 123456
     assert opened.exists() and swapped and data["binding"] == data["loginKey"] == "spare"
     assert data["id"] in ("one", "two") and data["prompt"] == "test"
     for phase in ("sent", "accepted", "running"):
