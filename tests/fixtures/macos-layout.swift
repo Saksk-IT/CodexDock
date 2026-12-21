@@ -718,18 +718,19 @@ enum LayoutTest {
             // Press only inside this disposable host. Looking up the native
             // control avoids a foreground change consuming synthetic events.
             let hit = sheet.accessibilityHitTest(sheet.convertPoint(toScreen: point)) as? NSAccessibilityProtocol
-            if hit?.accessibilityIdentifier() == action, hit?.accessibilityPerformPress() == true {
+            let hitIdentifier = hit?.accessibilityIdentifier()
+            if hitIdentifier == action, hit?.accessibilityPerformPress() == true {
                 print("PASS native button \(action)")
             } else {
                 // Older SwiftUI hosts may not expose the button's AX identifier.
-                // Queue the release before sendEvent, which can track synchronously.
-                for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+                // Send a normal down/up pair directly to the sheet so SwiftUI's
+                // control tracking sees the same gesture as a real click.
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
                     else { throw LaunchError(message: "无法模拟点击") }
-                    if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
-                    else { sheet.sendEvent(event) }
+                    sheet.sendEvent(event)
                 }
             }
             for _ in 0..<100 where workspace.removal != nil || workspace.busy || window.attachedSheet != nil {
