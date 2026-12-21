@@ -4,6 +4,7 @@ pub mod account;
 pub mod credits;
 pub mod nodes;
 pub mod portable;
+pub mod preview;
 pub mod quota;
 pub mod recovery;
 pub mod rpc;

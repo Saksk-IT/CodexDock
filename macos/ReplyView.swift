@@ -5,18 +5,8 @@ import WebKit
 // SVG, with no base URL, script bridge, frames or external resources.
 enum ReplyImage {
     static func html(_ text: String) -> String? {
-        if let start = text.range(of: #"```html\s+"#, options: [.regularExpression, .caseInsensitive]),
-           let end = text.range(of: "```", range: start.upperBound..<text.endIndex) {
-            return String(text[start.upperBound..<end.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let start = text.range(of: #"<(?:!doctype\s+html|html|body)(?=\s|>)"#, options: [.regularExpression, .caseInsensitive]),
-           let end = text.range(of: "</html>", options: [.caseInsensitive, .backwards])
-                ?? text.range(of: "</body>", options: [.caseInsensitive, .backwards]),
-           start.lowerBound < end.lowerBound {
-            return String(text[start.lowerBound..<end.upperBound])
-        }
-        return nil
+        guard let drawing = SharedCore.drawing(text), drawing.html else { return nil }
+        return drawing.source
     }
 
     // Read a single local drawing linked by the assistant, only underneath the
@@ -54,7 +44,9 @@ enum ReplyImage {
     }
 
     static func document(_ text: String, play: Bool = false) -> String? {
-        if let html = html(text) {
+        guard let drawing = SharedCore.drawing(text) else { return nil }
+        if drawing.html {
+            let html = drawing.source
             let scripts = play ? "script-src 'unsafe-inline';" : ""
             return """
             <!doctype html><meta charset="utf-8">
@@ -63,10 +55,7 @@ enum ReplyImage {
             \(html)
             """
         }
-        guard let start = text.range(of: #"<svg(?:\s|>)"#, options: [.regularExpression, .caseInsensitive]),
-              let end = text.range(of: "</svg>", options: [.caseInsensitive], range: start.upperBound..<text.endIndex)
-        else { return nil }
-        var svg = String(text[start.lowerBound..<end.upperBound])
+        var svg = drawing.source
         if let header = svg.firstIndex(of: ">"), !svg[..<header].contains("xmlns=") {
             svg.insert(contentsOf: " xmlns=\"http://www.w3.org/2000/svg\"", at: svg.index(svg.startIndex, offsetBy: 4))
         }

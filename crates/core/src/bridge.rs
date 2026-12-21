@@ -118,15 +118,49 @@ pub extern "C" fn cd_prompt_limit() -> usize {
 }
 
 /// # Safety
+/// The input must remain readable for `length` bytes until the closure returns.
+unsafe fn with_text<T>(utf8: *const u8, length: usize, read: impl FnOnce(&str) -> T) -> Option<T> {
+    if utf8.is_null() || length > isize::MAX as usize {
+        return None;
+    }
+    // SAFETY: callers pass a Swift withUTF8 buffer and never retain a reference.
+    let bytes = unsafe { std::slice::from_raw_parts(utf8, length) };
+    std::str::from_utf8(bytes).ok().map(read)
+}
+
+/// # Safety
 /// `utf8` must be readable for `length` bytes for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn cd_model_allowed(utf8: *const u8, length: usize) -> bool {
-    if utf8.is_null() || length > isize::MAX as usize {
-        return false;
-    }
-    // SAFETY: Swift lends the model name's UTF-8 buffer only for this call.
-    let bytes = unsafe { std::slice::from_raw_parts(utf8, length) };
-    std::str::from_utf8(bytes).is_ok_and(crate::task::restricted_model)
+    unsafe { with_text(utf8, length, crate::task::restricted_model) }.unwrap_or(false)
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct DrawingRange {
+    offset: usize,
+    length: usize,
+    html: bool,
+    found: bool,
+}
+
+/// # Safety
+/// `utf8` must be readable for `length` bytes. Only byte offsets are returned.
+#[no_mangle]
+pub unsafe extern "C" fn cd_drawing(utf8: *const u8, length: usize) -> DrawingRange {
+    let locate = |text: &str| {
+        let drawing = crate::preview::embedded(text)?;
+        let source = drawing.source;
+        Some(DrawingRange {
+            offset: (source.as_ptr() as usize).checked_sub(text.as_ptr() as usize)?,
+            length: source.len(),
+            html: drawing.html,
+            found: true,
+        })
+    };
+    unsafe { with_text(utf8, length, locate) }
+        .flatten()
+        .unwrap_or_default()
 }
 
 #[no_mangle]

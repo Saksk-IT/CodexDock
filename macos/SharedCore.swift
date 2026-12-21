@@ -2,7 +2,7 @@ import Foundation
 import CodexDockCore
 
 // Keep the existing Swift Codable schemas intact. Convert only the fields
-// needed for a decision, never login data or session content.
+// needed for a decision. Text buffers are borrowed only during synchronous calls.
 enum SharedCore {
     static let defaults = cd_thresholds()
     static var short: Int { Int(defaults.hourly) }
@@ -57,6 +57,17 @@ enum SharedCore {
 
     static func canWake(_ limits: Limits, flagged: Bool, now: Double) -> Bool {
         cd_can_wake(observation(limits), flagged, now)
+    }
+
+    static func drawing(_ reply: String) -> (html: Bool, source: String)? {
+        var value = reply
+        return value.withUTF8 { bytes in
+            let count = UInt(bytes.count)
+            let match = cd_drawing(bytes.baseAddress, count)
+            guard match.found, match.offset <= count, match.length <= count - match.offset else { return nil }
+            let range = Int(match.offset)..<Int(match.offset + match.length)
+            return (match.html, String(decoding: bytes[range], as: UTF8.self))
+        }
     }
 
     static func recordMark(previous: Bool?, flagged: Bool) -> Bool {

@@ -362,7 +362,10 @@ enum LayoutTest {
     static func verifyDrawings() async throws {
         let html = "<!DOCTYPE html><html><head><style>svg{width:100%}</style></head><body><svg viewBox=\"0 0 320 150\"><circle cx=\"160\" cy=\"75\" r=\"68\" fill=\"#2266cc\"/></svg></body></html>"
         let envelope = ReplyImage.document("说明\n```html\n" + html + "\n```")
-        guard let envelope, envelope.contains("default-src 'none'"), envelope.contains("svg{width:100%}"),
+        guard ReplyImage.html("示例 \u{1F426}<body>图</body> 结尾") == "<body>图</body>",
+              SharedCore.drawing("文字 <svg></svg> 图片")?.source == "<svg></svg>",
+              SharedCore.drawing("<svg>") == nil, SharedCore.drawing("") == nil,
+              let envelope, envelope.contains("default-src 'none'"), envelope.contains("svg{width:100%}"),
               !envelope.contains("script-src 'unsafe-inline'"), envelope.hasSuffix(html), ReplyImage.html(html) == html,
               ReplyImage.document(html, play: true)?.contains("script-src 'unsafe-inline'") == true else {
             throw LaunchError(message: "HTML 绘图隔离异常")
