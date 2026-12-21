@@ -52,10 +52,9 @@ struct RefreshPlan {
         postponed[id] = nil
         completed[id] = now
         if failed {
-            let delays = [60.0, 300, 900, 1800]
-            let previous = max(0, min(failures[id]?.count ?? 0, delays.count - 1))
-            let retry = loginRequired ? nil : now.addingTimeInterval(delays[previous])
-            failures[id] = Failure(count: previous + 1, retry: retry)
+            let count = min(3, max(0, failures[id]?.count ?? 0)) + 1
+            let retry = loginRequired ? nil : now.addingTimeInterval(SharedCore.retryDelay(count))
+            failures[id] = Failure(count: count, retry: retry)
         } else {
             guard failures.removeValue(forKey: id) != nil else { return }
         }

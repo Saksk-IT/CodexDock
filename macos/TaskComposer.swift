@@ -16,8 +16,7 @@ struct TaskComposer: View {
                   !workspace.batch.contains(where: { $0.id == item.id }),
                   let limits = workspace.accounts[item.id]?.limits else { return false }
             if mode != 2 { return true }
-            return !item.options.flagged && limits.short == 100 && limits.week != 0 && limits.allowed != false &&
-                (limits.shortReset ?? 0) <= Date().timeIntervalSince1970
+            return SharedCore.canWake(limits, flagged: item.options.flagged, now: Date().timeIntervalSince1970)
         }
     }
 

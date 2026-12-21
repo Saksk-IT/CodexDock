@@ -9,8 +9,8 @@ struct RecoverySettings: View {
     @State private var original: RecoveryPlan?
     @State private var policy = RecoveryPolicy()
     @State private var backups = Set<String>()
-    @State private var short = 5
-    @State private var week = 10
+    @State private var short = SharedCore.short
+    @State private var week = SharedCore.week
     @State private var prompt = RecoveryPlan.standardPrompt
     @State private var quitDesktop = true
     @State private var approved = false
@@ -240,7 +240,7 @@ struct RecoverySettings: View {
                     for source in sources {
                         guard let info = workspace.accounts[source.id], let key = info.loginKey,
                               info.binding != nil, info.binding == source.binding, info.limits != nil,
-                              (0...600).contains(Date().timeIntervalSince1970 - info.updated), !workspace.occupied(source),
+                              SharedCore.fresh(info.updated, now: Date().timeIntervalSince1970), !workspace.occupied(source),
                               !source.options.flagged && keys.insert(key).inserted else {
                             throw LaunchError(message: "请先刷新额度，确认所选账号身份有效、不同且没有进行中的任务。")
                         }

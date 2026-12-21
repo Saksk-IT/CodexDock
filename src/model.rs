@@ -1,6 +1,7 @@
 use crate::upstream::{CodexQuota, InstanceLaunchMode, InstanceProfile};
 use anyhow::{ensure, Context, Result};
 use chrono::{Local, NaiveDate};
+use codexdock_core::quota::{self, Fit, Limits, Thresholds, WakeBlock};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -323,16 +324,10 @@ impl Account {
     }
     pub fn refresh_failed(&mut self, at: i64) {
         let failures = self.retry.map_or(1, |r| r.failures.saturating_add(1));
-        let minutes = match failures {
-            1 => 1,
-            2 => 5,
-            3 => 15,
-            _ => 30,
-        };
         self.access = Access::Offline;
         self.retry = Some(RefreshRetry {
             failures,
-            at: at + minutes * 60,
+            at: at + i64::from(quota::retry_seconds(failures)),
         });
     }
     pub fn can_wake(&self) -> bool {
@@ -343,25 +338,28 @@ impl Account {
         if !self.active() {
             return Some(("账号未验证", None));
         }
-        if self.low_quality() {
-            return Some(("已标记降智", None));
-        }
-        if let Some((..=0, reset)) = self.limit(true) {
-            return Some(("周额度已用完", reset));
-        }
+        // The Windows wake UI historically uses the displayed, integer limits.
         let short = self.limit(false);
-        if let Some((..=0, reset)) = short {
-            return Some(("5 小时额度已用完", reset));
-        }
-        if self.allowed == Some(false) {
-            return Some(("普通请求不可用", None));
-        }
-        match short {
-            None => Some(("未获取到 5 小时额度", None)),
-            Some((left, reset)) if left != 100 => Some(("5 小时额度未满", reset)),
-            Some((_, Some(t))) if t > now() => Some(("5 小时重置时间未到", Some(t))),
-            _ => None,
-        }
+        let week = self.limit(true);
+        let reset = short.and_then(|(_, t)| t);
+        let limits = Limits {
+            short: short.map(|(v, _)| v as f64),
+            week: week.map(|(v, _)| v as f64),
+            short_reset: reset.map(|t| t as f64),
+            blocked: self.allowed == Some(false),
+            ..Default::default()
+        };
+        Some(
+            match limits.wake_blocker(self.low_quality(), now() as f64)? {
+                WakeBlock::Flagged => ("已标记降智", None),
+                WakeBlock::Weekly => ("周额度已用完", week.and_then(|(_, t)| t)),
+                WakeBlock::Short => ("5 小时额度已用完", reset),
+                WakeBlock::Blocked => ("普通请求不可用", None),
+                WakeBlock::Missing => ("未获取到 5 小时额度", None),
+                WakeBlock::NotFull => ("5 小时额度未满", reset),
+                WakeBlock::NotReset => ("5 小时重置时间未到", reset),
+            },
+        )
     }
     pub fn expiring(&self) -> bool {
         NaiveDate::parse_from_str(&self.contact.until, "%Y-%m-%d")
@@ -370,48 +368,25 @@ impl Account {
     // Decisions use each real window separately, before rounding or applying the
     // display convention that an exhausted week also empties the 5h bar.
     pub fn remaining(&self, weekly: bool) -> Option<(f64, Option<i64>)> {
-        let q = self.quota.as_ref()?;
-        let (present, value, reset) = if weekly {
-            (
-                q.weekly_window_present,
-                q.weekly_percentage,
-                q.weekly_reset_time,
-            )
-        } else {
-            (
-                q.hourly_window_present,
-                q.hourly_percentage,
-                q.hourly_reset_time,
-            )
-        };
-        let value = q.fractional_remaining[weekly as usize].unwrap_or(value as f64);
-        (present? && (0.0..=100.0).contains(&value)).then_some((value, reset))
+        self.quota.as_ref()?.remaining(weekly)
+    }
+    pub fn limits(&self) -> Limits {
+        Limits::from_quota(self.quota.as_ref(), self.allowed)
     }
     pub fn recommendation_order(&self, other: &Self) -> std::cmp::Ordering {
-        let values = |a: &Self| {
-            let remaining = |w| a.remaining(w).map(|v| v.0).unwrap_or(-1.);
-            (remaining(false), remaining(true))
-        };
-        let (h, w) = values(self);
-        let (h2, w2) = values(other);
-        h2.min(w2)
-            .total_cmp(&h.min(w))
-            .then_with(|| h2.total_cmp(&h))
-            .then_with(|| w2.total_cmp(&w))
+        self.limits().compare(other.limits())
     }
     pub fn eligible(&self, rule: &Rule) -> bool {
         self.active()
-            && !self.low_quality()
-            && self.allowed != Some(false)
-            && (0..=600).contains(&(now() - self.updated))
             && (self.contact.until.is_empty()
                 || self.contact.until >= Local::now().format("%Y-%m-%d").to_string())
-            && [false, true].into_iter().all(|w| {
-                self.remaining(w).is_some_and(|(v, t)| {
-                    v > f64::from(if w { rule.weekly } else { rule.hourly })
-                        && t.is_none_or(|x| x > now())
-                })
-            })
+            && self.limits().classify(
+                rule.thresholds(),
+                now() as f64,
+                self.updated as f64,
+                self.low_quality(),
+                false,
+            ) == Fit::Ready
     }
     pub fn total(&self, days: i64) -> Option<u64> {
         if self.daily.is_empty() {
@@ -454,8 +429,8 @@ impl Default for Rule {
             serial_directory: false,
             allow_interrupt: false,
             excluded_projects: Vec::new(),
-            hourly: 5,
-            weekly: 10,
+            hourly: Thresholds::default().short as i32,
+            weekly: Thresholds::default().week as i32,
             prompt: "请核对上次已完成的工作和仍在运行的操作，从中断处继续。避免重复提交、发布、付款或发送消息。无法确认操作结果时先询问。".into(),
         }
     }
@@ -475,25 +450,24 @@ impl Rule {
             "已关闭"
         }
     }
+    pub fn thresholds(&self) -> Thresholds {
+        Thresholds {
+            short: self.hourly as f64,
+            week: self.weekly as f64,
+        }
+    }
     pub fn hit(&self, a: &Account) -> bool {
         (self.quota_alert || self.auto_resume)
             && a.active()
-            && [false, true].into_iter().any(|w| {
-                a.remaining(w)
-                    .is_some_and(|(v, _)| v <= f64::from(if w { self.weekly } else { self.hourly }))
-            })
+            && a.limits().low(self.thresholds(), None)
     }
     pub fn should_switch(&self, a: &Account) -> bool {
+        let at = now() as f64;
         self.auto_resume
-            && self.hit(a)
+            && a.active()
             && !self.prompt.trim().is_empty()
-            && (0..=600).contains(&now().saturating_sub(a.updated))
-            && [false, true].into_iter().any(|w| {
-                a.remaining(w).is_some_and(|(v, reset)| {
-                    v <= f64::from(if w { self.weekly } else { self.hourly })
-                        && reset.is_none_or(|t| t > now())
-                })
-            })
+            && quota::fresh(at, a.updated as f64, 0.)
+            && a.limits().low(self.thresholds(), Some(at))
     }
 }
 

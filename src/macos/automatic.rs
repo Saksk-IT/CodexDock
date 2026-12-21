@@ -1,6 +1,7 @@
 //! Bound each automatic send to one local failed turn. This module is also
 //! compiled by the Windows test target. Never interpret textual errors as quota.
 use anyhow::{ensure, Context, Result};
+use codexdock_core::quota::{Limits, Thresholds};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -143,22 +144,30 @@ pub(super) fn mark(dir: &Path, stamp: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn enough(limits: &Value, request: &Value) -> bool {
-    limits["allowed"] != false
-        && ["shortReset", "weekReset"].iter().all(|key| {
-            limits[key].is_null()
-                || limits[key]
-                    .as_i64()
-                    .is_some_and(|at| at > chrono::Utc::now().timestamp())
-        })
-        && ["short", "week"].iter().all(|key| {
-            let Some(threshold) = request[key].as_f64().filter(|n| (0.0..=90.0).contains(n)) else {
-                return false;
-            };
-            limits[key]
-                .as_f64()
-                .is_some_and(|n| n > threshold && n <= 100.0)
-        })
+pub(super) fn limits(data: &Value) -> Limits {
+    Limits {
+        short: data["short"].as_f64(),
+        week: data["week"].as_f64(),
+        short_reset: data["shortReset"].as_f64(),
+        week_reset: data["weekReset"].as_f64(),
+        blocked: data["allowed"] == false,
+    }
+}
+
+pub(super) fn enough(data: &Value, request: &Value) -> bool {
+    let threshold = |key: &str| request[key].as_f64().filter(|n| (0.0..=90.0).contains(n));
+    let (Some(short), Some(week)) = (threshold("short"), threshold("week")) else {
+        return false;
+    };
+    ["shortReset", "weekReset"]
+        .iter()
+        .all(|key| data[key].is_null() || data[key].is_i64())
+        && limits(data)
+            .score(
+                Thresholds { short, week },
+                chrono::Utc::now().timestamp() as f64,
+            )
+            .is_some()
 }
 
 #[cfg(test)]

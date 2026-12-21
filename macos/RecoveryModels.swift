@@ -150,23 +150,20 @@ struct RecoveryPlan: Codable {
     func permits(_ info: Account) -> Bool {
         let now = Date().timeIntervalSince1970
         guard let key = info.loginKey, info.binding != nil, info.warning == nil,
-              (-2...600).contains(now - info.updated),
-              ![info.limits?.shortReset, info.limits?.weekReset].compactMap({ $0 }).contains(where: { $0 <= now })
+              SharedCore.fresh(info.updated, now: now, skew: 2),
+              SharedCore.current(info.limits, now: now)
         else { return false }
         return options.automaticPool || logins.contains(key)
     }
 
     func depleted(_ info: Account) -> Bool {
         guard permits(info), let limits = info.limits else { return false }
-        return limits.allowed == false || limits.short.map { $0 <= Double(short) } == true ||
-            limits.week.map { $0 <= Double(week) } == true
+        return SharedCore.depleted(limits, rule: thresholds)
     }
 
     func score(_ info: Account, excluding original: Account) -> Double? {
-        guard permits(info), info.loginKey != original.loginKey,
-              let limits = info.limits, limits.allowed != false, let h = limits.short, let w = limits.week,
-              h > Double(short), w > Double(week), h <= 100, w <= 100 else { return nil }
-        return min(h, w)
+        guard permits(info), info.loginKey != original.loginKey, let limits = info.limits else { return nil }
+        return SharedCore.score(limits, rule: thresholds, now: Date().timeIntervalSince1970)
     }
 
     func excludes(_ row: RecoveryTarget) -> Bool {

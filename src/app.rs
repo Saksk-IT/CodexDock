@@ -511,12 +511,8 @@ impl App {
             let hourly = Percent(account.remaining(false).map(|w| w.0));
             let weekly = Percent(account.remaining(true).map(|w| w.0));
             if low && running {
-                let hit = |w| {
-                    account.remaining(w).is_some_and(|(v, t)| {
-                        v <= f64::from(if w { rule.weekly } else { rule.hourly })
-                            && t.is_none_or(|t| t > now())
-                    })
-                };
+                let now = now() as f64;
+                let hit = |w| account.limits().hit(rule.thresholds(), w, Some(now));
                 let cause = match (hit(false), hit(true)) {
                     (true, true) => "两项均达到阈值",
                     (true, false) => "5 小时额度达到阈值",

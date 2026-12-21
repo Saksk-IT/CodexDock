@@ -30,7 +30,9 @@ mod app;
 mod auth;
 #[cfg(windows)]
 mod codex;
-use codexdock_core::{credits, nodes, portable};
+#[cfg(windows)]
+use codexdock_core::credits;
+use codexdock_core::{nodes, portable};
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]

@@ -1146,6 +1146,15 @@ enum LayoutTest {
                         warning: nil, message: nil, reply: nil, daily: nil, binding: "proof", loginKey: key)
             }
             let depleted = sample("a", low)
+            let ready = sample("b", limits)
+            guard SharedCore.classify(ready, rule: SwitchRule(), now: now, flagged: false, warning: false).0 == .ready,
+                  SharedCore.classify(ready, rule: SwitchRule(), now: now, flagged: false, warning: true).0 == .verify,
+                  SharedCore.classify(depleted, rule: SwitchRule(), now: now, flagged: true, warning: false).0 == .spent,
+                  SharedCore.classify(nil, rule: SwitchRule(), now: now, flagged: false, warning: false).0 == .manual,
+                  SharedCore.fresh(now - 600, now: now), !SharedCore.fresh(now + 1, now: now),
+                  SharedCore.fresh(now + 1, now: now, skew: 1), !SharedCore.current(limits, now: now + 9000),
+                  [1, 2, 3, 6].map(SharedCore.retryDelay) == [60, 300, 900, 1800]
+            else { throw LaunchError(message: "共享额度规则或本机调用结果异常") }
             guard rule.depleted(depleted), !rule.depleted(sample("c", low)),
                   rule.score(sample("a", limits), excluding: depleted) == nil,
                   rule.score(sample("b", low), excluding: depleted) == nil,

@@ -1,8 +1,9 @@
 //! Small, short-lived connections to the selected profile's official CLI.
 //! Never forward server errors, stderr, authentication data or full thread records.
 use super::{launch, storage::Options};
-use crate::{credits, upstream};
+use crate::upstream;
 use anyhow::{bail, ensure, Context, Result};
+use codexdock_core::quota::{Report, WakeBlock};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -202,29 +203,21 @@ impl Client {
 }
 
 fn format_limits(raw: &Value) -> Result<Value> {
-    let mut r = &raw["rateLimitsByLimitId"]["codex"];
-    if r.is_null() {
-        r = &raw["rateLimits"];
-    }
-    let q = upstream::quota_from_protocol(r)?;
-    let week = q
-        .weekly_window_present
-        .unwrap_or(false)
-        .then_some(q.fractional_remaining[1].unwrap_or(q.weekly_percentage as f64));
+    let Report {
+        quota: q,
+        allowed,
+        credits,
+        expiry,
+    } = Report::parse(raw)?;
+    let week = q.remaining(true).map(|(value, _)| value);
     let short = q
-        .hourly_window_present
-        .unwrap_or(false)
-        .then_some(if week == Some(0.0) {
-            0.0
-        } else {
-            q.fractional_remaining[0].unwrap_or(q.hourly_percentage as f64)
-        });
-    let (credits, expiry) = credits::parse_reset_credits_snapshot(&raw["rateLimitResetCredits"]);
+        .remaining(false)
+        .map(|(value, _)| if week == Some(0.) { 0. } else { value });
     Ok(json!({
         "accountId":raw["accountId"].as_str(),
         "short":short,"week":week,
         "shortReset":q.hourly_reset_time,"weekReset":q.weekly_reset_time,
-        "allowed":raw["ordinaryUsageAllowed"].as_bool(),"credits":credits,"expiry":expiry
+        "allowed":allowed,"credits":credits,"expiry":expiry
     }))
 }
 
@@ -241,17 +234,14 @@ fn verify_identity(input: &Value, current: &Value) -> Result<()> {
 }
 
 fn may_wake(limits: &Value, flagged: bool) -> Result<()> {
-    ensure!(!flagged, "已标记降智，跳过唤醒");
-    ensure!(
-        limits["allowed"] != false && limits["week"].as_f64() != Some(0.0),
-        "当前周额度或普通请求不可用"
-    );
-    ensure!(
-        limits["short"].as_f64() == Some(100.0)
-            && limits["shortReset"].as_i64().unwrap_or_default() <= chrono::Utc::now().timestamp(),
-        "5 小时额度尚未完全恢复，跳过唤醒"
-    );
-    Ok(())
+    match super::automatic::limits(limits)
+        .wake_blocker(flagged, chrono::Utc::now().timestamp() as f64)
+    {
+        None => Ok(()),
+        Some(WakeBlock::Flagged) => bail!("已标记降智，跳过唤醒"),
+        Some(WakeBlock::Weekly | WakeBlock::Blocked) => bail!("当前周额度或普通请求不可用"),
+        Some(_) => bail!("5 小时额度尚未完全恢复，跳过唤醒"),
+    }
 }
 
 struct TaskDir(std::path::PathBuf);

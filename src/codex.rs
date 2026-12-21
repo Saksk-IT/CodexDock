@@ -2,8 +2,8 @@
 use crate::auth;
 use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings, PELICAN_LABEL};
 use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
-use crate::upstream::quota_from_protocol;
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use codexdock_core::quota::Report;
 use serde_json::{json, Value};
 use std::{
     env,
@@ -189,18 +189,13 @@ fn merge_limits(a: &mut Account, r: &Value) -> Result<()> {
             "返回的额度与当前工作区不匹配，请核对登录账号"
         );
     }
-    let mut snap = &r["rateLimitsByLimitId"]["codex"];
-    if snap.is_null() {
-        snap = &r["rateLimits"]
-    }
-    ensure!(snap.is_object(), "暂未返回额度");
-    a.quota = Some(quota_from_protocol(snap)?);
+    let report = Report::parse(r)?;
+    a.quota = Some(report.quota);
     if let Some(workspace) = workspace {
         a.workspace.account_id = Some(workspace.to_owned());
     }
-    a.allowed = r["ordinaryUsageAllowed"].as_bool();
-    (a.cards, a.card_until) =
-        crate::credits::parse_reset_credits_snapshot(&r["rateLimitResetCredits"]);
+    a.allowed = report.allowed;
+    (a.cards, a.card_until) = (report.credits, report.expiry);
     a.updated = now();
     Ok(())
 }
