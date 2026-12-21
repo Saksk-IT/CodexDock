@@ -141,7 +141,7 @@ pub(super) fn run() -> Result<()> {
             ensure!(path.is_absolute() && path.is_file(), "请选择本地配置文件");
             let mut bytes = Vec::new();
             std::fs::File::open(path)?
-                .take(8 * 1024 * 1024 + 1)
+                .take(crate::nodes::MAX_FILE + 1)
                 .read_to_end(&mut bytes)?;
             let (nodes, skipped) = crate::nodes::parse(&bytes)?;
             println!("{}", json!({"nodes":nodes,"skipped":skipped}));

@@ -104,3 +104,26 @@ proxies:
     assert_eq!(config["rules"], json!(["MATCH,dock-node", "MATCH,REJECT"]));
     assert!(config.get("external-controller").is_none());
 }
+
+#[test]
+fn proxy_environment_keeps_local_bypass_and_platform_overrides() {
+    use codexdock_core::nodes::{browser_route, environment, http_address, http_url, Environment};
+    use std::collections::HashMap;
+    let url = http_url(http_address("localhost:8040").unwrap());
+    assert_eq!(url, "http://127.0.0.1:8040");
+    assert_eq!(browser_route(&url), "--proxy-server=http://127.0.0.1:8040");
+    assert_eq!(browser_route(""), "--no-proxy-server");
+    assert!(http_address("http://name@localhost:8040").is_err());
+    let win: HashMap<_, _> = environment(&url, Environment::Windows).collect();
+    let mac: HashMap<_, _> = environment(&url, Environment::Posix).collect();
+    for map in [&win, &mac] {
+        assert_eq!(map["HTTPS_PROXY"], url);
+        assert!(map["NO_PROXY"].contains("127.0.0.1"));
+    }
+    assert_eq!(win["ALL_PROXY"], url);
+    assert_eq!(win["NODE_USE_ENV_PROXY"], "1");
+    assert_eq!(mac["https_proxy"], url);
+    assert_eq!(mac["ALL_PROXY"], "");
+    assert!(environment("", Environment::Posix)
+        .all(|(k, v)| k.eq_ignore_ascii_case("NO_PROXY") || v.is_empty()));
+}

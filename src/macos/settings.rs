@@ -23,19 +23,7 @@ pub(super) fn endpoint(value: &str) -> Result<std::net::SocketAddr> {
             .context("代理节点未启动，请在工作台检查内核")?;
         return Ok(([127, 0, 0, 1], port).into());
     }
-    let addr = value.strip_prefix("http://").unwrap_or(value);
-    let addr = addr
-        .strip_prefix("localhost:")
-        .map(|port| format!("127.0.0.1:{port}"))
-        .unwrap_or_else(|| addr.to_string());
-    let socket: std::net::SocketAddr = addr
-        .parse()
-        .context("HTTP 代理请输入 IP:端口 或 localhost:端口，不支持密码和路径")?;
-    ensure!(
-        socket.port() != 0 && !socket.ip().is_unspecified(),
-        "代理地址或端口无效"
-    );
-    Ok(socket)
+    crate::nodes::http_address(value)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

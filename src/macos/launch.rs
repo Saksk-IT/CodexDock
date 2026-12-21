@@ -49,7 +49,7 @@ pub(super) fn exit_ip(addr: std::net::SocketAddr) -> Result<std::net::IpAddr> {
             "",
             "--proxy",
         ])
-        .arg(format!("http://{addr}"))
+        .arg(crate::nodes::http_url(addr))
         .arg("https://api.ipify.org")
         .output()?;
     ensure!(out.status.success(), "代理出口检测失败，请检查节点和网络");
@@ -66,23 +66,9 @@ fn route(cmd: &mut Command, proxy: &str, desktop: bool) -> Result<Option<String>
     let url = if proxy == "direct" {
         String::new()
     } else {
-        format!("http://{}", endpoint(proxy)?)
+        crate::nodes::http_url(endpoint(proxy)?)
     };
-    for key in [
-        "http_proxy",
-        "https_proxy",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        let value = match key {
-            "NO_PROXY" | "no_proxy" => "localhost,127.0.0.1,::1",
-            "ALL_PROXY" | "all_proxy" => "",
-            _ => url.as_str(),
-        };
+    for (key, value) in crate::nodes::environment(&url, crate::nodes::Environment::Posix) {
         if value.is_empty() {
             cmd.env_remove(key);
         } else {
@@ -209,11 +195,7 @@ fn desktop_command(
     }
     cmd.arg("--args").arg(assignment("--user-data-dir=", &data));
     if let Some(url) = routed {
-        if url.is_empty() {
-            cmd.arg("--no-proxy-server");
-        } else {
-            cmd.arg(format!("--proxy-server={url}"));
-        }
+        cmd.arg(crate::nodes::browser_route(&url));
     }
     Ok(cmd)
 }
