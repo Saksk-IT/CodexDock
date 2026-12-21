@@ -74,7 +74,21 @@ enum SharedCore {
         cd_record_mark(previous ?? flagged, flagged, previous == nil)
     }
 
-    static let defaultPrompt = String(cString: cd_default_prompt())
+    private static func label(_ text: CDStaticText) -> String {
+        String(decoding: UnsafeBufferPointer(start: text.bytes, count: Int(text.length)), as: UTF8.self)
+    }
+
+    static func journalCategory(_ text: String) -> String {
+        var value = text.folding(options: .caseInsensitive, locale: .current)
+        return value.withUTF8 { label(cd_journal_category($0.baseAddress, UInt($0.count))) }
+    }
+
+    static func knownJournalReason(_ reason: String) -> Bool {
+        var value = reason
+        return value.withUTF8 { cd_known_reason($0.baseAddress, UInt($0.count)) }
+    }
+
+    static let defaultPrompt = label(cd_default_prompt())
     static let promptLimit = Int(cd_prompt_limit())
 
     static func validModel(_ model: String) -> Bool {

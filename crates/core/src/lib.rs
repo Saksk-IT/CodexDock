@@ -2,6 +2,7 @@
 //! Keep storage, system APIs and UI-specific policy outside this crate.
 pub mod account;
 pub mod credits;
+pub mod diagnostics;
 pub mod nodes;
 pub mod portable;
 pub mod preview;

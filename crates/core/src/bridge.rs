@@ -107,9 +107,41 @@ pub unsafe extern "C" fn cd_recovery_order(projects: *mut usize, count: usize) {
     rows.copy_from_slice(&indices);
 }
 
+/// Only static labels and built-in defaults, never an address into user data.
+#[repr(C)]
+pub struct StaticText {
+    bytes: *const u8,
+    length: usize,
+}
+
+impl From<&'static str> for StaticText {
+    fn from(text: &'static str) -> Self {
+        Self {
+            bytes: text.as_ptr(),
+            length: text.len(),
+        }
+    }
+}
+
 #[no_mangle]
-pub extern "C" fn cd_default_prompt() -> *const std::ffi::c_char {
-    crate::task::DEFAULT_PROMPT_C.as_ptr()
+pub extern "C" fn cd_default_prompt() -> StaticText {
+    crate::task::DEFAULT_WAKE_PROMPT.into()
+}
+
+/// # Safety
+/// `utf8` must be readable for `length` bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn cd_journal_category(utf8: *const u8, length: usize) -> StaticText {
+    unsafe { with_text(utf8, length, crate::diagnostics::journal_category) }
+        .unwrap_or("unknown")
+        .into()
+}
+
+/// # Safety
+/// `utf8` must be readable for `length` bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn cd_known_reason(utf8: *const u8, length: usize) -> bool {
+    unsafe { with_text(utf8, length, crate::diagnostics::known_journal_reason) }.unwrap_or(false)
 }
 
 #[no_mangle]

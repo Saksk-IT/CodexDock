@@ -28,7 +28,11 @@ bool cd_can_start(uintptr_t busy, uintptr_t limit, bool directory_busy);
 // Replaces project numbers with source row indices, in dispatch order.
 void cd_recovery_order(uintptr_t *projects, uintptr_t count);
 
-const char *cd_default_prompt(void);
+// Borrowed UTF-8 for fixed labels. Never free the bytes.
+typedef struct { const uint8_t *bytes; uintptr_t length; } CDStaticText;
+CDStaticText cd_default_prompt(void);
+CDStaticText cd_journal_category(const uint8_t *utf8, uintptr_t length);
+bool cd_known_reason(const uint8_t *utf8, uintptr_t length);
 uintptr_t cd_prompt_limit(void);
 bool cd_model_allowed(const uint8_t *utf8, uintptr_t length);
 bool cd_record_mark(bool previous, bool flagged, bool explicit_mark);

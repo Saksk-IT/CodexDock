@@ -32,21 +32,6 @@ final class Journal: @unchecked Sendable {
         "浏览器授权","刷新额度","账号测智","唤醒","使用重置卡","互换并恢复","跨项目恢复","账号绑定","自动换号续跑"
     ]
     private static let statuses: Set<String> = ["start","ok","failed","cancelled","queued","warning","open"]
-    private static let classes: [(String, [String])] = [
-        ("terminal_busy", ["终端或后台客户端","终端客户端"]),
-        ("desktop_pid_alive", ["PID "]), ("foreign_or_invalid_lock", ["其他主机","占用标记格式"]),
-        ("socket_without_owner", ["缺少对应进程"]), ("socket_unverified", ["通信路径","通信端点","通信仍有监听"]),
-        ("permission", ["权限","无权","不允许","permission"]), ("operation_busy", ["后台操作","正在执行","排队中"]),
-        ("http_502", ["502"]), ("http_429", ["429"]), ("http_403", ["403"]),
-        ("clipboard", ["剪贴板","粘贴板","复制"]), ("keychain", ["钥匙串"]),
-        ("callback", ["回调"]), ("desktop_busy", ["桌面","Skydive"]),
-        ("timeout", ["超时","timed out"]), ("signature", ["签名","摘要","校验"]),
-        ("offline", ["网络","离线","offline"]), ("proxy", ["代理","节点"]), ("quota", ["额度"]),
-        ("identity", ["身份","登录已变化","不匹配"]), ("login", ["授权","登录"]),
-        ("project", ["项目"]), ("session", ["会话"]), ("client", ["CLI","客户端"]),
-        ("storage", ["目录","文件"]), ("cancelled", ["取消"]), ("decode", ["解码","格式"])
-    ]
-
     private let queue = DispatchQueue(label: "CodexDock.diagnostics", qos: .utility)
     private let session = UUID()
     private var events = [Event]()
@@ -66,7 +51,7 @@ final class Journal: @unchecked Sendable {
         else { return }
         events = old.suffix(Self.capacity).filter { event in
             Self.operations.contains(event.operation) && Self.statuses.contains(event.status) &&
-                (event.reason == nil || event.reason == "unknown" || Self.classes.contains { $0.0 == event.reason })
+                (event.reason.map(SharedCore.knownJournalReason) ?? true)
         }
     }
 
@@ -96,9 +81,7 @@ final class Journal: @unchecked Sendable {
     func add(_ operation: String, _ status: String = "ok", error: String? = nil,
              request: UUID? = nil, profile: String? = nil, batch: UUID? = nil, elapsed: TimeInterval? = nil) {
         let now = Date()
-        let reason = error.map { text in
-            Self.classes.first(where: { $0.1.contains(where: { text.localizedCaseInsensitiveContains($0) }) })?.0 ?? "unknown"
-        }
+        let reason = error.map(SharedCore.journalCategory)
         let id = profile.flatMap(UUID.init(uuidString:))
         queue.async {
             if let id, self.profiles[id] == nil { self.profiles[id] = self.profiles.count + 1 }

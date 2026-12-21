@@ -1,11 +1,7 @@
 //! Model selection and CLI tasks. Never pass prompts on the command line.
 use anyhow::{ensure, Result};
 
-pub const DEFAULT_PROMPT_C: &std::ffi::CStr = c"ciallo";
-pub const DEFAULT_WAKE_PROMPT: &str = match DEFAULT_PROMPT_C.to_str() {
-    Ok(s) => s,
-    Err(_) => panic!("invalid prompt"),
-};
+pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
 pub const DEFAULT_TEST_PROMPT: &str = DEFAULT_WAKE_PROMPT;
 pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
 pub const PELICAN_LABEL: &str = "鹈鹕测试";
