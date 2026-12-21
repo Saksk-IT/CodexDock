@@ -5,6 +5,10 @@ struct RecoveryBoard: View {
     let items: [Instance]
     let item: Instance
     @State private var settings: Instance?
+    @State private var restart: Instance?
+    #if RECOVERY_TEST
+    @State private var testing: Instance?
+    #endif
     @State private var global = false
     @State private var binding: Instance?
     @State private var report: RecoveryReport?
@@ -73,6 +77,29 @@ struct RecoveryBoard: View {
         .sheet(item: $settings) { row in RecoverySettings(workspace: workspace, item: row, selected: []) }
         .sheet(item: $binding) { row in BindingSheet(workspace: workspace, unit: row) }
         .sheet(item: $report) { RecoveryInspector(workspace: workspace, report: $0) }
+        #if RECOVERY_TEST
+        .alert("测试切号并续跑？", isPresented: Binding(
+            get: { testing != nil }, set: { if !$0 { testing = nil } }
+        ), presenting: testing) { row in
+            Button("取消", role: .cancel) {}
+            Button("开始测试") { workspace.testRecovery(row) }
+        } message: { row in
+            Text("「\(row.name)」将跳过当前账号的额度阈值。倒计时 \(SharedCore.switchCountdown) 秒后会真实切号，重开原桌面并续跑范围内的任务。新账号可访问原会话和项目，且会消耗额度。只对本次生效。")
+        }
+        #endif
+        .confirmationDialog("重启此实例以更新连接？", isPresented: Binding(
+            get: { restart != nil }, set: { if !$0 { restart = nil } }
+        ), titleVisibility: .visible, presenting: restart) { row in
+            Button("已保存工作，重启实例") {
+                guard !workspace.occupied(row), workspace.recoveryTasks[row.id] == nil,
+                      workspace.active.contains(where: { $0.id == row.id && $0.pid == row.pid && $0.started == row.started })
+                else { return }
+                workspace.openDesktop(row, action: .restart)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { row in
+            Text("请确认「\(row.name)」的任务已结束并保存工作。重启后将使用新连接，已有队列会重新核验。")
+        }
         .task(id: workspace.recoveryRevision) { load() }
         .onChange(of: items.map(\.id)) { load() }
     }
@@ -116,7 +143,23 @@ struct RecoveryBoard: View {
                         .background((rule == nil ? Color.secondary : .accentColor).opacity(0.10), in: Capsule())
                         .fixedSize()
                     Spacer(minLength: 0)
-                    if busy { Button("停止派发") { workspace.cancelRecovery(id) } }
+                    if workspace.activeCountdown.contains(id) {
+                        Button("等任务结束") { workspace.deferActiveSwitch(row) }
+                        Button("取消切号") { workspace.cancelRecovery(id) }
+                    } else if busy { Button("停止派发") { workspace.cancelRecovery(id) } }
+                    #if RECOVERY_TEST
+                    if !busy {
+                        Button("测试") {
+                            if rule?.options.mode.sends != true { settings = row }
+                            else if row.pid == nil { workspace.recoveryStatus[id] = "请先从测试版工作台打开此实例，再启动要测试的任务。" }
+                            else { testing = row }
+                        }.disabled(workspace.busy || workspace.occupied(row))
+                        .help("仅本次忽略当前账号的额度阈值，真实切号并续跑。请先保存单会话或多会话恢复规则。")
+                        #if LAYOUT_TEST
+                        .background(LayoutProbe(name: "recovery-test-" + id))
+                        #endif
+                    }
+                    #endif
                     Button("实例设置") { settings = row }.disabled(busy)
                     MoreActions(title: "实例恢复操作") {
                         Button("查看实例") { workspace.selection = id }
@@ -126,6 +169,13 @@ struct RecoveryBoard: View {
                         Button("检查会话…") { report = RecoveryReport(items: [row], history: false) }
                         Button("立即检查并按规则恢复") { workspace.scheduleRecovery(id) }
                             .disabled(rule == nil || busy || workspace.busy)
+                        if recent?.intent == nil, let test = workspace.recoveryLog[id]?.dropFirst().first(where: {
+                            $0.canParkTest && $0.intent?.automaticBinding == false
+                        }) {
+                            Button("取回暂停的测试队列") { workspace.restorePausedTest(id, batch: test.id) }
+                                .disabled(rule == nil || busy || workspace.busy)
+                                .help("放回测试队列，确认前不会发送。")
+                        }
                         Button("关闭此实例的自动恢复", role: .destructive) { workspace.disableRecovery(id) }
                             .disabled(!RecoveryPlan.enabled(id))
                     }
@@ -135,7 +185,8 @@ struct RecoveryBoard: View {
                         Text(workspace.related(row)?.name ?? (row.hasLogin ? "登录待核对" : "未绑定账号"))
                             .lineLimit(1).truncationMode(.middle)
                         if let rule, rule.options.mode.sends {
-                            Text("可用备用 \(spare.count) 个 · 最多并行 \(rule.limit) 条")
+                            Text("可用备用 \(spare.count) 个 · 最多并行 \(rule.limit) 条" +
+                                 (rule.options.switchWhileRunning == true ? " · 允许运行中切号" : ""))
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                         if let rule, scope == id {
@@ -159,6 +210,28 @@ struct RecoveryBoard: View {
                 if busy || recent != nil || workspace.recoveryStatus[id] != nil || unreadable.contains(scope) {
                     Divider()
                     if let recent { BatchProgress(batch: recent) }
+                    if !busy && recent?.intent == nil && row.pid != nil &&
+                        workspace.pausedDesktop[id] == (try? RecoveryDesktop(row)) && workspace.pausedDesktop[id] != nil &&
+                        workspace.accounts[id]?.activeQuitCompatible != true {
+                        Button("重启实例以更新连接…") { restart = row }.disabled(workspace.busy || workspace.occupied(row))
+                    }
+                    if !busy, let recent, recent.intent != nil {
+                        HStack {
+                            if recent.blockedBy == "bridge_incompatible" {
+                                Button("重启实例以更新连接…") { restart = row }
+                                    .disabled(workspace.busy || workspace.occupied(row) || row.pid == nil)
+                                    .help("请先保存工作并等待任务结束。仅重启此实例，已保存的队列会重新核验。")
+                            } else if row.accountId != recent.previous && !recent.unconfirmed {
+                                Button("用当前账号核验并继续") {
+                                    workspace.confirmRecovery(row, batch: recent.id)
+                                }.disabled(rule == nil || workspace.busy || row.pid == nil || workspace.occupied(row))
+                                    .help("只核验尚未发送的原轮次。续跑将使用当前账号的额度。")
+                            }
+                            Button("放弃未发送的队列", role: .destructive) {
+                                workspace.discardRecovery(id, batch: recent.id)
+                            }.disabled(workspace.busy)
+                        }
+                    }
                     HStack {
                         if busy { ProgressView().controlSize(.small) }
                         let message = workspace.recoveryStatus[id] ?? recent?.result ?? (unreadable.contains(scope) ?
@@ -287,7 +360,7 @@ struct RecoveryInspector: View {
                                 if let entry, entry.phase.active, let start = entry.started {
                                     Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary).fixedSize()
                                 }
-                                Text(entry?.phase.rawValue ?? (rules[item.id]?.options.excludes(row) == true ? "已排除" : row.label))
+                                Text(entry?.label ?? (rules[item.id]?.options.excludes(row) == true ? "已排除" : row.label))
                                     .font(.callout).foregroundStyle(.secondary)
                                 Button("查看") { reading = row }.help("读取此实例的原会话")
                                 if history {

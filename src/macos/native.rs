@@ -6,6 +6,7 @@ use super::{
 };
 use crate::desktop_rpc::{history, sandboxes};
 use anyhow::{bail, ensure, Context, Result};
+use codexdock_core::recovery::continuity::{Bridge, Platform};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,9 +18,29 @@ use std::{
 };
 use uuid::Uuid;
 
-const CHANGED: &str = "原会话或项目已变化，请在原桌面核对";
-const UNCONFIRMED: &str = "未确认原桌面已接收本轮，已停止派发。请在原会话核对，不会自动重发。";
+mod receipt;
+mod restart;
+use receipt::Receipt;
+
+const CHANGED: &str = "[turn_changed] 原会话或项目已变化，请在原桌面核对";
+const POLICY_CHANGED: &str = "[policy_changed] 原会话的模型或权限已变化，未发送。";
+const INCOMPATIBLE: &str =
+    "[bridge_incompatible] 桌面连接版本过旧，请在任务结束后从工作台重启此实例";
+const UNCONFIRMED: &str =
+    "[dispatch_unconfirmed] 未确认原桌面已接收本轮，已停止派发。请在原会话核对，不会自动重发。";
 const RECENT_LIMIT: usize = 500;
+
+// Only a read performed before the atomic turn claim may requeue work.
+fn preflight<T>(result: Result<T>) -> Result<T> {
+    result.map_err(|err| {
+        let reason = codexdock_core::diagnostics::journal_category(&err.to_string());
+        if codexdock_core::recovery::continuity::transient_read(reason) {
+            err.context("[dispatch_deferred] 发送前无法核对额度或连接，任务仍在队列中。")
+        } else {
+            err
+        }
+    })
+}
 
 fn marker_dir(home: &Path) -> Result<std::path::PathBuf> {
     let path = home.join(".dock-recovery");
@@ -83,7 +104,19 @@ fn policy(home: &Path, id: Uuid, row: &Value) -> Result<Value> {
         !allowed.is_empty() && !approval.is_empty(),
         "无法核实原会话权限，已停止派发"
     );
-    Ok(json!({"model":model,"approval":approval,"sandboxes":allowed}))
+    // Pin the complete sandbox, not just its broad mode. For example,
+    // two managed policies may differ only in their writable roots.
+    let policy: Value = serde_json::from_str(&sandbox)?;
+    let selected = model.as_deref().or_else(|| row["model"].as_str());
+    let context = restart::digest(selected, &approval, &policy)?;
+    let mut result =
+        json!({"model":model,"approval":approval,"sandboxes":allowed,"context":context});
+    if row["state"] == "inProgress" {
+        if let Some(narrowed) = restart::after_close(&policy, home, &cwd, id) {
+            result["afterClose"] = json!(restart::digest(selected, &approval, &narrowed)?);
+        }
+    }
+    Ok(result)
 }
 
 fn inspect(home: &Path, id: Uuid, row: &Value, cwd: &Path) -> Result<Value> {
@@ -95,6 +128,16 @@ fn inspect(home: &Path, id: Uuid, row: &Value, cwd: &Path) -> Result<Value> {
     // project or a replaced rollout. Keep the local path out of the log.
     let context = serde_json::to_vec(&(&row["path"], &row["project"]))?;
     result["desktopContext"] = json!(format!("{:x}", Sha256::digest(context)));
+    if result["state"] == "quota" || result["state"] == "running" {
+        let mut permissions = policy(home, id, row)?;
+        result["policyContext"] = permissions["context"].take();
+        if permissions["afterClose"].is_string() {
+            result["afterClose"] = permissions["afterClose"].take();
+        }
+    }
+    if result["state"] == "quota" {
+        result["quotaSystemError"] = json!(row["status"]["type"] == "systemError");
+    }
     if row["active"] == true && row["waiting"] == true {
         result["state"] = json!("waiting");
     }
@@ -126,6 +169,14 @@ impl Session<'_> {
 
     fn scan(&self, ids: &[Uuid], only: bool) -> Result<Vec<Value>> {
         let mut reply = self.rpc(json!({"op":"scan","ids":ids,"only":only}))?;
+        // Keep legacy observations, but require a capable pipe owner
+        // on the final, pinned scan before quit/start.
+        if only {
+            ensure!(Bridge::compatible(&reply, Platform::Mac), INCOMPATIBLE);
+        }
+        if !self.input["switchID"].is_null() {
+            ensure!(Bridge::active_quit(&reply), INCOMPATIBLE);
+        }
         let rows = reply["rows"].as_array_mut().context("未能核对原桌面会话")?;
         let mut returned = HashSet::new();
         for row in rows.iter() {
@@ -145,7 +196,11 @@ impl Session<'_> {
     fn review(&self) -> Result<Value> {
         let since = self.input["since"].as_i64().filter(|s| *s > 0);
         let targets = if since.is_none() {
-            recovery::selection(self.input)?
+            if self.input["handoff"] == true {
+                recovery::saved_selection(self.input, RECENT_LIMIT)?
+            } else {
+                recovery::selection(self.input)?
+            }
         } else {
             vec![]
         };
@@ -155,14 +210,27 @@ impl Session<'_> {
         };
         let mut result = vec![];
         let before_quit = self.input["beforeQuit"] == true;
+        let receipt = if !self.input["switchID"].is_null() {
+            ensure!(
+                self.input["handoff"] == true && since.is_none() && !before_quit,
+                CHANGED
+            );
+            Some(Receipt::load(self)?)
+        } else {
+            None
+        };
         // Include every active desktop thread, even outside a selected project.
         for raw in self.scan(&ids, false)? {
             let id = Uuid::parse_str(raw["id"].as_str().context(CHANGED)?)?;
             let active = raw["active"] == true;
-            ensure!(
-                !(before_quit && active),
-                "桌面仍有任务正在运行或等待交互，已保留窗口"
-            );
+            if before_quit && active && (self.input["activeQuit"] != true || raw["waiting"] == true)
+            {
+                bail!(if raw["waiting"] == true {
+                    "[turn_waiting] 有会话等待审批或输入，已保留窗口"
+                } else {
+                    "[turn_running] 其他任务仍在运行，已保留窗口"
+                });
+            }
             ensure!(
                 !active || raw["local"] == true,
                 "其他桌面任务仍在运行，已保留窗口"
@@ -181,6 +249,15 @@ impl Session<'_> {
                 continue;
             }
             let mut row = inspect(self.home, id, &raw, cwd)?;
+            // Alternate contexts are derived by this helper only, never taken from Swift.
+            row.as_object_mut().context(CHANGED)?.remove("afterClose");
+            if let Some(proof) = &receipt {
+                if row["state"] == "interrupted" && row["sent"] == false {
+                    let live = policy(self.home, id, &raw)?;
+                    let owned = proof.verify(self.home, &raw, &mut row, &live)?;
+                    row["switchInterrupted"] = json!(owned);
+                }
+            }
             if let Some(start) = since {
                 if row["state"] == "quota"
                     && !codexdock_core::recovery::in_window(
@@ -213,7 +290,7 @@ impl Session<'_> {
                     .is_some_and(|s| s.eq_ignore_ascii_case(&proof.identity.0))
                 && (self.input["accountId"].is_null()
                     || self.input["accountId"] == proof.identity.1),
-            "登录或绑定已变化，未发送"
+            "[binding_changed] 登录或绑定已变化，未发送"
         );
         Ok(())
     }
@@ -234,6 +311,11 @@ impl Session<'_> {
         let mut account = json!({"email":who["email"],"userId":who["userId"],"workspace":who["workspace"],
             "plan":who["plan"],"limits":limits,"updated":chrono::Utc::now().timestamp(),
             "binding":proof.stamp, "loginKey":catalog::identity_key(&proof.identity)});
+        account["bridgeCompatible"] = json!(Bridge::compatible(&raw, Platform::Mac));
+        account["activeQuitCompatible"] = json!(Bridge::active_quit(&raw));
+        if let Ok(bridge) = serde_json::from_value::<Bridge>(raw["bridge"].clone()) {
+            account["bridge"] = json!(bridge);
+        }
         // A desktop check only reads ordinary limits. It never queries Skydive.
         service::attach_skydive(&mut account, None);
         Ok(account)
@@ -241,21 +323,79 @@ impl Session<'_> {
 
     // Resolve the opaque turn stamp only on the original desktop. A thread
     // error alone never authorizes closing the window or starting a turn.
-    fn verified_turn(&self, id: Uuid, target: &Value, raw: &Value) -> Result<Value> {
+    fn verified_turn(
+        &self,
+        id: Uuid,
+        target: &Value,
+        raw: &Value,
+        closing: Option<&mut Receipt>,
+    ) -> Result<Value> {
         let cwd = Path::new(target["cwd"].as_str().context(CHANGED)?);
-        let current = inspect(self.home, id, raw, cwd)?;
+        let mut current = inspect(self.home, id, raw, cwd)?;
         ensure!(
             target["desktopContext"] == current["desktopContext"],
             CHANGED
         );
-        automatic::verify(target, &current)?;
-        Ok(
-            json!({"id":id,"turn":raw["turn"],"state":raw["state"],"error":raw["error"],
-            "cwd":cwd,"path":raw["path"],"project":raw["project"],"model":raw["model"]}),
-        )
+        let mut request = json!({"id":id,"turn":raw["turn"],"state":raw["state"],"error":raw["error"],
+            "cwd":cwd,"path":raw["path"],"project":raw["project"],"model":raw["model"]});
+        if target["running"] != true {
+            automatic::verify(target, &current)?;
+        } else if let Some(proof) = closing {
+            automatic::verify_state(target, &current, "running")?;
+            ensure!(
+                raw["active"] == true
+                    && raw["waiting"] == false
+                    && raw["status"]["activeFlags"] == json!([])
+                    && raw["hasError"] == false
+                    && raw["completed"].is_null(),
+                CHANGED
+            );
+            proof.pin(&current)?;
+        } else {
+            automatic::verify_state(target, &current, "interrupted")?;
+            let proof = Receipt::load(self)?;
+            let live = policy(self.home, id, raw)?;
+            ensure!(proof.verify(self.home, raw, &mut current, &live)?, CHANGED);
+            request["stop"] = json!(proof.stop);
+        }
+        ensure!(
+            target["policyContext"].is_string()
+                && target["policyContext"] == current["policyContext"],
+            POLICY_CHANGED
+        );
+        Ok(request)
     }
 
-    fn quit_idle(&self) -> Result<()> {
+    fn verify_active_switch(&self) -> Result<()> {
+        let raw = self.rpc(json!({"op":"limits"}))?;
+        ensure!(Bridge::active_quit(&raw), INCOMPATIBLE);
+        let data = service::format_limits(&raw)?;
+        let limits = automatic::limits(&data);
+        let now = chrono::Utc::now().timestamp() as f64;
+        let threshold = |key: &str| {
+            self.input[key]
+                .as_f64()
+                .filter(|v| (0.0..=90.0).contains(v))
+                .context(CHANGED)
+        };
+        let rule = codexdock_core::quota::Thresholds {
+            short: threshold("short")?,
+            week: threshold("week")?,
+        };
+        let test_switch = cfg!(feature = "recovery-test") && self.input["testSwitch"] == true;
+        ensure!(
+            self.input["activeQuit"] == true
+                && data["accountId"] == self.input["accountId"]
+                && limits.current(now)
+                && (limits.blocked
+                    || limits.low(rule, Some(now))
+                    || (test_switch && (limits.short.is_some() || limits.week.is_some()))),
+            "当前登录或额度已变化，已保留窗口"
+        );
+        Ok(())
+    }
+
+    fn quit_idle(&self) -> Result<Option<Receipt>> {
         self.verify_binding()?;
         (self.control)()?;
         let selected = self.input["targets"]
@@ -268,24 +408,39 @@ impl Session<'_> {
             ensure!(expected.insert(id, target).is_none(), CHANGED);
         }
         let ids: Vec<_> = expected.keys().copied().collect();
+        let mut receipt = Receipt::prepare(self.home, self.input, selected)?;
+        if receipt.is_some() {
+            self.verify_active_switch()?;
+        }
         let mut targets = Vec::with_capacity(ids.len());
         for raw in self.scan(&ids, true)? {
             let id = Uuid::parse_str(raw["id"].as_str().context(CHANGED)?)?;
-            targets.push(self.verified_turn(id, expected.get(&id).context(CHANGED)?, &raw)?);
+            targets.push(self.verified_turn(
+                id,
+                expected.get(&id).context(CHANGED)?,
+                &raw,
+                receipt.as_mut(),
+            )?);
         }
         self.verify_binding()?;
         (self.control)()?;
-        let reply = self.rpc(json!({"op":"quit","targets":targets}))?;
+        let reply =
+            self.rpc(json!({"op":"quit","targets":targets,"activeQuit":receipt.is_some()}))?;
         if reply["quitting"] != true {
             bail!(match reply["reason"].as_str() {
-                Some("active") => "有会话正在执行或等待交互，已暂缓换号",
-                Some("changed") => "退出前会话或轮次已变化，已暂缓换号",
+                Some("active") => "[turn_running] 其他任务仍在运行，已暂缓换号",
+                Some("waiting") => "[turn_waiting] 有会话等待审批或输入，已暂缓换号",
+                Some("otherError") => "[other_thread_error] 其他会话状态异常，已保留窗口",
+                Some("changed") => "[turn_changed] 退出前会话或轮次已变化，已暂缓换号",
                 Some("unverified") => "无法确认所有会话已空闲，已暂缓换号",
                 Some("timeout") => "退出前检查会话超时，已暂缓换号",
-                _ => "原桌面仍有任务或状态不明，已暂缓换号",
+                _ => "[quit_rejected] 原桌面拒绝退出，已暂缓换号",
             });
         }
-        Ok(())
+        if let Some(proof) = &mut receipt {
+            proof.stop.start = reply["stopStart"].as_i64().context(CHANGED)?;
+        }
+        Ok(receipt)
     }
 
     fn act(&self, mut report: impl FnMut(&str) -> Result<()>) -> Result<Value> {
@@ -295,13 +450,13 @@ impl Session<'_> {
         let _thread = switch::thread_lock(self.home, id)?;
         (self.control)()?;
         self.verify_binding()?;
-        let limits = service::format_limits(&self.rpc(json!({"op":"limits"}))?)?;
+        let limits = service::format_limits(&preflight(self.rpc(json!({"op":"limits"})))?)?;
         ensure!(
             limits["accountId"] == input["accountId"] && automatic::enough(&limits, input),
             "桌面账号或可用额度未通过核验"
         );
-        let raw = self.one(id)?;
-        let mut request = self.verified_turn(id, input, &raw)?;
+        let raw = preflight(self.one(id))?;
+        let mut request = self.verified_turn(id, input, &raw, None)?;
         self.verify_binding()?;
         let prompt = input["prompt"]
             .as_str()
@@ -309,6 +464,19 @@ impl Session<'_> {
             .filter(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains('\0'))
             .context("续跑指令长度需为 1 至 2000 字")?;
         let permissions = policy(self.home, id, &raw)?;
+        if permissions["context"] != input["policyContext"] {
+            ensure!(input["running"] == true, POLICY_CHANGED);
+            // Settings may have been reapplied between the two reads. Bind
+            // the live permissions to the same verified stop before claiming.
+            let proof = Receipt::load(self)?;
+            let mut pinned = input.clone();
+            ensure!(
+                request["stop"] == json!(proof.stop)
+                    && proof.verify(self.home, &raw, &mut pinned, &permissions)?
+                    && pinned["policyContext"] == input["policyContext"],
+                POLICY_CHANGED
+            );
+        }
         request["approval"] = permissions["approval"].clone();
         request["sandboxes"] = permissions["sandboxes"].clone();
         if permissions["model"].is_string() {
@@ -339,13 +507,13 @@ impl Session<'_> {
         let mut confirmed = false;
         loop {
             (self.control)()?;
-            let next = self.one(id)?;
+            let next = self.one(id).context(UNCONFIRMED)?;
             ensure!(
                 next["local"] == true
                     && next["path"] == raw["path"]
                     && next["cwd"] == raw["cwd"]
                     && next["project"] == raw["project"],
-                CHANGED
+                UNCONFIRMED
             );
             if next["turn"] == turn {
                 confirmed = true;
@@ -392,11 +560,20 @@ pub(super) fn run(action: &str, app: &Desktop, home: &Path, input: &Value) -> Re
         "watch-turn" => session.review(),
         "native-account" => session.account(),
         "quit-idle" => {
-            session.quit_idle()?;
+            let receipt = session.quit_idle()?;
             let until = Instant::now() + Duration::from_secs(8);
             while launch::running(app).contains_key(&home.join("desktop")) {
-                ensure!(Instant::now() < until, "原桌面尚未正常退出，已停止换号");
+                ensure!(
+                    Instant::now() < until,
+                    "[quit_timeout] 原桌面尚未正常退出，已停止换号"
+                );
                 thread::sleep(Duration::from_millis(200));
+            }
+            if let Some(proof) = receipt {
+                if proof.confirm(home, chrono::Utc::now().timestamp()).is_err() {
+                    return Ok(json!({"closed":true,"recorded":false}));
+                }
+                return Ok(json!({"closed":true,"recorded":true}));
             }
             Ok(json!({"closed":true}))
         }
@@ -409,15 +586,15 @@ pub(super) fn run(action: &str, app: &Desktop, home: &Path, input: &Value) -> Re
         "native-ready" => {
             let deadline = Instant::now() + Duration::from_secs(25);
             loop {
-                if link
-                    .call(json!({"op":"probe"}))
-                    .is_ok_and(|r| r["connected"] == true)
-                {
-                    return Ok(json!({"ready":true}));
+                if let Ok(reply) = link.call(json!({"op":"probe"})) {
+                    if reply["connected"] == true {
+                        ensure!(Bridge::compatible(&reply, Platform::Mac), INCOMPATIBLE);
+                        return Ok(json!({"ready":true}));
+                    }
                 }
                 ensure!(
                     Instant::now() < deadline,
-                    "原桌面会话服务未就绪，未发送指令。请检查客户端版本。"
+                    "[desktop_not_ready] 原桌面会话服务未就绪，未发送指令。请检查客户端版本。"
                 );
                 thread::sleep(Duration::from_millis(400));
             }

@@ -1,4 +1,4 @@
-//! Bound each automatic send to one local failed turn. This module is also
+//! Bound each automatic send to one verified local turn. This module is also
 //! compiled by the Windows test target. Never interpret textual errors as quota.
 use anyhow::{ensure, Context, Result};
 use codexdock_core::quota::{Limits, Thresholds};
@@ -110,8 +110,12 @@ fn same_turn(request: &Value, current: &Value) -> bool {
 }
 
 pub(super) fn verify(request: &Value, current: &Value) -> Result<()> {
+    verify_state(request, current, "quota")
+}
+
+pub(super) fn verify_state(request: &Value, current: &Value, state: &str) -> Result<()> {
     ensure!(
-        current["state"] == "quota" && current["sent"] == false && same_turn(request, current),
+        current["state"] == state && current["sent"] == false && same_turn(request, current),
         "会话已有进展、项目变化或本轮已发送，未重复续跑"
     );
     Ok(())

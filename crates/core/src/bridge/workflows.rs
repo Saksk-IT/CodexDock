@@ -49,11 +49,8 @@ pub extern "C" fn cd_switch_countdown() -> u8 {
     SWITCH_COUNTDOWN
 }
 
-/// # Safety
-/// `state` is a UTF-8 buffer borrowed for this call only.
-#[no_mangle]
-pub unsafe extern "C" fn cd_review(review: Review, state: *const u8, length: usize) -> Decision {
-    let turn = unsafe {
+unsafe fn read_turn(state: *const u8, length: usize) -> Turn {
+    unsafe {
         super::with_text(state, length, |value| match value {
             "waiting" => Turn::Waiting,
             "running" => Turn::Running,
@@ -65,12 +62,76 @@ pub unsafe extern "C" fn cd_review(review: Review, state: *const u8, length: usi
             _ => Turn::Unknown,
         })
     }
-    .unwrap_or(Turn::Unknown);
+    .unwrap_or(Turn::Unknown)
+}
+
+/// # Safety
+/// `state` is a UTF-8 buffer borrowed for this call only.
+#[no_mangle]
+pub unsafe extern "C" fn cd_review(review: Review, state: *const u8, length: usize) -> Decision {
+    let turn = unsafe { read_turn(state, length) };
     // An unreadable activity can never imply permission to close the desktop.
     if matches!(turn, Turn::Waiting | Turn::Unknown) {
         return Review::default().decide(turn);
     }
     review.decide(turn)
+}
+
+use crate::recovery::continuity::{self, Handoff, Next, Recheck};
+
+/// # Safety
+/// `state` is a UTF-8 buffer borrowed for this call only.
+#[no_mangle]
+pub unsafe extern "C" fn cd_recheck_stopped_turn(
+    facts: continuity::StoppedTurn,
+    state: *const u8,
+    length: usize,
+) -> Recheck {
+    facts.recheck(unsafe { read_turn(state, length) })
+}
+
+#[no_mangle]
+pub extern "C" fn cd_handoff(evidence: Handoff) -> Next {
+    evidence.next()
+}
+
+#[no_mangle]
+pub extern "C" fn cd_recheck_turn(
+    same_turn: bool,
+    same_context: bool,
+    eligible: bool,
+    claimed: bool,
+) -> Recheck {
+    continuity::recheck(same_turn, same_context, eligible, claimed)
+}
+
+#[no_mangle]
+pub extern "C" fn cd_can_park_test(head: continuity::QueueHead) -> bool {
+    head.can_park()
+}
+
+/// # Safety
+/// The reason buffer is valid UTF-8 borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn cd_recovery_delay(raw: *const u8, size: usize, failures: u32) -> u32 {
+    unsafe { cd_discovery_delay(raw, size, failures, false) }
+}
+
+/// # Safety
+/// The reason buffer is valid UTF-8 borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn cd_discovery_delay(
+    raw: *const u8,
+    size: usize,
+    failures: u32,
+    can_park: bool,
+) -> u32 {
+    unsafe {
+        super::with_text(raw, size, |reason| {
+            continuity::discovery_delay(reason, failures, can_park)
+        })
+    }
+    .unwrap_or(180)
 }
 
 use crate::sessions::{Snapshot, MANUAL_LIMIT, PAGE_SIZE};

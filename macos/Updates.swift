@@ -174,6 +174,9 @@ final class Updates: ObservableObject {
     }
 
     func check(automatic: Bool = false) {
+        #if RECOVERY_TEST
+        message = "切号测试版不参与正式版更新。"
+        #else
         guard !busy else { return }
         if automatic {
             guard UserDefaults.standard.bool(forKey: "autoCheck"),
@@ -215,6 +218,7 @@ final class Updates: ObservableObject {
                 message = (error as? LaunchError)?.message ?? "无法读取版本信息，可在发布页查看。"
             }
         }
+        #endif
     }
 }
 

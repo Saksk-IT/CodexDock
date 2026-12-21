@@ -94,6 +94,7 @@ extension Workspace {
             if !plan.idle {
                 guard let bundle = request.bundle else { throw LaunchError(message: "未找到原桌面客户端。") }
                 desktopProgress[id] = .stopping
+                await recordQuotaBeforeClose(unit, bundle: bundle)
                 try await plan.close(id, bundle: bundle, force: true)
                 closed = true
             }
@@ -116,6 +117,8 @@ extension Workspace {
                   changed.library.first(where: { $0.id == aid })?.ownerId == id else {
                 throw LaunchError(message: "绑定已写入，无法确认新账号归属，请核对实例。")
             }
+            // Binding is durable even if the next launch fails.
+            noteManualSwitch(bound)
             if request.restart {
                 desktopProgress[id] = .opening
                 _ = try await Task.detached { try Runtime.call(["desktop-bound", id], input: data) }.value
@@ -124,6 +127,9 @@ extension Workspace {
                 else { throw LaunchError(message: "未能确认新桌面进程，请检查原实例。") }
             }
             message = request.restart ? "已切换账号并启动原实例。" : "账号已绑定，项目和会话保留在原实例。"
+            if let batch = recoveryLog[id]?.first, batch.intent != nil, batch.blockedBy == "confirmation_required" {
+                message += " 会话恢复中还有 \(batch.pending.count) 条任务待确认。"
+            }
             notice = target.name + " · " + message
             record(Activity(name: target.name, title: "切换账号", message: message))
             desktopProgress[id] = nil

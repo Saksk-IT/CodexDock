@@ -1,5 +1,7 @@
 //! Shared desktop transport. Only the compiled renderer adapter can issue requests.
 use anyhow::{ensure, Context, Result};
+#[cfg(target_os = "macos")]
+use codexdock_core::recovery::continuity::{Bridge, Platform};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::{
@@ -44,10 +46,25 @@ pub(crate) fn sandboxes(policy: &str) -> &'static [&'static str] {
     }
 }
 
+// Only closed, non-sensitive reason codes leave the private transport.
+#[cfg(target_os = "macos")]
+pub(crate) fn check_reply(reply: &Value) -> Result<()> {
+    match reply.get("dockFailure").and_then(Value::as_str) {
+        Some("quota_read_timeout") => {
+            anyhow::bail!("[quota_read_timeout] 原生额度查询超时，稍后重试")
+        }
+        Some("quota_unavailable") => anyhow::bail!("[quota_unavailable] 原生额度暂不可用"),
+        Some(_) => anyhow::bail!("[bridge_disconnected] 原生会话连接不可用，请检查桌面"),
+        None => Ok(()),
+    }
+}
+
 pub(crate) struct Transport {
     send: mpsc::SyncSender<Vec<u8>>,
     recv: mpsc::Receiver<Value>,
     sequence: u64,
+    #[cfg(target_os = "macos")]
+    bridge: Bridge,
 }
 impl Transport {
     pub(crate) fn new(reader: File, mut writer: File) -> Self {
@@ -85,6 +102,12 @@ impl Transport {
             send,
             recv,
             sequence: 0,
+            #[cfg(target_os = "macos")]
+            bridge: Bridge::current(
+                env!("CARGO_PKG_VERSION"),
+                chrono::Utc::now().timestamp() as u64,
+                Platform::Mac,
+            ),
         }
     }
     fn command(&mut self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
@@ -110,6 +133,17 @@ impl Transport {
             return Ok(reply["result"].clone());
         }
     }
+    // The long-lived pipe owner knows which adapter it actually compiled.
+    // Never infer this from the manager on disk, or trust a renderer version.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn exchange(&mut self, request: Value) -> Value {
+        let mut reply = self
+            .execute(request)
+            .unwrap_or_else(|_| json!({"dockFailure":"bridge_disconnected"}));
+        reply["bridge"] = json!(self.bridge);
+        reply
+    }
+
     pub(crate) fn execute(&mut self, request: Value) -> Result<Value> {
         let list = self.command("Target.getTargets", json!({}), None)?;
         let target = list["targetInfos"]

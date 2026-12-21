@@ -98,8 +98,8 @@ struct RecoverySettings: View {
         switch policy.mode {
         case .off: return global ? "默认关闭。单独配置的实例保留自己的规则。" : "关闭此实例的自动恢复，不受全局规则影响。"
         case .notify: return "任一额度达到阈值时提醒一次。保留原账号、窗口和任务。"
-        case .single: return "每分钟检查一次。额度达到阈值时只恢复最近一条因额度中断的会话。"
-        case .multi: return "每分钟检查一次。达到任一阈值时按项目轮流安排任务，已完成和手动停止的会话不会重发。"
+        case .single: return "额度达到阈值时恢复一条会话。开启运行中切号后，优先恢复正在执行的会话。同时有多个任务执行时暂缓切号。"
+        case .multi: return "达到任一阈值时按项目轮流续跑。已完成和手动停止的会话不会重发。"
         }
     }
 
@@ -124,7 +124,14 @@ struct RecoverySettings: View {
                 Stepper("每个实例最多同时 \(policy.parallel) 条", value: $policy.parallel, in: 1...SharedCore.parallel(.max))
                 Toggle("同一工作目录一次只运行一条", isOn: $policy.serialDirectory)
             }
-            Text("有任务执行或等待交互时会暂缓换号。换号后重开原实例，只在原会话续跑。首次启用时请等任务结束，再从工作台重启该实例。")
+            Toggle("允许任务运行期间自动切号", isOn: Binding(
+                get: { policy.switchWhileRunning == true }, set: { policy.switchWhileRunning = $0 }
+            ))
+            Text(policy.switchWhileRunning == true ?
+                 "达到阈值后倒计时 \(SharedCore.switchCountdown) 秒，关闭并重开原桌面。只续跑本次切号中断的任务和因额度中断的会话。遇到审批、输入或范围外任务时暂缓。" :
+                 "只恢复因额度中断的会话。有任务执行或等待交互时暂缓换号。")
+                .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary).font(.callout)
+            Text("首次启用或更新连接时，请等任务结束，再从工作台重启该实例。")
                 .foregroundStyle(.secondary).font(.callout)
             ForEach(policy.excluded.sorted(), id: \.self) { path in
                 HStack {
@@ -213,7 +220,8 @@ struct RecoverySettings: View {
                         inspected = try await RecoveryTarget.inspect(item.id, [], desktop: desktop, since: desktop.started)
                     }
                     let count = inspected.filter { $0.canSend && !policy.excludes($0) }.count
-                    message = "已核对 \(inspected.count) 条，其中 \(count) 条因额度中断。未换号或发送。"
+                    let active = inspected.filter { $0.state == "running" && !policy.excludes($0) }.count
+                    message = "已核对 \(inspected.count) 条，范围内有 \(count) 条因额度中断，\(active) 条正在执行。未换号或发送。"
                     return
                 }
                 let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,7 +243,7 @@ struct RecoverySettings: View {
                     ids = [currentID] + marked.map(\.id)
                 }
                 var saved = policy
-                if saved.mode == .notify { saved.automaticPool = true; saved.discover = true }
+                if saved.mode == .notify { saved.automaticPool = true; saved.discover = true; saved.switchWhileRunning = nil }
                 saved.allowInterrupt = false
                 let plan = RecoveryPlan(targets: inspected, backups: ids, logins: keys, short: short, week: week,
                                         prompt: text, quitDesktop: true, policy: saved)

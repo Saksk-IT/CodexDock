@@ -2,6 +2,8 @@
 //! and supply only the fields used to make a decision. No message text is needed.
 use std::collections::HashMap;
 
+pub mod continuity;
+
 pub const DEFAULT_PARALLEL: u8 = 5;
 pub const SWITCH_COUNTDOWN: u8 = 8;
 pub const MAX_PARALLEL: u8 = 10;

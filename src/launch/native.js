@@ -27,7 +27,7 @@ async request => {
   if (connection?.status !== 'ready') return null
   const manager = connection.manager
   try {
-    const rpc = (method, params) => manager.sendRequest(method, params, {priority:'interactive', timeoutMs:4000})
+    const rpc = (method, params, timeoutMs=4000) => manager.sendRequest(method, params, {priority:'interactive', timeoutMs})
     const mac = request.platform === 'macos'
     let identity
     const account = async () => {
@@ -56,9 +56,18 @@ async request => {
     const same = (t, expected) => local(t) && (!mac || (t.path === expected.path && t.ephemeral === false)) &&
       norm(t.cwd) === norm(expected.cwd) &&
       (t.projectId ?? null) === expected.project && (!expected.model || !t.model || t.model === expected.model)
+    // Cockpit Tools' stop-window check, repeated on the pinned manager at
+    // the last read before sending. Only the helper supplies a recorded stop.
+    const interruptedHere = (turn, stop) => Number.isSafeInteger(stop?.start) &&
+      Number.isSafeInteger(stop.end) && stop.start > 0 && stop.end >= stop.start && stop.end - stop.start <= 30 &&
+      turn.status === 'interrupted' && turn.error == null &&
+      (turn.completedAt === null || (Number.isSafeInteger(turn.completedAt) &&
+        turn.completedAt >= stop.start && turn.completedAt <= stop.end))
     const unchanged = async expected => {
       const t = await last(expected.id)
       return t?.id === expected.turn && t.status === expected.state &&
+        (!mac || t.status !== 'interrupted' || interruptedHere(t,expected.stop)) &&
+        (!mac || t.status !== 'inProgress' || (t.error == null && t.completedAt == null)) &&
         (t.status !== 'failed' || t.error?.codexErrorInfo === expected.error)
     }
     const quotaFailure = expected => expected?.state === 'failed' && expected.error === 'usageLimitExceeded' &&
@@ -92,23 +101,74 @@ async request => {
       if (request.email && !(await account())) return {mismatch:true}
       const ids = await loaded()
       const targets = new Map((mac ? request.targets ?? [] : []).map(t => [t.id,t]))
+      const running = [...targets.values()].filter(t => t.state === 'inProgress')
+      const canClose = async (thread, expected) => request.activeQuit === true &&
+        expected?.state === 'inProgress' && thread.status.type === 'active' &&
+        Array.isArray(thread.status.activeFlags) && !thread.status.activeFlags.length &&
+        same(thread,expected) && await unchanged(expected)
       for (const id of ids) {
         const thread = await read(id)
-        if (thread.status.type === 'active') return {busy:true,reason:'active'}
+        if (thread.status.type === 'active') {
+          if (mac && await canClose(thread,targets.get(id))) continue
+          const waiting = mac && (!Array.isArray(thread.status.activeFlags) || thread.status.activeFlags.length > 0)
+          return {busy:true,reason:waiting ? 'waiting' : 'active'}
+        }
         if (!mac) continue
         const expected = targets.get(id)
-        if (!ready(thread.status,expected)) return {busy:true,reason:'unverified'}
+        if (!ready(thread.status,expected)) {
+          if (thread.status.activeFlags?.length) return {busy:true,reason:'waiting'}
+          if (!expected && thread.status.type === 'systemError') return {busy:true,reason:'otherError'}
+          return {busy:true,reason:'unverified'}
+        }
         if (expected && (!same(thread,expected) || !(await unchanged(expected)))) return {busy:true,reason:'changed'}
       }
+      if (mac && running.length) {
+        if (!(await account())) return {mismatch:true}
+        // Another loaded but previously idle chat can start while the
+        // selected turns are being read. Its ID would not be new.
+        for (const id of ids) {
+          const expected = targets.get(id)
+          if (expected?.state === 'inProgress') continue
+          const thread = await read(id)
+          if (!ready(thread.status,expected) ||
+              (expected && (!same(thread,expected) || !(await unchanged(expected))))) {
+            return {busy:true,reason:'changed'}
+          }
+        }
+        for (const expected of running) {
+          if (!ids.has(expected.id) || !(await canClose(await read(expected.id),expected))) {
+            return {busy:true,reason:'changed'}
+          }
+        }
+      }
       // A new chat may have loaded while the other chats were checked.
-      if (mac && [...await loaded()].some(id => !ids.has(id))) return {busy:true,reason:'changed'}
+      if (mac) {
+        const current = await loaded()
+        if ([...current].some(id => !ids.has(id)) || running.some(t => !current.has(t.id))) {
+          return {busy:true,reason:'changed'}
+        }
+      }
       if (Date.now() >= expires) return {busy:true,reason:'timeout'}
+      if (mac && running.length) {
+        const stopStart = Math.floor(Date.now()/1000)
+        desktop.quit({relaunch:false})
+        return {quitting:true,stopStart}
+      }
       desktop.quit({relaunch:false})
       return {quitting:true}
     }
     if (!(await account())) return {mismatch:true}
     if (mac && request.op === 'limits') {
-      const limits = await rpc('account/rateLimits/read', null)
+      // Bound both reads within the outer 12 s request. No retry of a mutation.
+      const budget = Math.min(8000, expires - Date.now())
+      if (budget <= 0) return {dockFailure:'quota_read_timeout'}
+      const began = Date.now()
+      let limits
+      try { limits = await rpc('account/rateLimits/read', null, budget) }
+      catch (err) {
+        const late = Date.now()-began >= budget-50 || err?.name === 'TimeoutError' || err?.code === 'ETIMEDOUT'
+        return {dockFailure:late ? 'quota_read_timeout' : 'quota_unavailable'}
+      }
       return {identity,rateLimits:limits.rateLimitsByLimitId?.codex ?? limits.rateLimits,
         rateLimitResetCredits:limits.rateLimitResetCredits,
         accountId:limits.accountId,ordinaryUsageAllowed:limits.ordinaryUsageAllowed}
@@ -135,7 +195,7 @@ async request => {
           const detail = mac ? {
             source:t.source,originator:t.originator,modelProvider:t.modelProvider,
             path:t.path,name:typeof t.name === 'string' ? t.name.slice(0,140) : null,
-            updatedAt:t.updatedAt,status:t.status,ephemeral:t.ephemeral
+            updatedAt:t.updatedAt,status:t.status,ephemeral:t.ephemeral,hasError:latest?.error != null
           } : {}
           return {id,active,local:local(t),cwd:t.cwd,model:t.model,project:t.projectId,...detail,
             waiting:active && (!Array.isArray(flags) || flags.length > 0),
@@ -157,7 +217,7 @@ async request => {
       return {stopping:true}
     }
     if (request.op !== 'start' || !request.prompt?.trim() || !['failed','interrupted'].includes(request.state)) return null
-    if (mac && !quotaFailure(request)) return {skip:true}
+    if (mac && !quotaFailure(request) && !(request.state === 'interrupted' && request.stop)) return {skip:true}
     if (thread.status.type === 'notLoaded') {
       const restored = await rpc('thread/resume',{threadId:id,excludeTurns:true})
       thread = restored.thread

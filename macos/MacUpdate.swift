@@ -52,10 +52,15 @@ struct MacUpdate {
     }
 
     static func validate(_ app: URL, version: String, key: Data) throws {
+        #if RECOVERY_TEST
+        let identifier = "io.github.saksk-it.CodexDock.recoverytest"
+        #else
+        let identifier = "io.github.saksk-it.CodexDock"
+        #endif
         let info = app.appendingPathComponent("Contents/Info.plist")
         let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any]
         guard try app.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
-              plist?["CFBundleIdentifier"] as? String == "io.github.saksk-it.CodexDock",
+              plist?["CFBundleIdentifier"] as? String == identifier,
               plist?["CFBundleExecutable"] as? String == "CodexDock",
               plist?["CFBundleShortVersionString"] as? String == version,
               plist?["CFBundleVersion"] as? String == version,

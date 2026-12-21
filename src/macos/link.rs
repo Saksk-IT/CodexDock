@@ -26,7 +26,8 @@ use uuid::Uuid;
 const BOOT: &str = "CODEXDOCK_LINK_BOOT";
 const RECORD: &str = ".dock-native.json";
 const LIMIT: usize = 8 * 1024 * 1024;
-const RESTART: &str = "未连接原实例的桌面服务。请先保存工作，再从工作台重启该实例。";
+const RESTART: &str =
+    "[bridge_disconnected] 未连接原实例的桌面服务。请先保存工作，再从工作台重启该实例。";
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Link {
@@ -82,7 +83,11 @@ impl Link {
         // No retries after sending any part of a command.
         send(&mut stream, &(self.secret, request))?;
         let response: Value = receive(&mut stream).context("未收到原桌面回执，请核对会话")?;
-        ensure!(response.is_object(), "原桌面服务未就绪或版本不兼容");
+        ensure!(
+            response.is_object(),
+            "[bridge_disconnected] 原桌面服务未就绪或版本不兼容"
+        );
+        crate::desktop_rpc::check_reply(&response)?;
         Ok(response)
     }
 }
@@ -134,7 +139,7 @@ fn exchange(mut stream: UnixStream, link: &Link, transport: &mut Transport) -> R
                 Some("probe" | "scan" | "limits" | "start" | "quit" | "open")
             )
     );
-    send(&mut stream, &transport.execute(request).ok())
+    send(&mut stream, &transport.exchange(request))
 }
 
 pub(super) fn host() -> Result<()> {
@@ -277,6 +282,10 @@ mod tests {
                 let first = Link::connect(&app, &home, &target)?;
                 if let Ok(v) = first.call(json!({"op":"probe"})) {
                     ensure!(v["connected"] == true && v["count"] == 0);
+                    use codexdock_core::recovery::continuity::{Bridge, Platform};
+                    ensure!(Bridge::compatible(&v, Platform::Mac));
+                    ensure!(Bridge::active_quit(&v));
+                    ensure!(v["bridge"]["helperVersion"] == env!("CARGO_PKG_VERSION"));
                     let reconnected = Link::connect(&app, &home, &target)?;
                     ensure!(
                         reconnected

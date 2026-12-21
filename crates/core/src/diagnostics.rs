@@ -69,6 +69,35 @@ const WINDOWS: Rules = &[
     ("proxy", &["代理", "proxy"]),
     ("mismatch", &["不匹配", "不一致"]),
 ];
+pub const RECOVERY_CODES: &[&str] = &[
+    "bridge_incompatible",
+    "bridge_disconnected",
+    "quota_read_timeout",
+    "quota_unavailable",
+    "turn_running",
+    "turn_waiting",
+    "quota_error_verified",
+    "other_thread_error",
+    "turn_changed",
+    "quit_rejected",
+    "quit_timeout",
+    "binding_changed",
+    "desktop_not_ready",
+    "dispatch_unconfirmed",
+    "dispatch_deferred",
+    "already_progressed",
+    "confirmation_required",
+    "no_spare",
+    "storage_failed",
+    "policy_changed",
+];
+
+/// A typed helper failure always wins over a localized legacy message.
+fn recovery_reason(text: &str) -> Option<&'static str> {
+    let (code, _) = text.strip_prefix('[')?.split_once(']')?;
+    RECOVERY_CODES.iter().copied().find(|r| *r == code)
+}
+
 const MAC_JOURNAL: Rules = &[
     ("terminal_busy", &["终端或后台客户端", "终端客户端"]),
     ("desktop_pid_alive", &["pid "]),
@@ -131,11 +160,13 @@ pub fn category(text: &str) -> &'static str {
 }
 
 pub fn journal_category(text: &str) -> &'static str {
-    classify(text, MAC_JOURNAL, "unknown")
+    recovery_reason(text).unwrap_or_else(|| classify(text, MAC_JOURNAL, "unknown"))
 }
 
 pub fn known_journal_reason(code: &str) -> bool {
-    code == "unknown" || MAC_JOURNAL.iter().any(|&(name, _)| code == name)
+    code == "unknown"
+        || RECOVERY_CODES.contains(&code)
+        || MAC_JOURNAL.iter().any(|&(name, _)| code == name)
 }
 
 #[test]

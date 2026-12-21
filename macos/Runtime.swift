@@ -101,6 +101,9 @@ struct Account: Decodable {
     var loginKey: String?
     var userId: String?
     var skydive: SkydiveQuota?
+    var bridgeCompatible: Bool?
+    var activeQuitCompatible: Bool?
+    var bridge: RecoveryBridge?
 
     var identity: [String: String] {
         var fields = ["email": email]
@@ -173,7 +176,11 @@ struct Activity: Identifiable, Codable {
 
 struct LaunchError: LocalizedError {
     let message: String
-    var errorDescription: String? { message }
+    var reason: String { SharedCore.journalCategory(message) }
+    var errorDescription: String? {
+        guard message.hasPrefix("["), let end = message.firstIndex(of: "]"), reason != "unknown" else { return message }
+        return String(message[message.index(after: end)...]).trimmingCharacters(in: .whitespaces)
+    }
 }
 
 // Closing stdin cancels the helper. A native observer leaves the desktop turn running.
@@ -419,12 +426,17 @@ final class Workspace: ObservableObject {
     var menuReader: JobControl?
     var nextMenuRead = Date.distantPast
     @Published var recoveryTasks = [String: Task<Void, Never>]()
+    @Published var activeCountdown = Set<String>()
+    var waitForIdle = [String: RecoveryDesktop]()
     var recoveryJobs = [String: [String: JobControl]]()
     var pendingLogWrites = [String: Task<Void, Never>]()
     @Published var recoveryLog = [String: [RecoveryBatch]]()
     var recoveryNotified = Set<String>()
     var cancelledTurns = [String: Set<String>]()
     var nextRecovery = [String: Date]()
+    var recoveryDelays = [String: Task<Void, Never>]()
+    var recoveryFailures = [String: UInt32]()
+    var pausedDesktop = [String: RecoveryDesktop]()
     @Published var activities: [Activity] = []
     @Published private(set) var rememberReplies = false
     private var historyLoaded = false
@@ -436,7 +448,20 @@ final class Workspace: ObservableObject {
     @Published var refresh = RefreshPlan()
     private var cancelled = Set<String>()
 
-    init() {
+    // The guide may stay open while the user works in System Settings.
+    // Do not start discovery, recovery or background refresh during setup.
+    private(set) var awaitingPermissions: Bool
+
+    func finishAccessGuide() {
+        guard awaitingPermissions else { return }
+        AccessSetup.finish()
+        awaitingPermissions = false
+        restoreHistory()
+        run()
+    }
+
+    init(awaitingPermissions: Bool = false) {
+        self.awaitingPermissions = awaitingPermissions
         #if LAYOUT_TEST
         guard CommandLine.arguments.contains("--test-background") else { return }
         let interval = 1.0
@@ -445,7 +470,7 @@ final class Workspace: ObservableObject {
         #endif
         timer = Timer.publish(every: interval, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
-                guard let self else { return }
+                guard let self, !self.awaitingPermissions else { return }
                 for id in self.recoveryTasks.keys { self.showRecoveryProgress(id) }
                 self.scheduleRecovery()
                 // Keep the catalog synchronized even when no quota refresh is enabled.
@@ -569,6 +594,7 @@ final class Workspace: ObservableObject {
     }
 
     func run(_ arguments: [String] = [], input: Data? = nil, contacts: [ImportedCredential] = [], completion: ((String?) -> Void)? = nil) {
+        guard !awaitingPermissions else { return }
         guard !busy else {
             if arguments.isEmpty {
                 reloadPending = true
@@ -621,8 +647,15 @@ final class Workspace: ObservableObject {
                     do {
                         try RecoveryPlan.remove(id)
                         try RecoveryVault.remove(RecoveryBatch.key(id))
+                        try RecoveryVault.remove(RecoveryBatch.cancelledKey(id))
                     } catch { self.error = "实例已移除，但本机恢复设置清理失败。" }
                     recoveryLog[id] = nil
+                    cancelledTurns[id] = nil
+                    recoveryDelays.removeValue(forKey: id)?.cancel()
+                    recoveryFailures[id] = nil
+                    pausedDesktop[id] = nil
+                    waitForIdle[id] = nil
+                    nextRecovery[id] = nil
                     recoveryStatus[id] = nil
                     menuCounts[id] = nil
                     resetLoginCache([id])
@@ -1089,6 +1122,9 @@ final class Workspace: ObservableObject {
                     try await InstanceWindow.locate(DesktopClients.resolve(main, bundle: bundle, companion: false))
                     Journal.shared.add(title, profile: id)
                     return
+                }
+                if action == .restart && confirmed == nil {
+                    await recordQuotaBeforeClose(latest, bundle: bundle)
                 }
                 do {
                     try await scope.close(id, bundle: bundle, force: confirmed != nil)

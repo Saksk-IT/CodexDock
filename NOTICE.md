@@ -4,6 +4,7 @@ CodexDock 移植并改编了 jlcodes99 及贡献者的 [Cockpit Tools](https://g
 
 | 本项目 | 上游文件及主要改动 |
 | --- | --- |
+| macOS 运行中切号及续跑 | 参考同一上游版本的 `src-tauri/src/commands/codex_active_switch.rs`、`src-tauri/src/modules/codex_app_enhancements/session_activity.js` 和 `session_resume.js`。沿用倒计时、关闭时段核验和等待桌面自行恢复的逻辑。结合本机私有连接、项目权限、退出记录和逐轮防重，只处理明确授权的原桌面任务。 |
 | `src/launch/native.js`、`src/launch/bridge.rs`、`src/launch/batch/` | 参考 `src-tauri/src/modules/codex_app_enhancements/` 中的 `session_rpc.js`、`session_activity.js`、`session_resume.js` 和 `codex_app_injection_resume.rs`，改编本机桌面服务连接、活动检查和原轮次复核。使用 Windows 实例专用管道，增加跨项目额度中断检测、加密清单、并行调度和单轮停止。 |
 | `src/forms.rs`、`src/upstream.rs`、`crates/core/src/upstream.rs`、`crates/core/src/preview.rs`、`src/preview.rs`、`src/preview/` | 参考 `src/components/codex/pelican/{PelicanSetup.tsx,pelicanPreviewDocument.ts}` 和 `src-tauri/src/modules/{codex_wakeup,codex_pelican,codex_pelican_transport}.rs`，改编测智预设、输出要求、文档提取及预览隔离策略。使用本地 CLI 参数、原生选择控件和独立的 WebView2 内存页面。 |
 | `src/auth/oauth.rs`、`src/auth/loopback.rs` | 参考 `src-tauri/src/modules/codex_oauth.rs` 中的授权参数和 [Codex 本机回调服务](https://github.com/openai/codex/blob/main/codex-rs/login/src/server.rs) 的回调地址。由 CodexDock 独立管理每次授权的 PKCE 校验、回调分发和取消操作。 |

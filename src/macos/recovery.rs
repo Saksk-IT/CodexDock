@@ -32,11 +32,16 @@ pub(super) struct Target {
 }
 
 pub(super) fn selection(input: &Value) -> Result<Vec<Target>> {
+    saved_selection(input, MANUAL_LIMIT)
+}
+
+// A read-only recheck can include the entire saved automatic scan.
+pub(super) fn saved_selection(input: &Value, limit: usize) -> Result<Vec<Target>> {
     let items: Vec<Target> = serde_json::from_value(input["items"].clone())?;
     let mut seen = HashSet::new();
     ensure!(
-        (1..=MANUAL_LIMIT).contains(&items.len()) && items.iter().all(|t| seen.insert(t.id)),
-        "请选择 1 至 {MANUAL_LIMIT} 个不同的会话"
+        (1..=limit).contains(&items.len()) && items.iter().all(|t| seen.insert(t.id)),
+        "请选择 1 至 {limit} 个不同的会话"
     );
     Ok(items)
 }

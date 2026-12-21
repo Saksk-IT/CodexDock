@@ -60,6 +60,11 @@ enum Entry {
             print("CodexDock UI OK (\(workspace.state?.instances.count ?? 0))")
             return
         }
+        #if RECOVERY_TEST && !LAYOUT_TEST
+        // Read existing per-instance opt-outs and desktop paths. Keep new
+        // test UI preferences in the test bundle's own defaults domain.
+        UserDefaults.standard.addSuite(named: "io.github.saksk-it.CodexDock")
+        #endif
         DockApp.main()
     }
 }
@@ -82,17 +87,21 @@ final class DockDelegate: NSObject, NSApplicationDelegate {
 }
 
 struct DockApp: App {
+    #if RECOVERY_TEST
+    private let windowName = "CodexDock · 切号测试版"
+    #else
+    private let windowName = "CodexDock"
+    #endif
     @NSApplicationDelegateAdaptor(DockDelegate.self) private var delegate
-    @StateObject private var workspace = Workspace()
+    @StateObject private var workspace = Workspace(awaitingPermissions: AccessSetup.onLaunch)
     @State private var accessGuide = false
-    @AppStorage("seenAccessGuide") private var seenAccessGuide = false
     @AppStorage("showMenuBar") private var showMenuBar = true
     #if LAYOUT_TEST
     @Environment(\.openWindow) private var openWindow
     #endif
 
     var body: some Scene {
-        Window("CodexDock", id: "workspace") {
+        Window(windowName, id: "workspace") {
             Dashboard(workspace: workspace)
                 #if LAYOUT_TEST
                 .preferredColorScheme(workspace.layoutDark ? .dark : .light)
@@ -102,16 +111,27 @@ struct DockApp: App {
                     if delegate.workspace == nil {
                         delegate.workspace = workspace
                         Journal.shared.add("startup")
-                        workspace.restoreHistory()
+                        #if RECOVERY_TEST
+                        workspace.selection = "recovery"
+                        if !NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.saksk-it.CodexDock").isEmpty {
+                            workspace.notice = "检测到其他版本的工作台。请先退出另一个 CodexDock，避免两个版本同时操作同一实例。"
+                        }
+                        #endif
                     }
+                    if workspace.awaitingPermissions {
+                        accessGuide = true
+                        return
+                    }
+                    workspace.restoreHistory()
                     if let issue = UserDefaults.standard.string(forKey: "lastUpdateProblem") {
                         workspace.notice = issue
                         UserDefaults.standard.removeObject(forKey: "lastUpdateProblem")
                     }
                     workspace.run()
-                    if !seenAccessGuide { accessGuide = true }
                 }
-                .sheet(isPresented: $accessGuide, onDismiss: { seenAccessGuide = true }) { AccessGuide() }
+                .sheet(isPresented: $accessGuide, onDismiss: {
+                    workspace.finishAccessGuide()
+                }) { AccessGuide(firstLaunch: true) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     guard NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                     workspace.run()

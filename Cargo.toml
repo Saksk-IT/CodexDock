@@ -10,6 +10,10 @@ edition = "2021"
 license = "CC-BY-NC-SA-4.0"
 description = "Native Windows and macOS workspace for Codex instances"
 
+[features]
+# Enabled only by the locally built macOS recovery test app.
+recovery-test = []
+
 [dependencies]
 codexdock-core = { path = "crates/core" }
 rusqlite = { version = "0.32", features = ["bundled"] }

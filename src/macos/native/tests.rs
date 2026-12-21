@@ -1,6 +1,7 @@
 use super::*;
 use crate::macos::tests::Sandbox;
 use rusqlite::{params, Connection};
+mod active;
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -89,7 +90,9 @@ fn original_window_owns_turn_and_progress_including_approval() -> Result<()> {
             "scan" => {
                 assert_eq!(req["ids"], json!([f.thread["id"]]));
                 assert_eq!(req["only"], true);
-                Ok(json!({"rows":[replies.borrow_mut().pop().unwrap()]}))
+                Ok(
+                    json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[replies.borrow_mut().pop().unwrap()]}),
+                )
             }
             "start" => {
                 assert_eq!(req["id"], f.thread["id"]);
@@ -122,6 +125,48 @@ fn original_window_owns_turn_and_progress_including_approval() -> Result<()> {
 }
 
 #[test]
+fn only_preclaim_disconnects_can_be_deferred() -> Result<()> {
+    for when in ["limits", "scan", "start", "observe", "project_after_start"] {
+        let f = Fixture::new()?;
+        let started = Cell::new(false);
+        let call = |req: Value| match req["op"].as_str().unwrap() {
+            "limits" if when == "limits" => bail!("[quota_read_timeout] 模拟超时"),
+            "limits" => Ok(Fixture::limits()),
+            "scan" if started.get() && when == "project_after_start" => {
+                let mut row = f.thread.clone();
+                row["project"] = json!("replaced");
+                Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[row]}))
+            }
+            "scan" if when == "scan" || started.get() => bail!("[bridge_disconnected] 模拟断线"),
+            "scan" => {
+                Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[f.thread]}))
+            }
+            "start" => {
+                assert!(!started.replace(true));
+                if when == "start" {
+                    bail!("[bridge_disconnected] 模拟回执丢失");
+                }
+                Ok(json!({"started":"new"}))
+            }
+            _ => panic!("unexpected request"),
+        };
+        let error = f.session(&call).act(|_| Ok(())).unwrap_err();
+        let after_claim = matches!(when, "start" | "observe" | "project_after_start");
+        assert_eq!(started.get(), after_claim);
+        assert_eq!(f.root.0.join(".dock-recovery").exists(), after_claim);
+        assert_eq!(
+            codexdock_core::diagnostics::journal_category(&error.to_string()),
+            if after_claim {
+                "dispatch_unconfirmed"
+            } else {
+                "dispatch_deferred"
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn lost_reply_or_new_user_turn_never_resends_or_stops() -> Result<()> {
     for outcome in ["lost", "old", "newer", "cancelled"] {
         let f = Fixture::new()?;
@@ -135,7 +180,7 @@ fn lost_reply_or_new_user_turn_never_resends_or_stops() -> Result<()> {
                         row["turn"] = json!("later-user-turn");
                         row["state"] = json!("completed");
                     }
-                    Ok(json!({"rows":[row]}))
+                    Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[row]}))
                 }
                 "start" => {
                     count.set(count.get() + 1);
@@ -169,6 +214,7 @@ fn stale_login_other_project_other_thread_and_cli_are_never_sent() -> Result<()>
         "email",
         "project",
         "desktopContext",
+        "policyContext",
         "turn",
         "id",
         "desktop",
@@ -186,7 +232,9 @@ fn stale_login_other_project_other_thread_and_cli_are_never_sent() -> Result<()>
         let call = |req: Value| -> Result<Value> {
             match req["op"].as_str().unwrap() {
                 "limits" => Ok(Fixture::limits()),
-                "scan" => Ok(json!({"rows":[f.thread]})),
+                "scan" => {
+                    Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[f.thread]}))
+                }
                 _ => panic!("invalid entry reached desktop send"),
             }
         };
@@ -205,11 +253,12 @@ fn quota_error_is_pinned_to_the_reviewed_turn_before_quit() -> Result<()> {
     let scan = |req: Value| {
         assert_eq!(req["op"], "scan");
         assert_eq!(req["ids"], json!([f.thread["id"]]));
-        Ok(json!({"rows":[f.thread]}))
+        Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[f.thread]}))
     };
     let reviewed = f.session(&scan).review()?;
     assert_eq!(reviewed[0]["state"], "quota");
     assert_ne!(reviewed[0]["turn"], f.thread["turn"]);
+    assert_eq!(reviewed[0]["quotaSystemError"], true);
     f.input["targets"] = reviewed;
     let call = |req: Value| {
         if req["op"] == "scan" {
@@ -228,11 +277,13 @@ fn quota_error_is_pinned_to_the_reviewed_turn_before_quit() -> Result<()> {
     };
     f.session(&call).quit_idle()?;
     for (reason, category) in [
-        ("active", "recovery_active"),
-        ("changed", "recovery_changed"),
+        ("active", "turn_running"),
+        ("waiting", "turn_waiting"),
+        ("otherError", "other_thread_error"),
+        ("changed", "turn_changed"),
         ("unverified", "recovery_unverified"),
         ("timeout", "timeout"),
-        ("unrecognized", "desktop_busy"),
+        ("unrecognized", "quit_rejected"),
     ] {
         let err = f
             .session(&|req| {
@@ -254,6 +305,31 @@ fn quota_error_is_pinned_to_the_reviewed_turn_before_quit() -> Result<()> {
 }
 
 #[test]
+fn changed_approval_model_or_writable_roots_block_quit_and_dispatch() -> Result<()> {
+    for sql in [
+        "UPDATE threads SET approval_mode='never'",
+        "UPDATE threads SET model='different'",
+        r#"UPDATE threads SET sandbox_policy='{"type":"workspace-write","writable_roots":["/other"]}'"#,
+    ] {
+        let mut f = Fixture::new()?;
+        f.input["targets"] = json!([f.input]);
+        Connection::open(f.root.0.join("state_5.sqlite"))?.execute_batch(sql)?;
+        let call = |req: Value| match req["op"].as_str().unwrap() {
+            "scan" => {
+                Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[f.thread]}))
+            }
+            "limits" => Ok(Fixture::limits()),
+            _ => panic!("changed policy must not reach a mutation"),
+        };
+        let session = f.session(&call);
+        assert!(session.quit_idle().is_err());
+        assert!(session.act(|_| panic!("no claim")).is_err());
+        assert!(!f.root.0.join(".dock-recovery").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn changed_or_claimed_quota_turn_cannot_authorize_quit() -> Result<()> {
     let mut f = Fixture::new()?;
     f.input["targets"] = json!([f.input]);
@@ -271,14 +347,14 @@ fn changed_or_claimed_quota_turn_cannot_authorize_quit() -> Result<()> {
             .extend(patch.as_object().unwrap().clone());
         let call = |req: Value| {
             assert_eq!(req["op"], "scan");
-            Ok(json!({"rows":[row]}))
+            Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[row]}))
         };
         assert!(f.session(&call).quit_idle().is_err(), "{patch}");
     }
     automatic::mark(&marker_dir(&f.root.0)?, f.input["turn"].as_str().unwrap())?;
     let call = |req: Value| {
         assert_eq!(req["op"], "scan");
-        Ok(json!({"rows":[f.thread]}))
+        Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[f.thread]}))
     };
     assert!(f.session(&call).quit_idle().is_err());
     Ok(())
@@ -296,7 +372,7 @@ fn busy_or_unconfirmed_desktop_never_receives_an_interrupt_or_a_start() -> Resul
     row["status"] = json!({"type":"active","activeFlags":[]});
     let call = |req: Value| -> Result<Value> {
         match req["op"].as_str().unwrap() {
-            "scan" => Ok(json!({"rows":[row]})),
+            "scan" => Ok(json!({"bridge":Bridge::current("test",1,Platform::Mac),"rows":[row]})),
             "limits" => Ok(Fixture::limits()),
             "quit" => Ok(json!({"busy":true})),
             _ => panic!("unexpected interrupt or start"),
@@ -334,5 +410,51 @@ fn desktop_account_requires_the_expected_workspace_and_identity() -> Result<()> 
     );
     raw["accountId"] = json!("changed");
     assert!(f.session(&|_| Ok(raw.clone())).account().is_err());
+    Ok(())
+}
+
+#[test]
+fn old_pipe_can_observe_but_cannot_quit_or_claim_a_turn() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.thread["status"] = json!({"type":"systemError"});
+    f.input["targets"] = json!([f.input]);
+    f.input["since"] = json!(1234);
+    let legacy = |request: Value| match request["op"].as_str().unwrap() {
+        "scan" => Ok(json!({"rows":[f.thread]})),
+        "limits" => Ok(Fixture::limits()),
+        _ => panic!("legacy host received a mutation"),
+    };
+    let session = f.session(&legacy);
+    assert_eq!(session.review()?[0]["state"], "quota");
+    assert_eq!(session.quit_idle().unwrap_err().to_string(), INCOMPATIBLE);
+    assert_eq!(
+        session
+            .act(|_| panic!("no progress"))
+            .unwrap_err()
+            .to_string(),
+        INCOMPATIBLE
+    );
+    assert!(!f.root.0.join(".dock-recovery").exists());
+    Ok(())
+}
+
+#[test]
+fn saved_targets_cross_launch_only_when_explicitly_rechecked() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let read = |_: Value| Ok(json!({"rows":[f.thread]}));
+    f.input["since"] = json!(1235);
+    // An ordinary discovery scan won't carry a failure that predates launch.
+    assert_eq!(f.session(&read).review()?[0]["state"], "previous");
+    f.input["since"] = Value::Null;
+    f.input["handoff"] = json!(true);
+    f.input["items"] = json!([{"id": f.thread["id"],"cwd": f.thread["cwd"]}]);
+    let checked = f.session(&read).review()?;
+    assert_eq!(checked[0]["state"], "quota");
+    assert_eq!(checked[0]["turn"], f.input["turn"]);
+    automatic::mark(
+        &marker_dir(&f.root.0)?,
+        checked[0]["turn"].as_str().unwrap(),
+    )?;
+    assert_eq!(f.session(&read).review()?[0]["sent"], true);
     Ok(())
 }

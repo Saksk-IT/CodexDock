@@ -50,7 +50,7 @@ struct RecoveryTimeline: View {
                                         HStack {
                                             Text(entry.target.session.title).font(.headline).lineLimit(1)
                                             Spacer()
-                                            Text(entry.phase.rawValue).font(.callout).foregroundStyle(.secondary)
+                                            Text(entry.label).font(.callout).foregroundStyle(.secondary)
                                         }
                                         if scope.directory == nil {
                                             Text((entry.target.cwd as NSString).abbreviatingWithTildeInPath)

@@ -568,8 +568,37 @@ enum LayoutTest {
               !text.contains("sensitive"), !text.contains("example.invalid") else {
             throw LaunchError(message: "诊断隐私检查未通过")
         }
+        let hidden = "private@example.invalid"
+        var sender = Account(email: hidden, plan: nil, workspace: nil, updated: 123, limits: nil,
+                             warning: nil, message: nil, reply: nil, bridgeCompatible: true,
+                             bridge: RecoveryBridge(helperVersion: "0.5.17", protocolVersion: 1,
+                                                    adapterRevision: 1, helperStarted: 123))
+        let target = RecoveryTarget(id: hidden, cwd: "/sensitive", project: hidden, turn: "privateTurn",
+                                    state: "quota", sent: false)
+        var saved = RecoveryBatch(previous: hidden, incoming: hidden, entries: [.init(target: target)])
+        saved.entries[0].transition(to: .sent)
+        for _ in 0..<15 {
+            saved.entries[0].transition(to: .running)
+            saved.entries[0].transition(to: .waiting)
+        }
+        log.trace(saved, .blocked, account: sender, reason: "dispatch_unconfirmed")
+        log.trace(saved, .blocked, reason: hidden)
+        sender.bridge = RecoveryBridge(helperVersion: hidden, protocolVersion: 1, adapterRevision: 1, helperStarted: 123)
+        log.trace(saved, .inspect, account: sender)
+        for _ in 0...Journal.capacity { log.add("list", "start") }
+        log.flush()
+        let reopened = Journal(folder: folder)
+        let recent = try reopened.recoverySnapshot()
+        let summary = String(decoding: try JSONSerialization.data(withJSONObject: recent), as: UTF8.self)
+        guard try reopened.snapshot().count == Journal.capacity, recent.count == 1,
+              recent.first?["attempted"] as? Int == 1, recent.first?["helper"] as? String == "0.5.17",
+              summary.contains("dispatch_unconfirmed"), !summary.contains("sensitive"),
+              !summary.contains("privateTurn"), !summary.contains(hidden) else {
+            throw LaunchError(message: "恢复诊断被刷新日志挤出或包含敏感内容")
+        }
         try log.clear()
-        guard try log.snapshot().isEmpty else { throw LaunchError(message: "日志清空失败") }
+        guard try log.snapshot().isEmpty, try log.recoverySnapshot().isEmpty,
+              try Journal(folder: folder).recoverySnapshot().isEmpty else { throw LaunchError(message: "日志清空失败") }
         let xml = """
         <rss xmlns:sparkle="urn:example"><channel>
           <item><sparkle:shortVersionString>25.9.7</sparkle:shortVersionString></item>
@@ -600,6 +629,45 @@ enum LayoutTest {
             throw LaunchError(message: "无法编码界面")
         }
         try data.write(to: URL(fileURLWithPath: "target/layout/\(page).png"))
+    }
+
+    static func verifyAccessGuide() async throws {
+        let home = try testHome()
+        let missing = home.appendingPathComponent("missing-project")
+        guard AccessSetup.canOpenFolder(home), !AccessSetup.canOpenFolder(missing),
+              !FileManager.default.fileExists(atPath: missing.path),
+              let executable = Bundle.main.executableURL, !AccessSetup.canOpenFolder(executable),
+              ["NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription"].allSatisfy({
+                  (Bundle.main.infoDictionary?[$0] as? String)?.isEmpty == false
+              }) else { throw LaunchError(message: "项目目录检查误报、写入文件或缺少授权用途") }
+        let suite = "io.github.saksk-it.CodexDock.setup." + UUID().uuidString
+        guard let prefs = UserDefaults(suiteName: suite) else { throw LaunchError(message: "无法读取测试设置") }
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let regular = "io.github.saksk-it.CodexDock", beta = regular + ".recoverytest"
+        prefs.set(true, forKey: "seenAccessGuide")
+        prefs.set(1, forKey: AccessSetup.key(regular))
+        guard AccessSetup.needed(prefs, id: regular), AccessSetup.needed(prefs, id: beta) else {
+            throw LaunchError(message: "旧版权限引导阻止了首次检查")
+        }
+        AccessSetup.finish(prefs, id: regular)
+        guard !AccessSetup.needed(prefs, id: regular), AccessSetup.needed(prefs, id: beta) else {
+            throw LaunchError(message: "正式版和测试版的首次权限设置互相影响")
+        }
+        AccessSetup.finish(prefs, id: beta)
+        let links = AccessPane.allCases.compactMap { $0.link }
+        guard !AccessSetup.needed(prefs, id: beta), Set(links).count == 6,
+              links.allSatisfy({ $0.scheme == "x-apple.systempreferences" }),
+              AccessPane.apps.link?.query == "Privacy_AppBundles", AccessPane.disk.link?.query == "Privacy_AllFiles" else {
+            throw LaunchError(message: "系统权限入口或再次启动状态错误")
+        }
+        let paused = Workspace(awaitingPermissions: true)
+        paused.run()
+        paused.scheduleRecovery()
+        guard !paused.busy, paused.state == nil, paused.recoveryTasks.isEmpty else {
+            throw LaunchError(message: "权限引导期间启动了后台任务")
+        }
+        try await panel(AccessGuide(firstLaunch: true), page: "permissions", size: NSSize(width: 620, height: 610))
+        print("PASS access setup migration, separate test builds, repeated launches, links and paused scheduler")
     }
 
     static func panel<Content: View>(_ view: Content, page: String, size: NSSize) async throws {
@@ -869,6 +937,22 @@ enum LayoutTest {
             throw LaunchError(message: "旧规则不应中断运行中或等待交互的会话")
         }
         plan.policy?.mode = .single
+        let active2 = row(12, "Project D", "running")
+        let onlyOne = plan.pending([one, active, active2], canPause: true)
+        guard onlyOne.map(\.id) == [active.id],
+              (try? plan.checkActivity([one, active], allowing: onlyOne)) != nil,
+              (try? plan.checkActivity([active, active2], allowing: onlyOne)) == nil,
+              (try? plan.checkActivity([waiting, active], allowing: onlyOne)) == nil,
+              plan.pending([active], skipping: [active.turn], canPause: true).isEmpty,
+              plan.pending([sent], canPause: true).isEmpty,
+              legacy.pending([active], canPause: true).isEmpty else {
+            throw LaunchError(message: "单会话选择扩大了中断范围")
+        }
+        plan.policy?.excluded = [active.project]
+        guard plan.pending([active], canPause: true).isEmpty,
+              (try? plan.checkActivity([active], allowing: onlyOne)) == nil else {
+            throw LaunchError(message: "已排除的活动会话不能被中断")
+        }
         plan.policy?.excluded = [one.project]
         guard plan.options.excludes(one), plan.pending(all).map(\.id) == [three.id] else {
             throw LaunchError(message: "按项目排除的预览和派发范围不一致")
@@ -973,6 +1057,13 @@ enum LayoutTest {
                     names = [page + "-title"]
                 }
                 try await Task.sleep(for: .milliseconds(300))
+                #if RECOVERY_TEST
+                if page == "recovery" {
+                    guard frames.contains(where: { name, frame in
+                        name.hasPrefix("recovery-test-") && frame.width >= 28 && frame.maxX < CGFloat(width)
+                    }) else { throw LaunchError(message: "切号测试按钮未显示 \(width)") }
+                }
+                #endif
                 guard var view = window.contentView, let divider = frames["divider"],
                       window.toolbar?.isVisible == true, window.titleVisibility == .hidden else {
                     throw LaunchError(message: "工具栏未显示或仍有系统标题 \(width) \(page)")
@@ -1018,7 +1109,7 @@ enum LayoutTest {
         let root = home.deletingLastPathComponent()
         let fixture = root.appendingPathComponent("WindowTest.app")
         let fm = FileManager.default
-        let workspace = Workspace()
+        var workspace = Workspace()
         var app: NSRunningApplication?
         defer {
             if let app, !app.isTerminated { _ = app.forceTerminate() }
@@ -1045,28 +1136,280 @@ enum LayoutTest {
             let path = home.appendingPathComponent(key).path
             return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false, desktop: true)
         }
-        let plan = RecoveryPlan(targets: mode == .single ? [] : rows, backups: ["original", "spare"], logins: ["original", "spare"],
+        var plan = RecoveryPlan(targets: mode == .single ? [] : rows, backups: ["original", "spare"], logins: ["original", "spare"],
                                 short: 5, week: 10, prompt: "test", quitDesktop: true,
                                 policy: RecoveryPolicy(mode: mode, parallel: 2, allowInterrupt: true, discover: mode == .single))
         try plan.save("unit")
         func exists(_ key: String) -> Bool { fm.fileExists(atPath: home.appendingPathComponent(key).path) }
-        let busy = home.appendingPathComponent("other-running")
-        try Data().write(to: busy)
-        workspace.scheduleRecovery("unit")
-        for _ in 0..<100 where workspace.recoveryTasks["unit"] != nil {
-            try await Task.sleep(for: .milliseconds(100))
+        if CommandLine.arguments.contains("--active") {
+            // No unrelated account refresh may compete with the synthetic scheduler.
+            prefs.set(0, forKey: "liveSeconds")
+            let flags = CommandLine.arguments
+            let forced = flags.contains("--force-switch")
+            let resumed = flags.contains("--native-resumed")
+            func mark(_ name: String) throws { try Data().write(to: home.appendingPathComponent(name)) }
+            func awaitState(_ message: String, _ ready: () -> Bool) async throws {
+                for _ in 0..<250 {
+                    if ready() { return }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                throw LaunchError(message: message + " " + (workspace.recoveryStatus["unit"] ?? "-"))
+            }
+            func settled() async throws {
+                try await awaitState("活动任务尚未结束") { workspace.recoveryTasks["unit"] == nil && !workspace.busy }
+            }
+            try mark("active")
+            if resumed { try mark("native-resumed") }
+            if forced { try mark("forced") }
+            if flags.contains("--restart") { try mark("offline") }
+            if flags.contains("--policy-change") { try mark("policy-change") }
+            if flags.contains("--finished-before-quit") { try mark("finished-before-quit") }
+            plan.policy?.switchWhileRunning = !forced
+            try plan.save("unit")
+            func start() {
+                #if RECOVERY_TEST
+                if forced { workspace.testRecovery(unit); return }
+                #endif
+                workspace.scheduleRecovery("unit")
+            }
+            if forced {
+                workspace.scheduleRecovery("unit")
+                try await settled()
+                guard !exists("original-closed"), workspace.recoveryLog["unit"]?.isEmpty == true else {
+                    throw LaunchError(message: "普通调度绕过了额度门槛")
+                }
+            }
+            try mark("old-bridge")
+            start()
+            try await settled()
+            guard workspace.recoveryStatus["unit"]?.contains("不支持运行中切号") == true,
+                  !exists("original-closed"), !exists("sent-one") else {
+                throw LaunchError(message: "旧连接错误执行了运行中切号")
+            }
+            try fm.removeItem(at: home.appendingPathComponent("old-bridge"))
+            start()
+            try await awaitState("未显示运行中切号倒计时") { workspace.activeCountdown.contains("unit") }
+            if flags.contains("--wait-idle") || flags.contains("--cancel-switch") {
+                if flags.contains("--wait-idle") { workspace.deferActiveSwitch(unit) }
+                else { workspace.cancelRecovery("unit") }
+                try await settled()
+                workspace.scheduleRecovery("unit")
+                try await settled()
+                guard !exists("original-closed"), !exists("swapped"), !exists("sent-one"),
+                      workspace.activeCountdown.isEmpty else { throw LaunchError(message: "倒计时取消后仍然切号") }
+                print("PASS active switch honours wait or cancellation without closing the desktop")
+                return
+            }
+            if exists("finished-before-quit") {
+                try await settled()
+                guard exists("verified-idle"), !exists("original-closed"), !exists("swapped"),
+                      !exists("sent-one") else { throw LaunchError(message: "倒计时后没有重新检查活动轮次") }
+                print("PASS completed task during countdown prevents close")
+                return
+            }
+            try await awaitState("未重开桌面") { exists("start-desktop") }
+            guard exists("swapped"), !exists("sent-one"), !exists("sent-two") else {
+                throw LaunchError(message: "桌面核验前发送了指令")
+            }
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.activates = false
+            let window = try await NSWorkspace.shared.openApplication(at: fixture, configuration: config)
+            guard window.bundleIdentifier?.hasPrefix("io.github.saksk-it.CodexDock.windowtest.") == true,
+                  window.bundleURL?.standardizedFileURL == fixture.standardizedFileURL else {
+                throw LaunchError(message: "测试窗口归属异常")
+            }
+            app = window
+            try Data(String(window.processIdentifier).utf8).write(to: home.appendingPathComponent("window-pid"), options: .atomic)
+            if exists("offline") {
+                try await settled()
+                guard !exists("sent-one"), try RecoveryBatch.read("unit").first?.pending.count == 2 else {
+                    throw LaunchError(message: "重连前队列丢失")
+                }
+                workspace.recoveryDelays["unit"]?.cancel()
+                if flags.contains("--legacy-inspection") {
+                    var history = try RecoveryBatch.read("unit")
+                    var old = history[0]
+                    old.entries[0].transition(to: .checking)
+                    old.entries[0].transition(to: .uncertain)
+                    old.entries[0].detail = "原会话或项目已变化，请在原桌面核对"
+                    old.blockedBy = "dispatch_unconfirmed"
+                    var lost = old
+                    lost.entries[0].detail = "连接中断"
+                    var attempted = old
+                    attempted.entries[0].attempted = true
+                    var sent = old
+                    sent.entries[0].transition(to: .sent)
+                    sent.entries[0].transition(to: .uncertain)
+                    sent.entries[0].attempted = nil
+                    var cancelled = old
+                    cancelled.abandoned = true
+                    var manual = old
+                    manual.intent?.automaticBinding = false
+                    guard !lost.reopenInspectionOnly(), !attempted.reopenInspectionOnly(), !sent.reopenInspectionOnly(),
+                          !cancelled.reopenInspectionOnly(), !manual.reopenInspectionOnly() else {
+                        throw LaunchError(message: "不应再检查已派发、结果不明或撤销的任务")
+                    }
+                    history[0] = old
+                    try RecoveryBatch.write(history, for: "unit")
+                }
+                try fm.removeItem(at: home.appendingPathComponent("offline"))
+                workspace = Workspace()
+                workspace.refresh = RefreshPlan(preferences: prefs)
+                workspace.state = try Runtime.read()
+                workspace.scheduleRecovery("unit")
+            }
+            try mark("complete")
+            try await settled()
+            if exists("policy-change") {
+                guard let blocked = try RecoveryBatch.read("unit").first, blocked.pending.count == 2,
+                      !blocked.unconfirmed, blocked.blockedBy == "policy_changed",
+                      !exists("sent-one"), !exists("sent-two") else {
+                    throw LaunchError(message: "发送前权限核验失败应保留原队列")
+                }
+                try fm.removeItem(at: home.appendingPathComponent("policy-change"))
+                workspace.scheduleRecovery("unit")
+                try await settled()
+            }
+            guard let batch = try RecoveryBatch.read("unit").first else { throw LaunchError(message: "缺失切号记录") }
+            guard exists("sent-one") != resumed, exists("sent-two"),
+                  batch.switched, batch.completed == (resumed ? 1 : 2), batch.intent == nil,
+                  batch.entries.first?.progressed == (resumed ? true : nil),
+                  workspace.activeCountdown.isEmpty, workspace.jobs.isEmpty else {
+                throw LaunchError(message: "活动轮次或额度中断续跑不符 \(batch.summary)，已切号 \(batch.switched)，余下任务 \(workspace.jobs.count)，发送 \(exists("sent-one"))/\(exists("sent-two")) " + (workspace.recoveryStatus["unit"] ?? "-"))
+            }
+            guard try RecoveryPlan.load("unit")?.options.switchWhileRunning == !forced else {
+                throw LaunchError(message: "手动测试改变了自动切号设置")
+            }
+            let traces = try Journal.shared.recoverySnapshot().filter { $0["batch"] as? String == batch.id.uuidString }
+            guard traces.last?["runningAtSwitch"] as? Int == 1,
+                  (traces.last?["testSwitch"] as? Bool ?? false) == forced,
+                  traces.last?["attempted"] as? Int == (resumed ? 1 : 2) else {
+                throw LaunchError(message: "切号诊断未区分测试和真正尝试发送的轮次")
+            }
+            workspace.recoveryLog["unit"] = nil
+            workspace.scheduleRecovery("unit")
+            try await settled()
+            guard try RecoveryBatch.read("unit").first?.id == batch.id else { throw LaunchError(message: "重放了已完成批次") }
+            print("PASS active switch, forced=\(forced), natively resumed=\(resumed), reconnect=\(flags.contains("--restart"))")
+            return
         }
-        guard workspace.recoveryTasks["unit"] == nil, workspace.recoveryStatus["unit"]?.contains("其他任务仍在运行") == true,
-              !exists("verified-idle"), !exists("original-closed"), !exists("swapped"), !exists("start-desktop") else {
-            throw LaunchError(message: "其他项目运行时未保留原窗口")
-        }
-        guard workspace.accounts["unit"]?.skydive?.trial?.remaining == 82,
-              workspace.accounts["original"]?.skydive?.trial?.remaining == 82, workspace.refresh.due(unit) else {
-            throw LaunchError(message: "桌面检查覆盖了 Skydive 余额或推迟了完整刷新")
+        var parkedTest: UUID?
+        if CommandLine.arguments.contains("--stale-test") {
+            let desktop = try RecoveryDesktop(unit)
+            let original = try JSONDecoder().decode(Account.self, from: Runtime.call(["native-account", "unit"],
+                                                                                    input: JSONEncoder().encode(desktop)))
+            let old = RecoveryTarget(id: "old", cwd: home.path, project: "old-project", turn: "old-turn",
+                                     state: "running", sent: false, desktop: true, desktopContext: "old", policyContext: "old")
+            var test = RecoveryBatch(previous: "spare", incoming: "original", entries: [.init(target: old)])
+            test.started = Date().addingTimeInterval(-7200)
+            test.switched = true
+            test.testSwitch = true
+            test.intent = try RecoveryIntent(unit, bundle: fixture.path, plan: plan, account: original, desktop: desktop)
+            test.blockedBy = "confirmation_required"
+            test.result = "测试尚未派发"
+            var uncertain = test
+            uncertain.entries[0].transition(to: .uncertain)
+            try workspace.checkpoint("unit", uncertain)
+            await workspace.recordQuotaBeforeClose(unit, bundle: fixture.path)
+            guard try RecoveryBatch.read("unit").first?.unconfirmed == true else {
+                throw LaunchError(message: "旧测试发送结果不确定，禁止替换")
+            }
+            try workspace.checkpoint("unit", test)
+            workspace.recoveryDelay(unit, reason: "confirmation_required")
+            guard workspace.pausedDesktop["unit"] == nil else { throw LaunchError(message: "旧测试暂停了整个实例") }
+            try Data().write(to: home.appendingPathComponent("old-bridge"))
+            if CommandLine.arguments.contains("--before-close") {
+                await workspace.recordQuotaBeforeClose(unit, bundle: fixture.path)
+            } else {
+                workspace.scheduleRecovery("unit")
+                for _ in 0..<150 where workspace.recoveryTasks["unit"] != nil {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            let stored = try RecoveryBatch.read("unit")
+            guard stored.count == 2, let head = stored.first, head.id != test.id, head.testSwitch != true,
+                  head.pending.count == expectedCount, head.pending.allSatisfy({ $0.state == "quota" }),
+                  stored.last?.id == test.id, stored.last?.canParkTest == true,
+                  !exists("original-closed"), !exists("swapped"), !exists("sent-one") else {
+                throw LaunchError(message: "旧测试阻塞了新额度中断或修改了桌面")
+            }
+            workspace = Workspace()
+            workspace.state = try Runtime.read()
+            try workspace.loadRecoveryLog("unit")
+            workspace.restorePausedTest("unit", batch: test.id)
+            guard workspace.recoveryLog["unit"]?.first?.id == head.id,
+                  workspace.excludedRecoveryTurns("unit").contains(old.turn) else {
+                throw LaunchError(message: "旧测试覆盖了新队列或参与日常派发")
+            }
+            parkedTest = test.id
+            print("PASS pending test isolated from quota failure, old bridge, pre-close=\(CommandLine.arguments.contains("--before-close"))")
+        } else {
+            let busy = home.appendingPathComponent("other-running")
+            try Data().write(to: busy)
+            workspace.scheduleRecovery("unit")
+            for _ in 0..<100 where workspace.recoveryTasks["unit"] != nil {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard workspace.recoveryTasks["unit"] == nil, workspace.recoveryStatus["unit"]?.contains("其他任务仍在运行") == true,
+                  !exists("verified-idle"), !exists("original-closed"), !exists("swapped"), !exists("start-desktop") else {
+                throw LaunchError(message: "其他项目运行时未保留原窗口")
+            }
+            guard workspace.accounts["unit"]?.skydive?.trial?.remaining == 82,
+                  workspace.accounts["original"]?.skydive?.trial?.remaining == 82, workspace.refresh.due(unit) else {
+                throw LaunchError(message: "桌面检查覆盖了 Skydive 余额或推迟了完整刷新")
+            }
+            try fm.removeItem(at: busy)
         }
         prefs.set(0, forKey: "liveSeconds")
-        try fm.removeItem(at: busy)
+        let legacy = home.appendingPathComponent("old-bridge")
+        try Data().write(to: legacy)
+        func settle() async throws {
+            for _ in 0..<120 where workspace.recoveryTasks["unit"] != nil || workspace.busy {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard workspace.recoveryTasks["unit"] == nil else { throw LaunchError(message: "恢复状态未稳定") }
+        }
         workspace.scheduleRecovery("unit")
+        try await settle()
+        guard let prior = try RecoveryBatch.read("unit").first, prior.pending.count == expectedCount,
+              prior.blockedBy == "bridge_incompatible", !prior.switched, !exists("original-closed"),
+              !exists("swapped"), !exists("sent-one") else {
+            throw LaunchError(message: "旧版连接未保留队列或执行了修改 \(workspace.recoveryStatus["unit"] ?? "-")")
+        }
+        workspace.recoveryLog["unit"] = nil
+        try fm.removeItem(at: legacy)
+        func reload() throws {
+            workspace.recoveryDelays["unit"]?.cancel()
+            workspace = Workspace()
+            workspace.state = try Runtime.read()
+        }
+        if CommandLine.arguments.contains("--disabled") {
+            workspace.disableRecovery("unit")
+            guard try RecoveryBatch.read("unit").first?.abandoned == true else {
+                throw LaunchError(message: "关闭规则后仍有待续跑任务")
+            }
+            try RecoveryBatch.write([], for: "unit") // history rotation
+            try plan.save("unit")
+            try reload()
+            workspace.scheduleRecovery("unit")
+            try await settle()
+            guard !exists("swapped"), !exists("original-closed"), try RecoveryBatch.read("unit").isEmpty,
+                  workspace.cancelledTurns["unit"]?.count == expectedCount else {
+                throw LaunchError(message: "工作台重启后重新派发了已取消的轮次")
+            }
+            print("PASS disabled queue stays cancelled after restart and history rotation")
+            return
+        }
+        let outage = home.appendingPathComponent("offline")
+        if CommandLine.arguments.contains("--restart") { try Data().write(to: outage) }
+        let manual = CommandLine.arguments.contains("--manual")
+        if manual {
+            try Data().write(to: home.appendingPathComponent("swapped"))
+            try Data().write(to: home.appendingPathComponent("start-desktop"))
+        } else {
+            workspace.scheduleRecovery("unit")
+        }
         for _ in 0..<220 {
             if exists("start-desktop") || workspace.recoveryTasks["unit"] == nil { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -1084,6 +1427,69 @@ enum LayoutTest {
         }
         app = window
         try Data(String(window.processIdentifier).utf8).write(to: home.appendingPathComponent("window-pid"), options: .atomic)
+        if exists("offline") {
+            try await settle()
+            guard let interrupted = try RecoveryBatch.read("unit").first,
+                  interrupted.id == prior.id, interrupted.pending.count == expectedCount,
+                  interrupted.blockedBy == "desktop_not_ready", interrupted.switched,
+                  !exists("sent-one"), !exists("sent-two") else {
+                throw LaunchError(message: "桌面未就绪时丢失了待恢复队列")
+            }
+            try fm.removeItem(at: outage)
+            try reload()
+            let preflight = home.appendingPathComponent("preflight")
+            try Data().write(to: preflight)
+            workspace.scheduleRecovery("unit")
+            try await settle()
+            guard let retry = try RecoveryBatch.read("unit").first, retry.id == prior.id,
+                  retry.blockedBy == "dispatch_deferred", !retry.unconfirmed,
+                  retry.pending.count == expectedCount, !exists("sent-one"), !exists("sent-two") else {
+                throw LaunchError(message: "发送前查询超时被当作已发送")
+            }
+            try fm.removeItem(at: preflight)
+            try reload()
+            workspace.scheduleRecovery("unit")
+            print("PASS restarted manager reloads switched batch after desktop startup and preflight timeouts")
+        }
+        if manual {
+            workspace.state = try Runtime.read()
+            guard let bound = workspace.active.first else { throw LaunchError(message: "缺少切换后的实例") }
+            workspace.noteManualSwitch(bound)
+            workspace.recoveryLog["unit"] = nil
+            workspace.scheduleRecovery("unit")
+            try await settle()
+            guard workspace.recoveryLog["unit"]?.first?.blockedBy == "confirmation_required",
+                  !exists("sent-one"), !exists("sent-two") else { throw LaunchError(message: "未确认便发送") }
+            for flag in ["progressed", "claimed", "lose-receipt"] where CommandLine.arguments.contains("--" + flag) {
+                try Data().write(to: home.appendingPathComponent(flag))
+            }
+            workspace.confirmRecovery(unit, batch: prior.id)
+            guard workspace.recoveryTasks["unit"] == nil else {
+                throw LaunchError(message: "沿用了旧桌面的换号确认")
+            }
+            workspace.confirmRecovery(bound, batch: prior.id)
+            if exists("claimed") || exists("lose-receipt") {
+                try await settle()
+                try reload()
+                workspace.scheduleRecovery("unit", confirming: prior.id)
+                try await settle()
+                let restored = try RecoveryBatch.read("unit").first
+                guard restored?.blockedBy == "dispatch_unconfirmed", restored?.unconfirmed == true,
+                      restored?.id == prior.id, exists("sent-one") == exists("lose-receipt"), !exists("sent-two") else {
+                    throw LaunchError(message: "未确认的发送在重启后没有阻止重放")
+                }
+                print("PASS claimed turn or lost receipt blocks replay after restart")
+                return
+            }
+            if exists("progressed") && mode == .single {
+                try await settle()
+                let restored = try RecoveryBatch.read("unit")
+                guard restored.first?.entries.first?.progressed == true, restored.first?.intent == nil,
+                      !exists("sent-one"), !exists("sent-two") else { throw LaunchError(message: "重复发送了已有进展的轮次") }
+                print("PASS manual handoff skips a newer user turn")
+                return
+            }
+        }
         func running() -> Bool {
             exists("sent-one") && exists("sent-two") == (mode == .multi) &&
                 workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == expectedCount
@@ -1104,11 +1510,49 @@ enum LayoutTest {
         else { throw LaunchError(message: "换号后仍显示原账号的 Skydive 余额") }
         guard let batch = stored.first, batch.completed == expectedCount, batch.entries.count == expectedCount,
               batch.switched, batch.result != nil,
-              batch.entries.allSatisfy({ $0.steps?.map(\.phase) == [.checking, .sent, .accepted, .running, .done] }),
+              batch.entries.allSatisfy({ $0.attempted == true && $0.steps?.suffix(5).map(\.phase) == [.checking, .sent, .accepted, .running, .done] }),
               workspace.jobs.isEmpty, workspace.recoveryTasks.isEmpty, workspace.pendingLogWrites.isEmpty else {
             throw LaunchError(message: "并发恢复完成后仍占用实例或日志异常")
         }
-        print("PASS Swift \(mode.rawValue), verified original desktop, new binding, visible window and completed log")
+        guard batch.intent == nil, batch.id == prior.id else { throw LaunchError(message: "续跑丢失原批次标识") }
+        let events = try Journal.shared.recoverySnapshot().filter { $0["batch"] as? String == prior.id.uuidString }
+        guard events.contains(where: { $0["reason"] as? String == "quota_error_verified" }),
+              events.contains(where: { $0["reason"] as? String == "bridge_incompatible" }),
+              events.last?["stage"] as? String == "ended",
+              events.last?["attempted"] as? Int == expectedCount else {
+            throw LaunchError(message: "恢复诊断未关联原批次、额度错误和实际发送次数")
+        }
+        // A completed journal never supplies another pending queue.
+        workspace.recoveryLog["unit"] = nil
+        workspace.scheduleRecovery("unit")
+        try await settle()
+        guard try RecoveryBatch.read("unit").first?.id == prior.id, workspace.recoveryLog["unit"]?.first?.intent == nil
+        else { throw LaunchError(message: "完成后重新派发了旧队列") }
+        if let parkedTest {
+            guard stored.count == 2, stored.last?.id == parkedTest,
+                  stored.last?.intent?.automaticBinding == false, stored.last?.canParkTest == true else {
+                throw LaunchError(message: "重启后丢失暂停的测试或沿用过期授权")
+            }
+            for _ in 0..<9 {
+                var later = batch
+                later.id = UUID()
+                try workspace.checkpoint("unit", later)
+            }
+            let rotated = try RecoveryBatch.read("unit")
+            guard rotated.count == 8, rotated.last?.id == parkedTest,
+                  workspace.excludedRecoveryTurns("unit").contains("old-turn") else {
+                throw LaunchError(message: "历史轮换丢失待核对的测试")
+            }
+            workspace.restorePausedTest("unit", batch: parkedTest)
+            let restored = try RecoveryBatch.read("unit")
+            guard restored.first?.id == parkedTest, restored.first?.blockedBy == "confirmation_required",
+                  restored.dropFirst().first?.id == rotated.first?.id, restored.last?.completed == expectedCount,
+                  workspace.recoveryTasks["unit"] == nil, !exists("sent-old") else {
+                throw LaunchError(message: "取回旧测试时误发或覆盖新队列")
+            }
+            print("PASS quota handoff completed once and test history preserved across restart")
+        }
+        print("PASS Swift \(mode.rawValue), legacy bridge, \(manual ? "manual" : "automatic") switch, visible window and completed log")
     }
 
     static func verifyWindows() async throws {
@@ -1478,7 +1922,7 @@ enum LayoutTest {
             try await Task.sleep(for: .milliseconds(350))
             try capture(content, page: "test-runs")
             try await verifyWidths(workspace, in: window, item: a)
-            try await panel(AccessGuide(), page: "permissions", size: NSSize(width: 510, height: 510))
+            try await verifyAccessGuide()
             try await panel(UpdateSettings(workspace: workspace), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
             try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 500, height: 474))

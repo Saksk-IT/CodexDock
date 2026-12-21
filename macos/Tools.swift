@@ -386,7 +386,7 @@ struct ActivitiesView: View {
 
     private func diagnostics() {
         let panel = NSSavePanel()
-        panel.message = "包含最近 2,000 条操作的时间、状态、耗时和错误类别。已排除账号名称、路径、凭据及会话正文。"
+        panel.message = "包含最近 2,000 条操作及独立的 2,000 条恢复阶段、连接版本和错误类别。已排除账号名称、路径、凭据及会话正文。"
         panel.nameFieldStringValue = "CodexDock-diagnostics.json"
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -403,6 +403,7 @@ struct ActivitiesView: View {
         ]
         do {
             report["events"] = try Journal.shared.snapshot()
+            report["recovery"] = try Journal.shared.recoverySnapshot()
             try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
             Journal.shared.add("diagnostics")
         }

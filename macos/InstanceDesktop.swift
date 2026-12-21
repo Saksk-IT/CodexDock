@@ -41,7 +41,8 @@ struct DesktopClients: Decodable, Equatable {
     }
 
     @MainActor
-    func close(_ id: String, bundle: String, force: Bool, nativeQuit: Data? = nil) async throws {
+    @discardableResult
+    func close(_ id: String, bundle: String, force: Bool, nativeQuit: Data? = nil) async throws -> Bool {
         let latest = try await Self.inspect(id)
         guard includes(latest), nativeQuit == nil || (latest.desktop != nil && !force) else {
             throw LaunchError(message: "实例在确认后重新启动或退出，请重新选择。")
@@ -59,18 +60,24 @@ struct DesktopClients: Decodable, Equatable {
             try await Self.stop(companions, id: id, force: force)
             Journal.shared.add("skydive-close", profile: id)
         }
+        var recorded = false
         if let nativeQuit {
             // The helper checks the exact PID and start time, then uses the
             // desktop's own idle check and quit. Never signal it from here.
-            _ = try await Task.detached {
+            let data = try await Task.detached {
                 try Runtime.call(["quit-idle", id], input: nativeQuit, control: JobControl())
             }.value
+            struct CloseResult: Decodable { let closed: Bool; let recorded: Bool? }
+            let result = try JSONDecoder().decode(CloseResult.self, from: data)
+            guard result.closed else { throw DesktopTimeout() }
+            recorded = result.recorded == true
         } else if let main, !main.isTerminated {
             try await Self.stop([main], id: id, force: force)
         }
         guard try await Self.inspect(id).idle else {
             throw LaunchError(message: "实例出现新的桌面或 Skydive 进程，已停止操作。")
         }
+        return recorded
     }
 
     @MainActor

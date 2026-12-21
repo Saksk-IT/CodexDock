@@ -15,18 +15,26 @@ version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 archive="CodexDock-macos-arm64-$version.zip"
 distribution=false
+output=dist
+test_swift=
+test_rust=
 case "${1-}" in
     '') ;;
+    --recovery-test)
+        output=dist/recovery-test
+        test_swift="-D RECOVERY_TEST"
+        test_rust="--features recovery-test"
+        ;;
     --distribution)
         : "${MACOS_SIGN_IDENTITY:?Set a Developer ID Application identity}"
         : "${MACOS_NOTARY_PROFILE:?Set the notarytool keychain profile}"
         [[ "$MACOS_SIGN_IDENTITY" == "Developer ID Application: "* ]]
         distribution=true
         ;;
-    *) echo 'Usage: bash scripts/build-macos.sh [--distribution]' >&2; exit 1 ;;
+    *) echo 'Usage: bash scripts/build-macos.sh [--distribution | --recovery-test]' >&2; exit 1 ;;
 esac
 [[ $# -le 1 ]]
-mkdir -p dist "$CARGO_TARGET_DIR"
+mkdir -p "$output" "$CARGO_TARGET_DIR"
 stage=$(mktemp -d "$CARGO_TARGET_DIR/codexdock-mac.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 # The staging directory stays private. The app itself must work for any
@@ -38,9 +46,9 @@ mkdir -p "$contents"/{MacOS,Helpers,Resources} "$stage/CodexDock.iconset"
 
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/build/source"
 cargo build --locked --release --target "$target" -p codexdock-core --lib
-cargo build --locked --release --target "$target" --bin codexdock
+cargo build --locked --release --target "$target" --bin codexdock $test_rust
 install -m 755 "$CARGO_TARGET_DIR/$target/release/codexdock" "$contents/Helpers/codexdock"
-xcrun swiftc -parse-as-library -O -warnings-as-errors -target "arm64-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
+xcrun swiftc $test_swift -parse-as-library -O -warnings-as-errors -target "arm64-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
     -I crates/core/include "$CARGO_TARGET_DIR/$target/release/libcodexdock_core.a" -Xlinker -dead_strip \
     -file-prefix-map "$PWD=/build/source" macos/*.swift -o "$contents/MacOS/CodexDock"
 
@@ -49,6 +57,10 @@ xcrun swiftc -parse-as-library -O -warnings-as-errors -target "arm64-apple-macos
 xcrun strip -S "$contents/MacOS/CodexDock"
 
 cp macos/Info.plist "$contents/"
+if [[ -n "$test_swift" ]]; then
+    plutil -replace CFBundleIdentifier -string io.github.saksk-it.CodexDock.recoverytest "$contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string 'CodexDock 切号测试版' "$contents/Info.plist"
+fi
 for key in CFBundleVersion CFBundleShortVersionString; do
     plutil -replace "$key" -string "$version" "$contents/Info.plist"
 done
@@ -65,8 +77,12 @@ if $distribution; then
     sign=(--force --options runtime --sign "$MACOS_SIGN_IDENTITY" --timestamp)
 fi
 codesign "${sign[@]}" "$contents/Helpers/codexdock"
-codesign "${sign[@]}" "$app"
+codesign "${sign[@]}" --entitlements macos/CodexDock.entitlements "$app"
 codesign --verify --strict --deep "$app"
+# Only the UI may ask macOS to reopen the existing client window.
+codesign -d --entitlements - --xml "$app" 2>/dev/null | python3 -c '
+import plistlib, sys
+assert plistlib.loads(sys.stdin.buffer.read())["com.apple.security.automation.apple-events"] is True'
 if $distribution; then
     ditto -c -k --keepParent "$app" "$stage/submit.zip"
     bash scripts/test-macos.sh "$stage/submit.zip"
@@ -131,6 +147,6 @@ fi
 )
 for product in "$archive" "$disk"; do
     (cd "$stage" && shasum -a 256 "$product" | tee "$product.sha256")
-    mv -f "$stage/$product" "$stage/$product.sha256" dist/
+    mv -f "$stage/$product" "$stage/$product.sha256" "$output/"
 done
-(cd dist && shasum -a 256 -c "$archive.sha256" "$disk.sha256")
+(cd "$output" && shasum -a 256 -c "$archive.sha256" "$disk.sha256")
