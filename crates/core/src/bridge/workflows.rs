@@ -41,3 +41,34 @@ pub extern "C" fn cd_low_alert(raw: super::Observation, percent: f64) -> bool {
             None,
         )
 }
+
+use crate::recovery::{Decision, Review, Turn, SWITCH_COUNTDOWN};
+
+#[no_mangle]
+pub extern "C" fn cd_switch_countdown() -> u8 {
+    SWITCH_COUNTDOWN
+}
+
+/// # Safety
+/// `state` is a UTF-8 buffer borrowed for this call only.
+#[no_mangle]
+pub unsafe extern "C" fn cd_review(review: Review, state: *const u8, length: usize) -> Decision {
+    let turn = unsafe {
+        super::with_text(state, length, |value| match value {
+            "waiting" => Turn::Waiting,
+            "running" => Turn::Running,
+            "quota" => Turn::Quota,
+            "completed" => Turn::Completed,
+            "stopped" => Turn::Failed,
+            "previous" => Turn::Missing,
+            "interrupted" => Turn::Interrupted,
+            _ => Turn::Unknown,
+        })
+    }
+    .unwrap_or(Turn::Unknown);
+    // An unreadable activity can never imply permission to close the desktop.
+    if matches!(turn, Turn::Waiting | Turn::Unknown) {
+        return Review::default().decide(turn);
+    }
+    review.decide(turn)
+}

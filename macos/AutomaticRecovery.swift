@@ -223,7 +223,7 @@ extension Workspace {
             try RecoveryBatch.write(Array(log), for: id)
             recoveryLog[id] = Array(log)
             logged = true
-            for seconds in (1...8).reversed() {
+            for seconds in (1...SharedCore.switchCountdown).reversed() {
                 let verb = running.isEmpty ? "切换账号" : "暂停 \(running.count) 条任务并切换账号"
                 status("\(seconds) 秒后\(verb)，可取消本批")
                 try await Task.sleep(for: .seconds(1))

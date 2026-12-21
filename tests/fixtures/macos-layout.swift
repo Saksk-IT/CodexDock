@@ -797,7 +797,13 @@ enum LayoutTest {
         queue.finish(one.id)
         guard queue.take()?.id == two.id, queue.take() == nil else { throw LaunchError(message: "重复派发任务") }
         plan.policy?.allowInterrupt = true
-        guard try plan.checkActivity([active]).count == 1, (try? plan.checkActivity([waiting])) == nil else {
+        let sent = RecoveryTarget(id: active.id, cwd: active.cwd, project: active.project, turn: active.turn,
+                                  state: active.state, sent: true, desktop: true)
+        guard try plan.checkActivity([active]).count == 1, SharedCore.switchCountdown == 8,
+              (try? plan.checkActivity([waiting])) == nil, (try? plan.checkActivity([sent])) == nil,
+              (try? plan.checkActivity([row(9, "CLI", "running", desktop: false)])) == nil,
+              (try? plan.checkActivity([row(10, "Project B", "unknown")])) == nil,
+              (try? plan.checkActivity([row(11, "Project B", "future-state")])) == nil else {
             throw LaunchError(message: "可选暂停影响了等待交互会话")
         }
         plan.policy?.mode = .single

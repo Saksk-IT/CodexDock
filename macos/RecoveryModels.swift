@@ -170,25 +170,32 @@ struct RecoveryPlan: Codable {
         options.excluded.contains(row.cwd) || options.excluded.contains(row.project)
     }
 
+    private func decision(_ row: RecoveryTarget, cancelled: Bool = false) -> SharedCore.RecoveryDecision {
+        let scope = options
+        let selected = scope.discover ? row.desktop == true :
+            targets.contains { $0.id == row.id && $0.cwd == row.cwd && $0.project == row.project }
+        return SharedCore.review(row, selected: scope.mode.sends && selected, excluded: excludes(row),
+                                 cancelled: cancelled, canPause: scope.discover && scope.mode == .multi && scope.allowInterrupt)
+    }
+
     func pending(_ rows: [RecoveryTarget], skipping cancelled: Set<String> = []) -> [RecoveryTarget] {
-        guard options.mode.sends else { return [] }
-        let eligible = rows.filter { row in
-            guard row.canSend, !cancelled.contains(row.turn), !excludes(row) else { return false }
-            if options.discover { return row.desktop == true }
-            return targets.contains { $0.id == row.id && $0.cwd == row.cwd && $0.project == row.project }
-        }
+        let eligible = rows.filter { decision($0, cancelled: cancelled.contains($0.turn)) == .resume }
         return options.mode == .single ? Array(eligible.prefix(1)) : eligible
     }
 
     func checkActivity(_ rows: [RecoveryTarget]) throws -> [RecoveryTarget] {
-        guard !rows.contains(where: { $0.state == "waiting" || $0.state == "unknown" }) else {
-            throw LaunchError(message: "有会话等待审批、输入或核对，保留桌面窗口。")
+        var running = [RecoveryTarget]()
+        var blocked = false
+        for row in rows {
+            switch decision(row) {
+            case .needsAttention:
+                throw LaunchError(message: "有会话等待审批、输入或核对，保留桌面窗口。")
+            case .running: blocked = true
+            case .pause: running.append(row)
+            case .skip, .resume: break
+            }
         }
-        let running = rows.filter { $0.state == "running" }
-        guard running.isEmpty || (options.discover && options.mode == .multi && options.allowInterrupt &&
-            running.allSatisfy({ !excludes($0) && !$0.sent && $0.desktop == true })) else {
-            throw LaunchError(message: "其他任务仍在运行，结束后再检查。")
-        }
+        if blocked { throw LaunchError(message: "其他任务仍在运行，结束后再检查。") }
         return running
     }
 }
@@ -208,7 +215,8 @@ struct RecoveryQueue {
         rows = SharedCore.recoveryOrder(unique.map(\.project)).map { unique[$0] }
     }
     mutating func take() -> RecoveryTarget? {
-        guard let index = rows.firstIndex(where: { row in
+        guard SharedCore.canStart(busy: active.count, limit: limit, directoryBusy: false),
+              let index = rows.firstIndex(where: { row in
             SharedCore.canStart(busy: active.count, limit: limit, directoryBusy: serial && active.values.contains(row.project))
         }) else { return nil }
         let row = rows.remove(at: index)

@@ -1,4 +1,5 @@
 use super::*;
+use codexdock_core::recovery::{in_window, Decision, Review, Turn, SWITCH_COUNTDOWN};
 
 // A matching string is insufficient after a junction is retargeted, or after
 // a worktree has been removed and another checkout has taken its place.
@@ -112,15 +113,10 @@ pub(super) fn recompute(row: &mut Row, t: &Current, since: i64, empty: bool) -> 
     if !row.matches(t) {
         return Changed;
     }
-    use codexdock_core::recovery::Turn;
     match t.turn_state(empty) {
         Turn::Waiting => Approval,
         Turn::Running => Active,
-        Turn::Quota
-            if t.turn.is_some() && t.completed.is_some_and(|end| end >= since && end <= now()) =>
-        {
-            Quota
-        }
+        Turn::Quota if t.turn.is_some() && in_window(t.completed, since, now()) => Quota,
         Turn::Quota | Turn::Missing => Skip,
         Turn::Failed => Error,
         Turn::Completed => Finished,
@@ -205,33 +201,45 @@ impl Run {
             if t.active {
                 seen.insert(row.id);
             }
-            if self
-                .rule
-                .excluded_projects
-                .iter()
-                .any(|p| same_directory(Path::new(p), &row.dir))
-            {
-                if t.active {
-                    hold = Some("已排除的项目仍有任务运行")
+            let review = Review {
+                active: t.active,
+                selected: true, // local_rows already restricts this to the verified desktop
+                can_pause: self.rule.allow_interrupt,
+                excluded: self
+                    .rule
+                    .excluded_projects
+                    .iter()
+                    .any(|p| same_directory(Path::new(p), &row.dir)),
+                claimed: old.claimed(row.id, row.turn)
+                    || self
+                        .unit
+                        .last_recovery
+                        .as_ref()
+                        .is_some_and(|r| r.turn == row.turn && !r.turn.is_nil()),
+                ..Default::default()
+            };
+            let state = match row.stage {
+                Approval => Turn::Waiting,
+                Unknown | Changed => Turn::Unknown,
+                Active => Turn::Running,
+                Quota => Turn::Quota,
+                _ => Turn::Missing,
+            };
+            match review.decide(state) {
+                Decision::ActiveExcluded => {
+                    row.stage = Excluded;
+                    hold = Some("已排除的项目仍有任务运行");
                 }
-                row.stage = Excluded;
-            } else if old.claimed(row.id, row.turn)
-                || self
-                    .unit
-                    .last_recovery
-                    .as_ref()
-                    .is_some_and(|r| r.turn == row.turn && !r.turn.is_nil())
-            {
-                if t.active {
-                    hold = Some("已有续跑任务仍在执行")
+                Decision::ActiveClaimed => {
+                    row.stage = Claimed;
+                    hold = Some("已有续跑任务仍在执行");
                 }
-                row.stage = Claimed;
-            }
-            match row.stage {
-                Approval => hold = Some("等待原生审批或用户输入"),
-                Unknown | Changed => hold = Some("会话状态不明，暂缓换号"),
-                Active if !self.rule.allow_interrupt => hold = Some("仍有任务运行，结束后再检查"),
-                _ => {}
+                Decision::Excluded => row.stage = Excluded,
+                Decision::Claimed => row.stage = Claimed,
+                Decision::Approval => hold = Some("等待原生审批或用户输入"),
+                Decision::Unknown => hold = Some("会话状态不明，暂缓换号"),
+                Decision::Running => hold = Some("仍有任务运行，结束后再检查"),
+                Decision::Resume | Decision::Pause | Decision::Skip => {}
             }
         }
         if snapshot.values().any(|t| t.active && !seen.contains(&t.id)) {
@@ -397,10 +405,11 @@ impl Run {
             recovery!(
                 self.trace,
                 "wait",
-                "批次 {} · 允许中断，开始 8 秒倒计时",
-                plan.batch
+                "批次 {} · 允许中断，开始 {} 秒倒计时",
+                plan.batch,
+                u32::from(SWITCH_COUNTDOWN)
             );
-            for seconds in (1..=8).rev() {
+            for seconds in (1..=SWITCH_COUNTDOWN).rev() {
                 {
                     let mut v = self.view.lock().unwrap();
                     v.countdown = seconds;

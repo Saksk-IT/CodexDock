@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 pub const DEFAULT_PARALLEL: u8 = 5;
+pub const SWITCH_COUNTDOWN: u8 = 8;
 pub const MAX_PARALLEL: u8 = 10;
 
 pub fn parallel(requested: u8) -> u8 {
@@ -88,6 +89,68 @@ pub fn inspect(
         Some("cancelled" | "canceled") => Turn::Cancelled,
         None if !has_turn => Turn::Missing,
         _ => Turn::Unknown,
+    }
+}
+
+/// A quota failure outside the observed launch cannot authorize a new send.
+pub fn in_window(ended: Option<i64>, started: i64, now: i64) -> bool {
+    ended.is_some_and(|at| (started..=now).contains(&at))
+}
+
+/// Evidence for one native session at the time of inspection. Callers still
+/// recheck the actual directory, current turn, ownership and policy at dispatch.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct Review {
+    pub active: bool,
+    pub excluded: bool,
+    pub claimed: bool,
+    pub selected: bool,
+    pub cancelled: bool,
+    pub can_pause: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub enum Decision {
+    Skip,
+    Resume,
+    Pause,
+    Approval,
+    Unknown,
+    Running,
+    Excluded,
+    Claimed,
+    ActiveExcluded,
+    ActiveClaimed,
+}
+
+impl Review {
+    pub fn decide(self, turn: Turn) -> Decision {
+        let busy = self.active || matches!(turn, Turn::Running | Turn::Waiting);
+        if self.excluded {
+            return if busy {
+                Decision::ActiveExcluded
+            } else {
+                Decision::Excluded
+            };
+        }
+        if self.claimed {
+            return if busy {
+                Decision::ActiveClaimed
+            } else {
+                Decision::Claimed
+            };
+        }
+        match turn {
+            Turn::Waiting => Decision::Approval,
+            Turn::Unknown => Decision::Unknown,
+            Turn::Running if self.can_pause && self.selected && !self.cancelled => Decision::Pause,
+            Turn::Running => Decision::Running,
+            _ if self.active => Decision::Unknown,
+            Turn::Quota if self.selected && !self.cancelled => Decision::Resume,
+            _ => Decision::Skip,
+        }
     }
 }
 

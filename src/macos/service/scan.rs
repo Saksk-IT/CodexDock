@@ -101,9 +101,11 @@ impl Client {
                         value["state"] = json!("waiting");
                     }
                     if value["state"] == "quota"
-                        && !value["ended"].as_i64().is_some_and(|end| {
-                            end >= start && end <= chrono::Utc::now().timestamp()
-                        })
+                        && !codexdock_core::recovery::in_window(
+                            value["ended"].as_i64(),
+                            start,
+                            chrono::Utc::now().timestamp(),
+                        )
                     {
                         value["state"] = json!("previous");
                     }
