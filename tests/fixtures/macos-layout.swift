@@ -999,8 +999,8 @@ enum LayoutTest {
               RecoveryBatch.Phase.done.onClose(interruptedAfterSwitch: true) == .done
         else { throw LaunchError(message: "恢复进度或中断保护异常") }
         print("PASS shared session filters, mixed progress counts and interrupted dispatch")
-        let project = RecoveryLogFilter(item: item, directory: one.cwd)
-        let thread = RecoveryLogFilter(item: item, thread: one.id)
+        let project = RecoveryLogFilter(directory: one.cwd)
+        let thread = RecoveryLogFilter(thread: one.id)
         guard project.entries(in: batch).map(\.id) == [one.id, two.id],
               thread.entries(in: batch).map(\.id) == [one.id] else { throw LaunchError(message: "恢复日志过滤异常") }
         batch.entries[0].steps = [.init(phase: .accepted, date: Date().addingTimeInterval(-30)),
@@ -1016,12 +1016,94 @@ enum LayoutTest {
         guard var view = window.contentView else { throw LaunchError(message: "缺少恢复页") }
         while let parent = view.superview { view = parent }
         try capture(view, page: "recovery-progress")
-        try await panel(RecoveryInspector(workspace: workspace, report: RecoveryReport(items: [item], history: true)),
-                        page: "recovery-log", size: NSSize(width: 662, height: 510))
-        try await panel(RecoveryTimeline(workspace: workspace, scope: project), page: "recovery-project",
-                        size: NSSize(width: 570, height: 460))
+        try await verifyRecoveryBoard(item, plan: plan, original: batch, stopped: outcomes, restored: read[0])
         workspace.selection = "overview"
         print("PASS recovery rules, inheritance, exclusions, approval guards, fairness, concurrency and interrupted log")
+    }
+
+    static func verifyRecoveryBoard(_ item: Instance, plan: RecoveryPlan, original: RecoveryBatch,
+                                    stopped: RecoveryBatch, restored: RecoveryBatch) async throws {
+        let model = Workspace()
+        let others = ["接口开发", "单会话恢复", "文档"].enumerated().map { i, name in
+            Instance(id: "unit-\(i)", name: name, project: nil, home: "/example", workdir: "/example",
+                     pid: 221, options: Options(), hasLogin: true, accountId: "acct-\(i)",
+                     email: "demo-\(i)@example.invalid", binding: "fixture", started: 100)
+        }
+        let items = [item] + others
+        model.state = Snapshot(instances: items, desktop: "/example", desktopError: nil,
+                               cli: "/example/cli", cliError: nil, models: [], efforts: [])
+        let account = Account(email: "layout@example.invalid", plan: nil, workspace: nil,
+                              updated: Date().timeIntervalSince1970, limits: nil, warning: nil,
+                              message: nil, reply: nil, daily: nil, binding: "fixture", loginKey: "fixture")
+        var delayed = RecoveryBatch(previous: "second", incoming: "first", entries: [
+            original.entries[0], .init(target: original.entries[1].target, phase: .done),
+            .init(target: original.entries[2].target, detail: "连接原会话超时，未发送。")
+        ], result: "连接原会话超时，未发送。", switched: true)
+        delayed.intent = try RecoveryIntent(item, bundle: "/example", plan: plan, account: account,
+                                            desktop: RecoveryDesktop(item))
+        delayed.intent?.automaticBinding = true
+        delayed.blockedBy = "dispatch_deferred"
+        var running = RecoveryBatch(previous: "previous", incoming: "acct-0", entries: [
+            original.entries[0], .init(target: original.entries[1].target, phase: .checking),
+            .init(target: original.entries[2].target)
+        ], switched: true)
+        var finished = RecoveryBatch(previous: "previous", incoming: "acct-1", entries: [original.entries[0]],
+                                     result: "本轮完成", switched: true)
+        let paused = RecoveryDisplay.batch(delayed, live: false)
+        var attempted = delayed
+        attempted.entries[2].attempted = true
+        var missingReceipt = delayed
+        missingReceipt.blockedBy = "dispatch_unconfirmed"
+        guard paused.tone == .failure, paused.count.hasPrefix("2 / 3"), paused.detail.contains("超时"),
+              paused.detail.contains("切号成功"), delayed.retryCount == 1, attempted.retryCount == 0,
+              missingReceipt.retryCount == 0, restored.retryCount == 0,
+              RecoveryDisplay.batch(attempted, live: false).title == "待核对",
+              RecoveryDisplay.batch(restored, live: false).title == "待核对",
+              RecoveryDisplay.batch(stopped, live: false).tone == .failure,
+              RecoveryDisplay.batch(running, live: true).tone == .working,
+              RecoveryDisplay.batch(finished, live: false).tone == .success,
+              RecoveryDisplay.entry(restored.entries[1]).detail == "不重发",
+              RecoveryDisplay.entry(delayed.entries[2]).detail == "未发送",
+              RecoveryDisplay.entry(finished.entries[0]).detail == "已发送 1 次"
+        else { throw LaunchError(message: "切号、执行、回执和未发送的显示状态不正确") }
+        var totals = RecoveryDisplay.Counts()
+        for batch in [delayed, running, finished] { totals.add(batch) }
+        guard totals.total == 7, totals.pending == 2, totals.resumed == 4,
+              totals.failed == 1, totals.uncertain == 0 else { throw LaunchError(message: "多实例会话统计出错") }
+        let aborted = RecoveryBatch(previous: "previous", incoming: "first",
+                                    entries: [.init(target: original.entries[2].target, phase: .cancelled)],
+                                    result: "原桌面连接失败，未发送。")
+        model.activities = [Activity(name: item.name, title: "自动换号续跑", message: aborted.result!,
+                                     failed: true, runID: aborted.id)]
+        let failed = RecoveryDisplay.batch(aborted, live: false, dispatchFailed: model.dispatchFailed(aborted))
+        model.activities[0].wasCancelled = true
+        guard failed.tone == .failure, failed.detail.contains("连接失败"),
+              RecoveryDisplay.batch(aborted, live: false, dispatchFailed: model.dispatchFailed(aborted)).title == "已停止"
+        else { throw LaunchError(message: "失败和主动停止未分开显示") }
+        model.recoveryLog = [item.id: [delayed, restored], others[0].id: [running], others[1].id: [finished]]
+        model.recoveryTasks[others[0].id] = Task {}
+        defer { model.recoveryTasks.removeAll() }
+        for width in [530, 770] {
+            try await panel(RecoveryHub(workspace: model), page: "recovery-multi-\(width)",
+                            size: NSSize(width: width, height: 695))
+            for row in items {
+                guard let bounds = frames["recovery-row-" + row.id], bounds.minX >= 20, bounds.maxX <= CGFloat(width) - 20,
+                      bounds.height > 38, bounds.maxY <= 695 else { throw LaunchError(message: "多实例恢复行未显示或截断 \(width) \(row.id)") }
+            }
+        }
+        try await panel(ScrollView { RecoveryHistory(workspace: model, items: items) }, page: "recovery-log",
+                        size: NSSize(width: 535, height: 280))
+        try await panel(ScrollView { RecoverySettings(workspace: model, item: item, selected: [], onClose: {}) },
+                        page: "recovery-inline", size: NSSize(width: 535, height: 720))
+        running.entries[1].transition(to: .sent)
+        guard RecoveryDisplay.entry(running.entries[1]).title == "等待回执" else {
+            throw LaunchError(message: "提交后未确认被误认为成功")
+        }
+        finished.entries[0].progressed = true
+        guard RecoveryDisplay.batch(finished, live: false).tone == .neutral else {
+            throw LaunchError(message: "跳过的任务被误认为恢复成功")
+        }
+        print("PASS recovery board, four instances, original receipt, retry scope and old logs")
     }
 
     static func verifyWidths(_ workspace: Workspace, in window: NSWindow, item: Instance) async throws {

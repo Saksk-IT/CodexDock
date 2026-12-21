@@ -5,6 +5,7 @@ struct RecoverySettings: View {
     let item: Instance
     let selected: [Session]
     var global = false
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var original: RecoveryPlan?
     @State private var policy = RecoveryPolicy()
@@ -28,70 +29,92 @@ struct RecoverySettings: View {
     }
     private var marked: [Instance] { pool.filter { backups.contains($0.id) } }
 
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     var body: some View {
+        if onClose != nil {
+            editor.padding(14).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+        } else {
+            editor.padding(20).frame(width: 570, height: 620).interactiveDismissDisabled(checking)
+        }
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(global ? "全局恢复规则" : "实例恢复规则").font(.title2.bold())
+                Text(global ? "全局恢复规则" : "实例恢复规则").font(.headline)
                 if !global { Text(item.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                 Spacer()
                 if !global && RecoveryPlan.override(item.id) {
-                    Button("改用全局设置") { workspace.disableRecovery(item.id, inherit: true); dismiss() }
+                    Button("改用全局设置") { workspace.disableRecovery(item.id, inherit: true); close() }
                 }
             }
             Picker("恢复模式", selection: $policy.mode) {
                 ForEach(RecoveryMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
             }.pickerStyle(.segmented).labelsHidden()
-            Form {
-                Section {
-                    Text(description).fixedSize(horizontal: false, vertical: true)
-                    if policy.mode != .off {
-                        Stepper("5 小时剩余 ≤ \(short)%", value: $short, in: 0...90)
-                        Stepper("本周剩余 ≤ \(week)%", value: $week, in: 0...90)
-                    }
-                }
-                if policy.mode.sends {
-                    sessions
-                    accounts
-                    Section("续跑指令") {
-                        TextField("续跑指令", text: $prompt, axis: .vertical).lineLimit(2...6)
-                        HStack {
-                            Button("恢复默认") { prompt = RecoveryPlan.standardPrompt }
-                            Spacer()
-                            Button(copied ? "已复制" : "复制指令") {
-                                NSPasteboard.general.clearContents()
-                                copied = NSPasteboard.general.setString(prompt, forType: .string)
-                            }
-                        }
-                    }
-                }
-            }.formStyle(.grouped)
-            if policy.mode.sends {
-                Toggle("允许\(global ? "所有沿用规则的实例" : "此实例")换号并发送指令。新账号可访问原会话和项目文件，任务会消耗额度。", isOn: $approved)
-                    .fixedSize(horizontal: false, vertical: true)
+            if onClose != nil {
+                VStack(alignment: .leading, spacing: 9) { fields }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Form { fields }.formStyle(.grouped)
             }
-            if let message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                if RecoveryPlan.enabled(scope) {
-                    Button(global ? "关闭全局规则" : "停用自动恢复", role: .destructive) {
-                        workspace.disableRecovery(scope); dismiss()
-                    }
-                }
-                Spacer()
-                if checking { ProgressView().controlSize(.small) }
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                if policy.mode.sends && !global { Button("仅检查") { validate(save: false) }.disabled(blocked) }
-                Button("保存") { validate(save: true) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(blocked || (policy.mode.sends && (!approved || (!policy.automaticPool && marked.isEmpty))))
-            }
+            footer
         }
-        .padding(20).frame(width: 570, height: 620)
-        .disabled(checking).interactiveDismissDisabled(checking)
+        .disabled(checking)
         .onAppear { load() }
         .onChange(of: policy) { approved = false; message = nil }
         .onChange(of: short) { approved = false }
         .onChange(of: week) { approved = false }
         .onChange(of: prompt) { copied = false; approved = false }
+    }
+
+    @ViewBuilder private var fields: some View {
+        Section {
+            Text(description).fixedSize(horizontal: false, vertical: true)
+            if policy.mode != .off {
+                Stepper("5 小时剩余 ≤ \(short)%", value: $short, in: 0...90)
+                Stepper("本周剩余 ≤ \(week)%", value: $week, in: 0...90)
+            }
+        }
+        if policy.mode.sends {
+            sessions
+            accounts
+            Section("续跑指令") {
+                TextField("续跑指令", text: $prompt, axis: .vertical).lineLimit(2...6)
+                HStack {
+                    Button("恢复默认") { prompt = RecoveryPlan.standardPrompt }
+                    Spacer()
+                    Button(copied ? "已复制" : "复制指令") {
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(prompt, forType: .string)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if policy.mode.sends {
+            Toggle("允许\(global ? "所有沿用规则的实例" : "此实例")换号并发送指令。新账号可访问原会话和项目文件，任务会消耗额度。", isOn: $approved)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        HStack {
+            if RecoveryPlan.enabled(scope) {
+                Button(global ? "关闭全局规则" : "停用自动恢复", role: .destructive) {
+                    workspace.disableRecovery(scope); close()
+                }
+            }
+            Spacer()
+            if checking { ProgressView().controlSize(.small) }
+            Button("取消") { close() }.keyboardShortcut(.cancelAction)
+            if policy.mode.sends && !global { Button("仅检查") { validate(save: false) }.disabled(blocked) }
+            Button("保存") { validate(save: true) }
+                .buttonStyle(.borderedProminent)
+                .disabled(blocked || (policy.mode.sends && (!approved || (!policy.automaticPool && marked.isEmpty))))
+        }
     }
 
     private var description: String {
@@ -201,7 +224,7 @@ struct RecoverySettings: View {
     }
 
     private func validate(save: Bool) {
-        if policy.mode == .off { workspace.disableRecovery(scope); dismiss(); return }
+        if policy.mode == .off { workspace.disableRecovery(scope); close(); return }
         checking = true
         message = nil
         Task {
@@ -249,7 +272,7 @@ struct RecoverySettings: View {
                                         prompt: text, quitDesktop: true, policy: saved)
                 try plan.save(scope)
                 workspace.recoveryChanged(scope)
-                dismiss()
+                close()
             } catch { message = error.localizedDescription }
         }
     }

@@ -141,6 +141,10 @@ final class Journal: @unchecked Sendable {
         }
     }
 
+    func recoveryEvents(for id: UUID) -> [RecoveryEvent] {
+        queue.sync { recovery.filter { $0.batch == id } }
+    }
+
     func recoverySnapshot() throws -> [[String: Any]] {
         let entries = queue.sync { recovery }
         let encoder = JSONEncoder()

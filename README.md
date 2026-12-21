@@ -2,7 +2,7 @@
 
 CodexDock 是一款本地多实例工作台，支持 Windows x64 和 [Apple Silicon Mac](docs/macOS.md)。你可以为不同项目分别启动 Codex 桌面版或 CLI，集中管理账号、查看额度，在切换账号后继续原来的会话。Mac 版还可以从独立实例启动 ChatGPT。
 
-[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.17) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.15) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.18) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.15) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
@@ -30,11 +30,11 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 - **关闭窗口后继续运行**　点红色关闭按钮或按 **⌘W**，定时刷新和自动恢复会按设置继续运行。点程序坞图标或在菜单栏选择 **显示工作台** 可重新打开，按 **⌘Q** 完全退出。
 - **代理管理 ⌘2** 可分别配置客户端和后台任务的代理，在「内核与节点」安装 Mihomo 和导入节点。
 - **任务记录 ⌘3** 可在「汇总查看」并排对照绘图、标记账号和查看最近标记时间。
-- **会话总览 ⌘4** 可跨实例查找会话，在终端恢复选中的项目。**会话恢复 ⌘5** 支持提醒、单会话恢复和跨项目并行恢复，自动恢复默认关闭。
+- **会话总览 ⌘4** 可跨实例查找会话，在终端恢复选中的项目。**会话恢复 ⌘5** 集中显示各实例的恢复进度、失败原因和待核对的会话。支持提醒、单会话恢复和跨项目并行恢复，自动恢复默认关闭。
 
 手动换号前请保存工作。确认后若退出超时，工作台会强制关闭该实例的桌面版和关联的 Skydive。**账号与额度 → 授权** 支持内置登录页和系统浏览器。可在「本机资料」复制密码和动态验证码。资料以明文保存在当前 Mac 用户的应用数据目录，只有手动迁移旧资料时才会请求钥匙串。
 
-请从[Mac 发布页](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.17)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。0.5.17 起，Mac 独立检查签名清单，GitHub API 限流时也能检测更新。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
+请从[Mac 发布页](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.18)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。0.5.17 起，Mac 独立检查签名清单，GitHub API 限流时也能检测更新。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
 
 ## Windows 特色功能
 
