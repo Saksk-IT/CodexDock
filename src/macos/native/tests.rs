@@ -197,8 +197,97 @@ fn stale_login_other_project_other_thread_and_cli_are_never_sent() -> Result<()>
 }
 
 #[test]
+fn quota_error_is_pinned_to_the_reviewed_turn_before_quit() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.thread["status"] = json!({"type":"systemError"});
+    f.input["since"] = json!(1234);
+    f.input["beforeQuit"] = json!(true);
+    let scan = |req: Value| {
+        assert_eq!(req["op"], "scan");
+        assert_eq!(req["ids"], json!([f.thread["id"]]));
+        Ok(json!({"rows":[f.thread]}))
+    };
+    let reviewed = f.session(&scan).review()?;
+    assert_eq!(reviewed[0]["state"], "quota");
+    assert_ne!(reviewed[0]["turn"], f.thread["turn"]);
+    f.input["targets"] = reviewed;
+    let call = |req: Value| {
+        if req["op"] == "scan" {
+            assert_eq!(req["only"], true);
+            return scan(req);
+        }
+        assert_eq!(req["op"], "quit");
+        assert_eq!(
+            req["targets"],
+            json!([{
+                "id":f.thread["id"],"turn":"original","state":"failed","error":"usageLimitExceeded",
+                "cwd":f.thread["cwd"],"path":f.thread["path"],"project":"project","model":"test"
+            }])
+        );
+        Ok(json!({"quitting":true}))
+    };
+    f.session(&call).quit_idle()?;
+    for (reason, category) in [
+        ("active", "recovery_active"),
+        ("changed", "recovery_changed"),
+        ("unverified", "recovery_unverified"),
+        ("timeout", "timeout"),
+        ("unrecognized", "desktop_busy"),
+    ] {
+        let err = f
+            .session(&|req| {
+                if req["op"] == "scan" {
+                    return scan(req);
+                }
+                assert_eq!(req["op"], "quit");
+                Ok(json!({"busy":true,"reason":reason}))
+            })
+            .quit_idle()
+            .unwrap_err();
+        assert_eq!(
+            codexdock_core::diagnostics::journal_category(&err.to_string()),
+            category
+        );
+    }
+    assert!(!f.root.0.join(".dock-recovery").exists());
+    Ok(())
+}
+
+#[test]
+fn changed_or_claimed_quota_turn_cannot_authorize_quit() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.input["targets"] = json!([f.input]);
+    for patch in [
+        json!({"turn":"other"}),
+        json!({"project":"other"}),
+        json!({"local":false}),
+        json!({"error":"rateLimitExceeded"}),
+        json!({"state":"completed"}),
+        json!({"status":{"type":"systemError","activeFlags":["waitingOnApproval"]}}),
+    ] {
+        let mut row = f.thread.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let call = |req: Value| {
+            assert_eq!(req["op"], "scan");
+            Ok(json!({"rows":[row]}))
+        };
+        assert!(f.session(&call).quit_idle().is_err(), "{patch}");
+    }
+    automatic::mark(&marker_dir(&f.root.0)?, f.input["turn"].as_str().unwrap())?;
+    let call = |req: Value| {
+        assert_eq!(req["op"], "scan");
+        Ok(json!({"rows":[f.thread]}))
+    };
+    assert!(f.session(&call).quit_idle().is_err());
+    Ok(())
+}
+
+#[test]
 fn busy_or_unconfirmed_desktop_never_receives_an_interrupt_or_a_start() -> Result<()> {
     let mut f = Fixture::new()?;
+    f.input["targets"] = json!([f.input]);
     f.input["since"] = json!(1234);
     f.input["beforeQuit"] = json!(true);
     let mut row = f.thread.clone();

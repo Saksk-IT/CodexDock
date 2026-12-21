@@ -86,6 +86,11 @@ elif command == "quit-idle":
     data = request()
     assert all(data[k] == v for k, v in old_process.items()) and not closed.exists()
     assert data["binding"] == data["loginKey"] == "original" and (root / "verified-idle").is_file()
+    selected = ["one"] if (root / "single-mode").exists() else ["one", "two"]
+    assert data["targets"] == [
+        dict(id=key, cwd=str(root / key), project=str(root / key), turn="turn-" + key,
+             desktop=True, desktopContext="context-" + key) for key in selected
+    ]
     closed.touch()
     emit(dict(closed=True))
 elif command == "bind":

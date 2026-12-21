@@ -259,6 +259,7 @@ extension Workspace {
             originalDesktop.pin(&fields)
             fields["loginKey"] = first.loginKey
             fields["binding"] = a
+            fields["targets"] = final.map(\.verification)
             let quit = try JSONSerialization.data(withJSONObject: fields)
             desktopProgress[id] = .stopping
             try Task.checkCancellation()

@@ -11,11 +11,11 @@ const original = {
   ephemeral:false, modelProvider:'openai', model:'demo', status:{type:'notLoaded'}
 }
 const old = {id:'old',status:'failed',error:{codexErrorInfo:'usageLimitExceeded'}}
+const target = {id:original.id,cwd:original.cwd,path:original.path,project:original.projectId,model:original.model,
+  state:old.status,turn:old.id,error:old.error.codexErrorInfo}
 const request = {
   op:'start',platform:'macos',email:'demo@example.invalid',user:'user',workspace:'workspace',
-  id:original.id,cwd:original.cwd,path:original.path,project:original.projectId,model:original.model,
-  approval:'on-request',sandboxes:['workspacewrite'],state:old.status,turn:old.id,
-  error:old.error.codexErrorInfo,prompt:'continue'
+  ...target,approval:'on-request',sandboxes:['workspacewrite'],prompt:'continue'
 }
 
 async function scenario(change={}, opts={}) {
@@ -25,12 +25,16 @@ async function scenario(change={}, opts={}) {
   const opened=[]
   const manager = {
     async sendRequest(method, params) {
+      if (params?.threadId === 'other' && opts.other) {
+        assert.equal(method,'thread/read')
+        return {thread:{...original,id:'other',status:opts.other}}
+      }
       if (params?.threadId) assert.equal(params.threadId, original.id)
       switch(method) {
         case 'account/read': return {account:{type:'chatgpt',email:request.email,accountId:request.workspace},userId:request.user}
         case 'account/rateLimits/read':return {rateLimitsByLimitId:{codex:{available:true}},privateField:'unrelated'}
         case 'thread/loaded/list':
-          return {data:++lists > 1 && opts.newChat ? [original.id, 'other'] : [original.id]}
+          return {data:(++lists > 1 && opts.newChat) || opts.other ? [original.id, 'other'] : [original.id]}
         case 'thread/read':
           if (++reads === 2 && opts.race) latest = {id:'manual',status:'completed'}
           return {thread}
@@ -88,6 +92,39 @@ async function test(){
   assert.equal((await scenario({op:'quit'},idle)).quits,1)
   assert.equal((await scenario({op:'quit'},{...idle,newChat:true})).quits,0)
   assert.equal((await scenario({op:'quit',user:'other'},idle)).quits,0)
+  // A quota failure leaves the loaded desktop thread in systemError.
+  // Only the exact failed turn rechecked for this switch may clear that guard.
+  const quota = {thread:{status:{type:'systemError'}}}
+  const quit = {op:'quit',targets:[target]}
+  const observed = (await scenario({op:'scan',ids:[original.id]},quota)).reply.rows[0]
+  assert.equal(observed.active,false)
+  assert.equal(observed.status.type,'systemError')
+  assert.equal(observed.error,'usageLimitExceeded')
+  const switched = await scenario(quit,{...quota,other:{type:'idle'}})
+  assert.equal(switched.quits,1)
+  assert.equal(switched.stopped,0)
+  assert.equal(switched.started,0)
+  assert.equal((await scenario({},quota)).started,1)
+  assert.equal((await scenario({op:'quit'},quota)).quits,0)
+  assert.equal((await scenario({...quit,platform:undefined},quota)).quits,1)
+  assert.equal((await scenario({platform:undefined},quota)).started,0)
+  for(const opts of [
+    {...quota,other:{type:'active',activeFlags:[]}},
+    {...quota,other:{type:'systemError'}},
+    {...quota,other:{type:'notLoaded'}},
+    {...quota,newChat:true},
+    {...quota,thread:{...quota.thread,source:'cli'}},
+    {...quota,thread:{...quota.thread,projectId:'elsewhere'}},
+    {...quota,turn:{...old,id:'another'}},
+    {...quota,turn:{...old,status:'completed'}},
+    {...quota,turn:{...old,error:{codexErrorInfo:'rateLimitExceeded'}}},
+    {thread:{status:{type:'systemError',activeFlags:['waitingOnApproval']}}},
+    {thread:{status:{type:'idle',activeFlags:['waitingOnUserInput']}}},
+    {thread:{status:{type:'active',activeFlags:[]}}}
+  ])assert.equal((await scenario(quit,opts)).quits,0)
+  assert.equal((await scenario(quit)).quits,0)
+  assert.equal((await scenario({},{...quota,race:true})).started,0)
+  assert.equal((await scenario({},{thread:{status:{type:'systemError',activeFlags:['approval']}}})).started,0)
   for(const [change,opts] of [
     [{turn:'other'}],[{email:'other@example.invalid'}],[{workspace:'other'}],[{user:'other'}],
     [{cwd:'/project'}],[{path:'/other'}],[{project:'other'}],[{approval:'never'}],[{sandboxes:[]}],

@@ -79,6 +79,20 @@ const MAC_JOURNAL: Rules = &[
         &["通信路径", "通信端点", "通信仍有监听"],
     ),
     ("permission", &["权限", "无权", "不允许", "permission"]),
+    (
+        "recovery_active",
+        &[
+            "其他任务仍在运行",
+            "其他桌面任务仍在运行",
+            "正在运行或等待交互",
+            "有会话正在执行或等待交互",
+        ],
+    ),
+    (
+        "recovery_changed",
+        &["退出前会话或轮次已变化", "倒计时期间任务已变化"],
+    ),
+    ("recovery_unverified", &["无法确认所有会话已空闲"]),
     ("operation_busy", &["后台操作", "正在执行", "排队中"]),
     ("http_502", &["502"]),
     ("http_429", &["429"]),
@@ -141,6 +155,14 @@ fn diagnostic_codes_are_fixed_and_keep_legacy_priorities() {
         "desktop_pid_alive"
     );
     assert_eq!(journal_category("HTTP 429 授权"), "http_429");
+    assert_eq!(
+        journal_category("其他任务仍在运行，结束后再检查。"),
+        "recovery_active"
+    );
+    assert_eq!(
+        journal_category("原桌面仍有任务或状态不明，已暂缓换号"),
+        "desktop_busy"
+    );
     for &(code, _) in MAC_JOURNAL {
         assert!(known_journal_reason(code));
     }

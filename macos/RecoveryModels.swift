@@ -93,6 +93,13 @@ struct RecoveryTarget: Codable, Identifiable {
 
     var canSend: Bool { SharedCore.review(self, selected: true, excluded: false, cancelled: false) == .resume }
     var selection: [String: String] { ["id": id, "cwd": cwd] }
+    // Both quit and dispatch must refer to the same reviewed desktop turn.
+    var verification: [String: Any] {
+        var fields: [String: Any] = ["id": id, "cwd": cwd, "project": project, "turn": turn]
+        fields["desktop"] = desktop
+        fields["desktopContext"] = desktopContext
+        return fields
+    }
     var session: Session {
         Session(id: id, title: title ?? String(id.prefix(8)), cwd: cwd, status: nil, updated: updated)
     }

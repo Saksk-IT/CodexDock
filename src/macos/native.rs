@@ -9,7 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Write},
     path::Path,
     thread,
@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 const CHANGED: &str = "原会话或项目已变化，请在原桌面核对";
 const UNCONFIRMED: &str = "未确认原桌面已接收本轮，已停止派发。请在原会话核对，不会自动重发。";
+const RECENT_LIMIT: usize = 500;
 
 fn marker_dir(home: &Path) -> Result<std::path::PathBuf> {
     let path = home.join(".dock-recovery");
@@ -52,7 +53,10 @@ fn recent(home: &Path, since: i64) -> Result<Vec<Uuid>> {
     for id in query.query_map([since], |r| r.get::<_, String>(0))? {
         ids.push(Uuid::parse_str(&id?)?);
     }
-    ensure!(ids.len() <= 500, "本次启动后会话超过 500 条，请手动核对");
+    ensure!(
+        ids.len() <= RECENT_LIMIT,
+        "本次启动后会话超过 500 条，请手动核对"
+    );
     Ok(ids)
 }
 
@@ -234,21 +238,58 @@ impl Session<'_> {
         )
     }
 
+    // Resolve the opaque turn stamp only on the original desktop. A thread
+    // error alone never authorizes closing the window or starting a turn.
+    fn verified_turn(&self, id: Uuid, target: &Value, raw: &Value) -> Result<Value> {
+        let cwd = Path::new(target["cwd"].as_str().context(CHANGED)?);
+        let current = inspect(self.home, id, raw, cwd)?;
+        ensure!(
+            target["desktopContext"] == current["desktopContext"],
+            CHANGED
+        );
+        automatic::verify(target, &current)?;
+        Ok(
+            json!({"id":id,"turn":raw["turn"],"state":raw["state"],"error":raw["error"],
+            "cwd":cwd,"path":raw["path"],"project":raw["project"],"model":raw["model"]}),
+        )
+    }
+
     fn quit_idle(&self) -> Result<()> {
         self.verify_binding()?;
         (self.control)()?;
-        let reply = self.rpc(json!({"op":"quit"}))?;
-        ensure!(
-            reply["quitting"] == true,
-            "原桌面仍有任务或状态不明，已暂缓换号"
-        );
+        let selected = self.input["targets"]
+            .as_array()
+            .filter(|rows| (1..=RECENT_LIMIT).contains(&rows.len()))
+            .context(CHANGED)?;
+        let mut expected = HashMap::new();
+        for target in selected {
+            let id = Uuid::parse_str(target["id"].as_str().context(CHANGED)?)?;
+            ensure!(expected.insert(id, target).is_none(), CHANGED);
+        }
+        let ids: Vec<_> = expected.keys().copied().collect();
+        let mut targets = Vec::with_capacity(ids.len());
+        for raw in self.scan(&ids, true)? {
+            let id = Uuid::parse_str(raw["id"].as_str().context(CHANGED)?)?;
+            targets.push(self.verified_turn(id, expected.get(&id).context(CHANGED)?, &raw)?);
+        }
+        self.verify_binding()?;
+        (self.control)()?;
+        let reply = self.rpc(json!({"op":"quit","targets":targets}))?;
+        if reply["quitting"] != true {
+            bail!(match reply["reason"].as_str() {
+                Some("active") => "有会话正在执行或等待交互，已暂缓换号",
+                Some("changed") => "退出前会话或轮次已变化，已暂缓换号",
+                Some("unverified") => "无法确认所有会话已空闲，已暂缓换号",
+                Some("timeout") => "退出前检查会话超时，已暂缓换号",
+                _ => "原桌面仍有任务或状态不明，已暂缓换号",
+            });
+        }
         Ok(())
     }
 
     fn act(&self, mut report: impl FnMut(&str) -> Result<()>) -> Result<Value> {
         let input = self.input;
         let id = Uuid::parse_str(input["id"].as_str().context("缺少会话")?)?;
-        let cwd = Path::new(input["cwd"].as_str().context("缺少项目")?);
         ensure!(input["desktop"] == true, "自动恢复仅支持原桌面会话");
         let _thread = switch::thread_lock(self.home, id)?;
         (self.control)()?;
@@ -259,15 +300,8 @@ impl Session<'_> {
             "桌面账号或可用额度未通过核验"
         );
         let raw = self.one(id)?;
-        let current = inspect(self.home, id, &raw, cwd)?;
-        ensure!(
-            input["desktopContext"] == current["desktopContext"],
-            CHANGED
-        );
-        let mut request = json!({"id":id,"turn":raw["turn"],"state":raw["state"],"error":raw["error"],
-            "cwd":cwd,"path":raw["path"],"project":raw["project"],"model":raw["model"]});
+        let mut request = self.verified_turn(id, input, &raw)?;
         self.verify_binding()?;
-        automatic::verify(input, &current)?;
         let prompt = input["prompt"]
             .as_str()
             .map(str::trim)
@@ -285,7 +319,7 @@ impl Session<'_> {
         (self.control)()?;
         automatic::mark(
             &marker_dir(self.home)?,
-            current["turn"].as_str().context(CHANGED)?,
+            input["turn"].as_str().context(CHANGED)?,
         )?;
         report("sent")?;
         (self.control)()?;

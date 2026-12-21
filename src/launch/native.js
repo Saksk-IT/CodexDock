@@ -52,6 +52,25 @@ async request => {
     const local = t => t.source === 'vscode' && t.originator === 'Codex Desktop' && !t.parentThreadId &&
       !t.attachedToThreadId && !t.ephemeral && !t.agentRole && !t.agentNickname &&
       (!t.threadSource || t.threadSource === 'user') && t.modelProvider === 'openai'
+    const norm = p => mac ? p : String(p).replace(/^\\\\\?\\/,'').replaceAll('/','\\').toLowerCase()
+    const same = (t, expected) => local(t) && (!mac || (t.path === expected.path && t.ephemeral === false)) &&
+      norm(t.cwd) === norm(expected.cwd) &&
+      (t.projectId ?? null) === expected.project && (!expected.model || !t.model || t.model === expected.model)
+    const unchanged = async expected => {
+      const t = await last(expected.id)
+      return t?.id === expected.turn && t.status === expected.state &&
+        (t.status !== 'failed' || t.error?.codexErrorInfo === expected.error)
+    }
+    const quotaFailure = expected => expected?.state === 'failed' && expected.error === 'usageLimitExceeded' &&
+      typeof expected.turn === 'string' && expected.turn.length > 0
+    // A loaded thread can retain systemError after the turn has ended. Only
+    // accept it with the pinned quota failure and a fresh unchanged() check.
+    const ready = (status, expected) => {
+      if (!mac) return status.type === 'idle'
+      const flags = status.activeFlags
+      if (flags != null && (!Array.isArray(flags) || flags.length)) return false
+      return status.type === 'idle' || (status.type === 'systemError' && quotaFailure(expected))
+    }
     const loaded = async () => {
       const ids = new Set(), cursors = new Set()
       let cursor = null
@@ -72,13 +91,18 @@ async request => {
     if (request.op === 'quit') {
       if (request.email && !(await account())) return {mismatch:true}
       const ids = await loaded()
+      const targets = new Map((mac ? request.targets ?? [] : []).map(t => [t.id,t]))
       for (const id of ids) {
-        const {status} = await read(id)
-        if (status.type === 'active' || (mac && (status.type !== 'idle' || status.activeFlags?.length))) return {busy:true}
+        const thread = await read(id)
+        if (thread.status.type === 'active') return {busy:true,reason:'active'}
+        if (!mac) continue
+        const expected = targets.get(id)
+        if (!ready(thread.status,expected)) return {busy:true,reason:'unverified'}
+        if (expected && (!same(thread,expected) || !(await unchanged(expected)))) return {busy:true,reason:'changed'}
       }
       // A new chat may have loaded while the other chats were checked.
-      if (mac && [...await loaded()].some(id => !ids.has(id))) return {busy:true}
-      if (Date.now() >= expires) return {busy:true}
+      if (mac && [...await loaded()].some(id => !ids.has(id))) return {busy:true,reason:'changed'}
+      if (Date.now() >= expires) return {busy:true,reason:'timeout'}
       desktop.quit({relaunch:false})
       return {quitting:true}
     }
@@ -123,17 +147,8 @@ async request => {
       return {rows:results}
     }
     const id=request.id
-    const norm = p => mac ? p : String(p).replace(/^\\\\\?\\/,'').replaceAll('/','\\').toLowerCase()
-    const same = t => local(t) && (!mac || (t.path === request.path && t.ephemeral === false)) &&
-      norm(t.cwd) === norm(request.cwd) &&
-      (t.projectId ?? null) === request.project && (!request.model || !t.model || t.model === request.model)
     let thread = await read(id)
-    const unchanged = async () => {
-      const t = await last(id)
-      return t?.id === request.turn && t.status === request.state &&
-        (t.status !== 'failed' || t.error?.codexErrorInfo === request.error)
-    }
-    if (!same(thread) || !(await unchanged())) return {skip:true}
+    if (!same(thread,request) || !(await unchanged(request))) return {skip:true}
     if (request.op === 'stop') {
       if (mac || thread.status.type !== 'active' || request.state !== 'inProgress') return {skip:true}
       if (request.beforeClose && thread.status.activeFlags?.length !== 0) return {skip:true}
@@ -142,22 +157,22 @@ async request => {
       return {stopping:true}
     }
     if (request.op !== 'start' || !request.prompt?.trim() || !['failed','interrupted'].includes(request.state)) return null
-    if (mac && (request.state !== 'failed' || request.error !== 'usageLimitExceeded')) return {skip:true}
+    if (mac && !quotaFailure(request)) return {skip:true}
     if (thread.status.type === 'notLoaded') {
       const restored = await rpc('thread/resume',{threadId:id,excludeTurns:true})
       thread = restored.thread
       const policy = x => String(x).replaceAll('-','').toLowerCase()
       const sandbox = policy(restored.sandbox?.type)
-      if (thread?.id !== id || !same(thread) || norm(restored.cwd) !== norm(request.cwd) ||
+      if (thread?.id !== id || !same(thread,request) || norm(restored.cwd) !== norm(request.cwd) ||
           (request.model && restored.model !== request.model) ||
           policy(restored.approvalPolicy) !== policy(request.approval) ||
           !request.sandboxes.includes(sandbox)) return {policy:true}
     }
-    if (!(await account()) || !(await unchanged())) return {skip:true}
+    if (!(await account()) || !(await unchanged(request))) return {skip:true}
     thread=await read(id)
-    if (!same(thread) || thread.status.type !== 'idle' || Date.now() >= expires) return {skip:true}
+    if (!same(thread,request) || !ready(thread.status,request) || Date.now() >= expires) return {skip:true}
     // The local user may have finished another turn during the idle read.
-    if (mac && (!(await unchanged()) || Date.now() >= expires)) return {skip:true}
+    if (mac && (!(await unchanged(request)) || Date.now() >= expires)) return {skip:true}
     const reply=await rpc('turn/start',{threadId:id,input:[{type:'text',text:request.prompt,text_elements:[]}]})
     // Showing a single restored chat must never delay or invalidate the
     // receipt. Multi-thread batches leave the foreground selection alone.

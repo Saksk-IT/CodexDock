@@ -117,19 +117,14 @@ extension Workspace {
 
     private func send(_ row: RecoveryTarget, id: String, plan: RecoveryPlan, info: Account, desktop: RecoveryDesktop) async throws -> RecoveryBatch.Phase {
         try Task.checkCancellation()
-        var fields: [String: Any] = info.identity
+        var fields = row.verification
+        for (key, value) in info.identity { fields[key] = value }
         desktop.pin(&fields)
         fields["loginKey"] = info.loginKey
         fields["binding"] = info.binding
-        fields["id"] = row.id
-        fields["cwd"] = row.cwd
-        fields["project"] = row.project
-        fields["turn"] = row.turn
         fields["short"] = plan.short
         fields["week"] = plan.week
         fields["prompt"] = plan.prompt
-        fields["desktop"] = row.desktop
-        fields["desktopContext"] = row.desktopContext
         fields["reveal"] = plan.options.mode == .single
         fields["progress"] = true
         let input = try JSONSerialization.data(withJSONObject: fields)
