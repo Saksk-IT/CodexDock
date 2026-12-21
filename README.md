@@ -2,15 +2,15 @@
 
 CodexDock 是一款本地多实例工作台，支持 Windows x64 和 [Apple Silicon Mac](docs/macOS.md)。你可以为不同项目分别启动 Codex 桌面版或 CLI，集中管理账号、查看额度，在切换账号后继续原来的会话。Mac 版还可以从独立实例启动 ChatGPT。
 
-[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.10) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
 ## 特色功能 · 查询 Skydive 额度
 
-无需启动 Skydive，就能查询 Plus 账号的试用额度，包括 **剩余百分比、预计可用分钟数和重置时间**。在 [Mac 0.5.14](docs/releases/0.5.14.md) 的 **实例总览** 或 **账号库** 点击 **刷新额度**，结果会显示在 5 小时和本周额度下方。开启自动刷新后，三项额度会一起更新。
+无需启动 Skydive，就能查询 Plus 账号的试用额度，包括 **剩余百分比、预计可用分钟数和重置时间**。在 **实例总览** 或 **账号库** 点击 **刷新额度**，结果会显示在 5 小时和本周额度下方。开启自动刷新后，三项额度会一起更新。
 
-在 Mac 开发版中，也可以从侧栏选中实例，打开 **账号与额度** 查看当前账号的 Skydive 余额。图中账号还剩 **82%**，按[本次试用规则](https://help.openai.com/en/articles/20001753-skydive-holiday-promo)提供的每周 60 分钟估算，还可使用约 **49 分钟**。
+从 [Mac 0.5.15](docs/releases/0.5.15.md) 起，也可以从侧栏选中实例，打开 **账号与额度** 查看当前账号的 Skydive 余额。图中账号还剩 **82%**，按[本次试用规则](https://help.openai.com/en/articles/20001753-skydive-holiday-promo)提供的每周 60 分钟估算，还可使用约 **49 分钟**。
 
 [![Mac 实例详情，分别显示 5 小时、本周和 Skydive 剩余额度，以及最近用量](docs/images/macos-quota.png)](docs/images/macos-quota.png)
 
@@ -25,9 +25,9 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 | [![Mac 刷新中的实例总览，显示运行状态、绑定账号和各项额度](docs/images/macos-overview.png)](docs/images/macos-overview.png) | [![Mac 深色模式账号库，对比已绑定和备用账号的试用余额及重置时间](docs/images/macos-library.png)](docs/images/macos-library.png) |
 | 定位运行中的窗口，切换账号，或在 **•••** 菜单中重启和退出。 | 按分组、标签和状态筛选账号，对比剩余额度，再选择要绑定的实例。 |
 
-以上截图来自 Mac 开发版，使用虚构数据，点击可放大。
+以上 Mac 版截图使用虚构数据，点击可放大。
 
-- **关闭窗口后继续运行（开发版）**　点红色关闭按钮或按 **⌘W**，定时刷新和自动恢复会按设置继续运行。点程序坞图标或在菜单栏选择 **显示工作台** 可重新打开，按 **⌘Q** 完全退出。
+- **关闭窗口后继续运行**　点红色关闭按钮或按 **⌘W**，定时刷新和自动恢复会按设置继续运行。点程序坞图标或在菜单栏选择 **显示工作台** 可重新打开，按 **⌘Q** 完全退出。
 - **代理管理 ⌘2** 可分别配置客户端和后台任务的代理，在「内核与节点」安装 Mihomo 和导入节点。
 - **任务记录 ⌘3** 可在「汇总查看」并排对照绘图、标记账号和查看最近标记时间。
 - **会话总览 ⌘4** 可跨实例查找会话，在终端恢复选中的项目。**会话恢复 ⌘5** 支持提醒、单会话恢复和跨项目并行恢复，自动恢复默认关闭。
@@ -47,7 +47,7 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 
 ## Windows 首次运行
 
-1. 在最新正式版的 **Assets** 中下载 `CodexDock-windows-x86_64-版本号.exe`，放进本机可写目录，双击启动。
+1. 在 [Windows 正式版](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.10) 的 **Assets** 中下载 `CodexDock-windows-x86_64-版本号.exe`，放进本机可写目录，双击启动。
 2. 在「账号库」中添加自己的账号。在「工作台」点击「新建实例」，绑定账号后选择「启动实例」。
 3. 先确认实例可以正常工作，再按需开启任务栏监控、自动恢复或代理。关闭主窗口会收起到托盘，退出时请选择「彻底退出」。
 
