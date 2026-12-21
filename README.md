@@ -2,7 +2,7 @@
 
 CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项目会话恢复和授权便携粘贴板。[macOS Apple Silicon](docs/macOS.md) 提供原生账号库、额度监控、会话恢复和代理管理，可从独立实例打开 ChatGPT、Codex 桌面版及 CLI。
 
-[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.14) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
@@ -12,7 +12,7 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 
 **实例总览 ⌘0** 集中显示每个实例的绑定账号、运行状态和剩余额度。运行时可定位窗口、从推荐账号中选择并切换，或在 **•••** 菜单中重启和退出。换号前请保存工作，确认后超时会强制关闭该实例的桌面版和关联的 Skydive。在 **账号与额度 → 授权** 打开内置登录页或系统浏览器，可从 **本机资料** 复制密码和动态验证码。资料以明文保存在当前 Mac 用户的应用数据目录，只有自行迁移旧资料时才会请求钥匙串。**代理管理 → 内核与节点** 可安装 Apple Silicon 版 Mihomo 和导入节点。**会话恢复 ⌘5** 默认关闭自动恢复。可为全部或个别实例设置提醒、单会话恢复或跨项目并行恢复。**任务记录 ⌘3 → 汇总查看** 可并排对照绘图、标记账号并查看最近标记时间。
 
-请从[发布页](https://github.com/Saksk-IT/CodexDock/releases/latest)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
+请从[Mac 发布页](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.14)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
 
 ## Windows 特色功能
 
@@ -37,6 +37,7 @@ CodexDock 是一款本地多实例工作台。Windows x64 正式版支持跨项�
 | --- | --- |
 | 并行开发 | 给不同项目创建独立实例，分别保留运行环境、账号与登录状态 |
 | 查看用量 | 在工作台或任务栏查看五小时和每周额度、消耗趋势及会话状态 |
+| Skydive 试用额度 | 在账号库或实例总览查看 Plus 账号的剩余百分比、预计分钟数和重置时间，点击该行的刷新图标即可更新 |
 | 管理账号 | 批量导入、验证和测试，按降智标记或标签筛选，按 5 小时额度重置倒计时排序，回看历史回复 |
 | 处理任务中断 | 先开启提醒，再按需启用单会话或跨项目恢复，查看等待原因与恢复日志 |
 | 选择网络 | 按账号或实例分配代理，按需安装独立的 Mihomo 内核 |
