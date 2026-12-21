@@ -832,7 +832,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
                 at,
             );
             if skydive_height(a) > 0. {
-                skydive_meter(c, Rect(x + 16., y + 158., cw - 32., extra), a, at);
+                skydive_meter(c, Rect(x + 16., y + 158., cw - 32., extra), a, k, tasks, at);
             }
             let y = y + extra;
             if a.active() {
@@ -880,7 +880,14 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
                 at,
             );
             if extra > 0. {
-                skydive_meter(c, Rect(qx, y + 65., end - qx - 101., extra), a, at);
+                skydive_meter(
+                    c,
+                    Rect(qx, y + 65., end - qx - 101., extra),
+                    a,
+                    k,
+                    tasks,
+                    at,
+                );
             }
         }
     }

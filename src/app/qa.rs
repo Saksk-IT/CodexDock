@@ -285,6 +285,90 @@ impl App {
         self.act(action);
     }
 
+    pub(crate) fn verify_skydive(&mut self, snapshot: impl Fn(&mut Self, &str)) {
+        use codexdock_core::skydive::{Trial, ENDS_AT};
+
+        let saved = self.data.clone();
+        let original_layout = self.cards_view;
+        // Binding and display order must not be used as account indices.
+        self.data.accounts.swap(0, 2);
+        let accounts = &mut self.data.accounts;
+        accounts[0].contact.plan = "Pro".into();
+        accounts[1].skydive = Some(Trial {
+            remaining: 100.,
+            minutes: 60,
+            exhausted: false,
+            reset_at: None,
+            will_reset: Some(true),
+        });
+        accounts[2].skydive = Some(Trial {
+            remaining: 82.,
+            minutes: 49,
+            exhausted: false,
+            reset_at: Some(now() + 3600),
+            will_reset: Some(true),
+        });
+        let refresh = ("refreshOne", 2);
+        for (page, cards, name) in [
+            (0, true, "skydive-workspace"),
+            (1, true, "skydive-cards"),
+            (1, false, "skydive-list"),
+        ] {
+            self.go(page);
+            self.cards_view = cards;
+            snapshot(self, name);
+            let button = |key| self.canvas.hits.iter().find(|(_, act)| *act == key);
+            assert!(button(("refreshOne", 0)).is_none());
+            if now() < ENDS_AT {
+                let &(r, _) = button(refresh).unwrap();
+                assert_eq!(
+                    self.canvas.which(r.0 + r.2 / 2., r.1 + r.3 / 2.),
+                    Some(refresh)
+                );
+                if page == 0 {
+                    assert!(r.0 < WIDTH / 3.);
+                }
+            } else {
+                assert!(button(refresh).is_none());
+            }
+        }
+        // The offline CLI returns ordinary limits but has no Skydive login.
+        // Both refresh paths must discard old trial readings without invalidating the account.
+        let cli = self.cli.replace(crate::tests::fixture_cli(&self.root));
+        for account in &self.data.accounts[1..=2] {
+            let home = account.home(&self.root);
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+        }
+        if now() < ENDS_AT {
+            self.click_visible(refresh);
+        } else {
+            self.act(refresh);
+        }
+        assert!(self
+            .tasks
+            .contains(Kind::Refresh, &self.data.accounts[2].id));
+        self.draw().unwrap();
+        assert!(!self.canvas.hits.iter().any(|(_, act)| *act == refresh));
+        wait(self, App::idle);
+        assert!(self.data.accounts[1].skydive.is_some());
+        assert!(self.data.accounts[2].skydive.is_none());
+        self.enqueue(1, Job::AutoRefresh(RefreshGroup::Pool));
+        wait(self, App::idle);
+        let stored = self.db.read().unwrap();
+        for (i, weekly) in [91, 91, 66].into_iter().enumerate() {
+            let account = &stored.accounts[stored.account(i).unwrap()];
+            assert!(account.active() && account.skydive.is_none());
+            assert_eq!(account.limit(true).unwrap().0, weekly);
+        }
+        self.cli = cli;
+        self.cards_view = original_layout;
+        self.data = saved;
+        self.commit().unwrap();
+        self.notice.clear();
+        self.go(0);
+    }
+
     pub(crate) fn verify_library_filters(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let accounts = self.data.accounts.clone();
         let at = now();

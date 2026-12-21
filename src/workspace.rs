@@ -293,7 +293,7 @@ fn unit(
                 metric(c, Rect(l, y + 140., inner, 64.), a, false, rule, color);
                 metric(c, Rect(l, y + 216.6, inner, 64.), a, true, rule, color);
                 if extra > 0. {
-                    skydive_meter(c, Rect(l, y + 293.2, inner, extra), a, now());
+                    skydive_meter(c, Rect(l, y + 293.2, inner, extra), a, k, tasks, now());
                 }
                 mini(c, a, Rect(l, y + 293.2 + extra, inner, 71.), i, color);
             } else {

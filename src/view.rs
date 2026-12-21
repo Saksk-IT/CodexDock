@@ -219,8 +219,8 @@ fn skydive_height(a: &Account) -> f32 {
     }
 }
 
-fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
-    let Rect(x, y, w, _) = r;
+fn skydive_meter(c: &mut Canvas, r: Rect, a: &Account, k: usize, tasks: &Tasks, at: i64) {
+    let Rect(x, y, w, h) = r;
     let status = skydive::status(
         a.skydive.is_some(),
         a.skydive.as_ref().and_then(|t| t.reset_at),
@@ -228,9 +228,28 @@ fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
         at,
     );
     c.fill(Rect(x, y, w, 1.), LINE, 0.);
-    c.t(x, y + 2., 87., "Skydive 剩余", 12, INK, true);
+    let top = y + if status.is_some() { (h - 26.) / 2. } else { 2. };
+    c.t(x, top, 87., "Skydive 剩余", 12, INK, true);
+    // Use the account index even in a sorted library or a bound instance.
+    // A refresh rechecks the login and uses the same route as the normal limits.
+    let open = at < skydive::ENDS_AT;
+    let line = if open { w - 30. } else { w };
+    if open {
+        let button = Rect(x + w - 26., top, 26., 26.);
+        if tasks.busy(&a.id) {
+            c.hit(button, ("none", 0));
+            c.glyph("clock", button.0 + 5., top + 5., 16., SUB);
+        } else {
+            c.tile(button, "refresh", ("refreshOne", k), false);
+        }
+    }
     if let Some(status) = status {
-        c.right(x + 90., y + 2., w - 90., status, 12, SUB, false);
+        let label = if open && tasks.contains(Kind::Refresh, &a.id) {
+            "正在刷新额度"
+        } else {
+            status
+        };
+        c.right(x + 90., top, line - 90., label, 12, SUB, false);
         return;
     }
     let Some(trial) = &a.skydive else { return };
@@ -247,13 +266,18 @@ fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
     } else {
         hints.estimate.to_owned()
     };
-    c.t(x + 88., y + 2., 62., &percent, 14, color, true);
-    c.right(x + w - 78., y + 2., 78., &estimate, 12, INK, false);
-    let bar = w - 230.;
+    c.t(x + 88., top, 58., &percent, 14, color, true);
+    c.right(x + line - 78., top, 78., &estimate, 12, INK, false);
+    let bar = line - 230.;
     if bar > 10. {
-        c.fill(Rect(x + 148., y + 12., bar, 6.), LINE, 3.);
+        c.fill(Rect(x + 148., top + 10., bar, 6.), LINE, 3.);
         c.fill(
-            Rect(x + 148., y + 12., bar * p.clamp(0., 100.) as f32 / 100., 6.),
+            Rect(
+                x + 148.,
+                top + 10.,
+                bar * p.clamp(0., 100.) as f32 / 100.,
+                6.,
+            ),
             color,
             3.,
         );
