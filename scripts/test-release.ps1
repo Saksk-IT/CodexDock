@@ -253,3 +253,21 @@ Write-Host 'PASS dual-platform draft, Mac interruption, previous version discove
     }
 }
 Write-Host 'PASS local Mac-only retry, skip marker, five signed assets and unchanged Windows index'
+
+& {
+    $server = @{release=$null;created=0;published=0;uploaded=0;interrupted=$true}
+    $fixtures = $expected[0..1]
+    $testRecord = [pscustomobject]@{version='1.0.0';commit=('a'*40);previous='0.9.0';local=$true
+        pushed=$false;published=$false;windowsOnly=$true;dualPlatform=$false;macSigned=$false}
+    function Get-DockReleaseMacAssets { throw 'attempted remote archive' }
+    try { Publish-DockGitHub 'fixture' $testRecord; throw 'accepted missing Windows-only marker' }
+    catch { if ($_.Exception.Message -notmatch '匹配的版本提交') { throw } }
+    function Invoke-DockGit { 'Release notes'; '[windows-only]'; '[skip ci]' }
+    Publish-DockGitHub 'fixture' $testRecord
+    Publish-DockGitHub 'fixture' $testRecord
+    if (!$testRecord.published -or $server.published -ne 1 -or $server.uploaded -ne 2 -or
+        $server.release.assets.name -cnotcontains 'latest.json' -or !($server.release.assets.name -like '*.exe')) {
+        throw 'incorrect Windows-only publication'
+    }
+}
+Write-Host 'PASS Windows-only retry, release marker, EXE and signed index'

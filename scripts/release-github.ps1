@@ -131,6 +131,9 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     $sha = $Record.commit
     $version = $Record.version
     $tag = "v$version"
+    if ($Record.windowsOnly -and (!$Record.local -or !(Test-DockWindowsOnly $sha))) {
+        throw '仅发布 Windows 需要本机签名包和匹配的版本提交'
+    }
     if ($Record.macOnly) {
         $expected = @(Get-DockMacOnlyAssets $Directory $Record)
     } else {
@@ -157,12 +160,14 @@ function Publish-DockGitHub([string]$Directory, $Record) {
     $Record.pushed = $true
     Save-DockReceipt $Record $Directory
     Write-Host "GitHub main 和 $tag 已同步"
-    # Resolve the exact main-push artifact *after* pushing. A retry uses the same
-    # SHA, Windows signature and cached four files, even if the branch has moved.
-    if ($Record.macOnly) {
+    if ($Record.windowsOnly) {
+        if ($release) { Assert-DockAssets $release $expected -Partial:$release.draft }
+        Write-Host '已核对 Windows x64 安装包和更新清单'
+    } elseif ($Record.macOnly) {
         if ($release) { Assert-DockAssets $release $expected -Partial:$release.draft }
         Write-Host '已核对五个本机 Mac 文件和上一版 Windows 更新清单'
     } elseif (!$release -or $release.draft -or $Record.macDigests -or $Record.dualPlatform -or $Record.macSigned) {
+        # Only dual-platform releases need an artifact from the exact main push.
         $mac = @(Get-DockReleaseMacAssets $Record 720)
         if ($mac.Count -ne (4 + [int][bool]$Record.macSigned)) { throw 'Mac 安装包或更新签名不完整，未公开发布' }
         $expected += $mac

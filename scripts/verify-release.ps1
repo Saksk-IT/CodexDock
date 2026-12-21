@@ -56,11 +56,12 @@ Save-DockReceipt $record $Package
 Write-Host "公开下载及验签通过  $base/tag/$tag"
 if ($record.upgraded) { return }
 if ($MacOnly) {
-    & /bin/bash "$DockRoot/scripts/test-macos-upgrade.sh" $dir $record.previous $version
+    $fromVersion = Get-DockMacUpgradeBase $record.previous
+    & /bin/bash "$DockRoot/scripts/test-macos-upgrade.sh" $dir $fromVersion $version
     if ($LASTEXITCODE) { throw '从旧版 Mac 升级验收失败' }
     $record.upgraded = $true
     Save-DockReceipt $record $Package
-    Write-Host "已验收 Mac v$($record.previous) 升级至 v$version"
+    Write-Host "已验收 Mac v$fromVersion 升级至 v$version"
     return
 }
 if (!$IsWindows -or (Get-DockVersion) -ne $version) {

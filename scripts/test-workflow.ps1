@@ -109,9 +109,23 @@ exit 0
         if ($calls.Count -ne 2 -or ($calls | Where-Object { $_ -notlike 'run * -- verify *' }) -or
             $stored.version -ne '1.0.1' -or $status.version -ne '1.2.0' -or $transport.Count -ne 3) { throw 'retry rebuilt or lost package' }
         Write-Host 'PASS automatic version, explicit version, offline publication and archive-only retry'
+        Assert-Rejected { & ./release.ps1 -MacOnly -WindowsOnly -LocalOnly } '不能同时使用'
+        Assert-Rejected { & ./release.ps1 -WindowsOnly -Retry -LocalOnly } '发布记录与 -WindowsOnly 不符'
+        Set-Content -LiteralPath docs/releases/1.2.1.md -Value 'Windows only'
+        Invoke-TestGit add -- docs/releases/1.2.1.md
+        Invoke-TestGit commit --quiet -m 'docs: Windows only'
+        $status = & ./release.ps1 -WindowsOnly -LocalOnly
+        $receipt = Get-Content -Raw -LiteralPath "$packages/versions/1.2.1/release.json" | ConvertFrom-Json
+        if (!$status.local -or !$receipt.windowsOnly -or $receipt.macSigned -or $receipt.dualPlatform -or
+            (Invoke-TestGit log -1 --format=%B main) -cnotcontains '[skip ci]') { throw 'bad Windows-only archive' }
+        $calls.Clear()
+        $retry = & ./release.ps1 -Retry -LocalOnly
+        if ($calls.Count -ne 1 -or !$retry.local -or $retry.commit -ne $status.commit) { throw 'Windows-only retry rebuilt' }
+        Write-Host 'PASS Windows-only archive, skipped push workflows and automatic retry mode'
     }
     Set-Location -LiteralPath $baseDir
     . ./scripts/release-github.ps1
+    if ($IsWindows -and (Get-DockMacUpgradeBase '1.2.1') -ne '1.2.0') { throw 'wrong previous Mac version' }
     Invoke-TestGit init --quiet --bare --initial-branch=main "$root/remote.git"
     Invoke-TestGit remote add origin "$root/remote.git"
     Invoke-TestGit push --quiet origin "$($initial):refs/heads/main"
