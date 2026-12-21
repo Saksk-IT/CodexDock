@@ -360,7 +360,13 @@ mod tests {
         for (i, home) in homes.iter().enumerate() {
             fs::create_dir_all(home.join("desktop"))?;
             open_desktop(&app, home, &project, i == 1, "")?;
-            assert!(home.join("received").is_file());
+            // LaunchServices can report a stable PID before the fixture's AppKit
+            // delegate has handled the initial URL, especially during parallel builds.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !home.join("received").is_file() || (i == 1 && !home.join("project").is_file()) {
+                ensure!(Instant::now() < deadline, "测试客户端未完成启动或项目交接");
+                thread::sleep(Duration::from_millis(25));
+            }
         }
         assert!(!homes[0].join("project").exists());
         assert_eq!(
