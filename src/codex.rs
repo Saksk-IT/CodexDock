@@ -3,7 +3,11 @@ use crate::auth;
 use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings, PELICAN_LABEL};
 use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use codexdock_core::quota::Report;
+use codexdock_core::{
+    quota::Report,
+    recovery::{self, Progress},
+    task,
+};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -431,8 +435,7 @@ async fn sync(
 // A complete animated page can take several minutes at high reasoning effort.
 // Use the selected mode even when the user edits the built-in prompt.
 fn reply_limit(label: &str) -> Duration {
-    let minutes = if label == PELICAN_LABEL { 15 } else { 3 };
-    Duration::from_secs(minutes * 60)
+    Duration::from_secs(task::reply_seconds(label == PELICAN_LABEL))
 }
 
 #[derive(Debug)]
@@ -458,22 +461,10 @@ async fn run_test(
     limit: Duration,
 ) -> Result<String> {
     let mut cmd = command(exe, home, proxy)?;
-    cmd.args([
-        "exec",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-    ]);
-    if let Some(test) = test {
-        cmd.arg("--model")
-            .arg(&test.model)
-            .arg("-c")
-            .arg(format!(r#"model_reasoning_effort="{}""#, test.effort));
-    }
+    cmd.args(task::prompt_args(test));
     let dir = root.join("tasks").join(crate::model::new_id());
     std::fs::create_dir_all(&dir)?;
-    let result = execute_prompt(cmd.current_dir(&dir).arg("-"), prompt, limit).await;
+    let result = execute_prompt(cmd.current_dir(&dir), prompt, limit).await;
     let _ = std::fs::remove_dir(&dir);
     result
 }
@@ -496,11 +487,7 @@ async fn execute_prompt(cmd: &mut Command, prompt: &str, limit: Duration) -> Res
     }
     let status = result.context(ReplyTimeout(limit))??;
     ensure!(status.success(), "任务未完成，请检查 Codex 登录及模型设置");
-    let text = String::from_utf8_lossy(&bytes)
-        .trim()
-        .chars()
-        .take(120000)
-        .collect::<String>();
+    let text = task::reply(&bytes, true);
     ensure!(!text.is_empty(), "没有收到回复");
     Ok(text)
 }
@@ -553,23 +540,22 @@ pub(crate) async fn resume(
     let mut cmd = command(exe, &home, lease.endpoint())?;
     cmd.env_remove("CODEX_APP_TOOLS_PIPE_PATH")
         .env_remove("CODEX_ELECTRON_USER_DATA_PATH")
-        .current_dir(&session.dir)
-        .args(["exec", "resume", "--json"]);
-    // The instance's own workspace can be an empty, non-Git directory.
-    // Keep the CLI's directory check for any other Desktop project.
-    if let Ok(project) = unit.project_dir(root).canonicalize() {
-        if session.dir.canonicalize()? == project {
-            cmd.arg("--skip-git-repo-check");
-        }
-    }
-    let mut child = cmd.arg(&id).arg("-").spawn().inspect_err(|e| {
-        recovery!(
-            trace,
-            "error",
-            "无法启动后台 CLI · 系统错误码 {}",
-            e.raw_os_error().unwrap_or_default()
-        );
-    })?;
+        .current_dir(&session.dir);
+    let own_project = match unit.project_dir(root).canonicalize() {
+        Ok(project) => session.dir.canonicalize()? == project,
+        Err(_) => false,
+    };
+    let mut child = cmd
+        .args(recovery::resume_args(&id, own_project))
+        .spawn()
+        .inspect_err(|e| {
+            recovery!(
+                trace,
+                "error",
+                "无法启动后台 CLI · 系统错误码 {}",
+                e.raw_os_error().unwrap_or_default()
+            );
+        })?;
     recovery!(
         trace,
         "resume",
@@ -582,23 +568,20 @@ pub(crate) async fn resume(
         input.write_all(prompt.as_bytes()).await?;
         drop(input);
         recovery!(trace, "prompt", "续跑提示词已交给 CLI，等待确认原会话");
-        let mut matched = false;
-        let mut complete = false;
+        let mut stream = recovery::Resume::new(&id);
         while let Some(line) = output.next_line().await? {
             let event: Value = serde_json::from_str(&line).inspect_err(|_| {
                 recovery!(trace, "error", "CLI 返回了无法解析的事件");
             })?;
-            match event["type"].as_str() {
-                Some("thread.started") => {
-                    if event["thread_id"] != id {
-                        recovery!(trace, "error", "CLI 返回的会话与原会话不匹配，已停止");
-                        return Ok(RecoveryResult::Failed);
-                    }
-                    matched = true;
+            match stream.event(&event) {
+                Progress::WrongThread => {
+                    recovery!(trace, "error", "CLI 返回的会话与原会话不匹配，已停止");
+                    return Ok(RecoveryResult::Failed);
+                }
+                Progress::Matched => {
                     recovery!(trace, "resume", "已核对原会话，等待本轮任务完成");
                 }
-                Some("turn.completed") => complete = matched,
-                Some("turn.failed") => {
+                Progress::Failed => {
                     let reason = event["error"]["message"].as_str().unwrap_or_default();
                     recovery!(
                         trace,
@@ -612,7 +595,7 @@ pub(crate) async fn resume(
             }
         }
         let status = child.wait().await?;
-        Ok(if status.success() && complete {
+        Ok(if status.success() && stream.completed() {
             RecoveryResult::Completed
         } else {
             recovery!(
@@ -620,9 +603,9 @@ pub(crate) async fn resume(
                 "error",
                 "CLI 退出码 {} · {}",
                 status.code().unwrap_or(-1),
-                if !matched {
+                if !stream.matched() {
                     "未确认原会话"
-                } else if !complete {
+                } else if !stream.completed() {
                     "未收到任务完成事件"
                 } else {
                     "进程异常退出"

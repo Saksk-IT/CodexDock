@@ -775,7 +775,10 @@ enum LayoutTest {
               plan.pending(all).map(\.id) == [one.id, two.id, three.id],
               (try? plan.checkActivity([waiting])) == nil, (try? plan.checkActivity([active])) == nil
         else { throw LaunchError(message: "全局规则、活动保护或桌面范围异常") }
-        guard SharedCore.recoveryOrder([]).isEmpty,
+        guard SharedCore.defaultPrompt == "ciallo", SharedCore.promptLimit == 4000,
+              SharedCore.validModel("demo:1.0_2"), !SharedCore.validModel("-c"),
+              !SharedCore.validModel("abc\0x"), !SharedCore.validModel(""),
+              SharedCore.recoveryOrder([]).isEmpty,
               SharedCore.recoveryOrder(["a", "b", "b", "a"]) == [0, 1, 2, 3],
               SharedCore.recoveryOrder(["a", "a", "b", "b"]) == [0, 2, 1, 3],
               [-1, 0, 5, 11, .max].map(SharedCore.parallel) == [1, 1, 5, 10, 10] else {

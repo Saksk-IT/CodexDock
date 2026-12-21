@@ -59,6 +59,14 @@ enum SharedCore {
         cd_can_wake(observation(limits), flagged, now)
     }
 
+    static let defaultPrompt = String(cString: cd_default_prompt())
+    static let promptLimit = Int(cd_prompt_limit())
+
+    static func validModel(_ model: String) -> Bool {
+        var value = model
+        return value.withUTF8 { cd_model_allowed($0.baseAddress, UInt($0.count)) }
+    }
+
     static var defaultParallel: Int { Int(cd_default_parallel()) }
 
     static func parallel(_ requested: Int) -> Int {

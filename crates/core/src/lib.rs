@@ -5,6 +5,7 @@ pub mod nodes;
 pub mod portable;
 pub mod quota;
 pub mod recovery;
+pub mod task;
 pub mod upstream;
 
 #[cfg(target_os = "macos")]

@@ -91,6 +91,81 @@ pub fn inspect(
     }
 }
 
+/// Only an instance's own verified workspace may bypass the repository check.
+pub fn resume_args(id: &str, instance_project: bool) -> Vec<&str> {
+    let mut args = vec!["exec", "resume", "--json"];
+    if instance_project {
+        args.push("--skip-git-repo-check");
+    }
+    args.extend([id, "-"]);
+    args
+}
+
+/// Only these transitions leave the CLI adapter. Never forward tool data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Progress {
+    Other,
+    Matched,
+    WrongThread,
+    Waiting,
+    Running,
+    Completed,
+    Failed,
+}
+
+pub struct Resume<'a> {
+    thread: &'a str,
+    matched: bool,
+    completed: bool,
+}
+
+impl<'a> Resume<'a> {
+    pub fn new(thread: &'a str) -> Self {
+        Self {
+            thread,
+            matched: false,
+            completed: false,
+        }
+    }
+
+    pub fn matched(&self) -> bool {
+        self.matched
+    }
+    pub fn completed(&self) -> bool {
+        self.completed
+    }
+
+    /// The caller must abort on WrongThread and Failed. Completion without
+    /// a matching thread.started is never a success.
+    pub fn event(&mut self, event: &serde_json::Value) -> Progress {
+        match event["type"].as_str() {
+            Some("thread.started") => {
+                if event["thread_id"] != self.thread {
+                    return Progress::WrongThread;
+                }
+                self.matched = true;
+                Progress::Matched
+            }
+            Some("turn.failed") => Progress::Failed,
+            _ if !self.matched => Progress::Other,
+            Some("item.started")
+                if matches!(
+                    event["item"]["type"].as_str(),
+                    Some("request_user_input" | "approval_request")
+                ) =>
+            {
+                Progress::Waiting
+            }
+            Some("turn.started" | "item.started" | "item.completed") => Progress::Running,
+            Some("turn.completed") => {
+                self.completed = true;
+                Progress::Completed
+            }
+            _ => Progress::Other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +211,44 @@ mod tests {
         assert_eq!(
             inspect(false, false, true, Some("inProgress"), None, true),
             Turn::Unknown
+        );
+    }
+
+    #[test]
+    fn stream_requires_matching_thread_before_completion() {
+        use serde_json::json;
+        assert_eq!(
+            resume_args("t", false),
+            ["exec", "resume", "--json", "t", "-"]
+        );
+        assert_eq!(resume_args("t", true)[3], "--skip-git-repo-check");
+        let mut stream = Resume::new("t");
+        let done = json!({"type": "turn.completed"});
+        assert_eq!(stream.event(&done), Progress::Other);
+        assert!(!stream.completed());
+        assert_eq!(
+            stream.event(&json!({"type":"thread.started","thread_id":"other"})),
+            Progress::WrongThread
+        );
+        assert!(!stream.matched());
+        let mut stream = Resume::new("t");
+        assert_eq!(
+            stream.event(&json!({"type":"thread.started","thread_id":"t"})),
+            Progress::Matched
+        );
+        assert_eq!(
+            stream.event(&json!({"type":"item.started","item":{"type":"approval_request"}})),
+            Progress::Waiting
+        );
+        assert_eq!(
+            stream.event(&json!({"type":"item.completed"})),
+            Progress::Running
+        );
+        assert_eq!(stream.event(&done), Progress::Completed);
+        assert!(stream.completed());
+        assert_eq!(
+            Resume::new("a").event(&json!({"type":"turn.failed"})),
+            Progress::Failed
         );
     }
 }

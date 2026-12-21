@@ -1,5 +1,5 @@
-//! Stateless Swift boundary. Match include/CodexDockCore.h. Values only,
-//! no allocations or pointers escape across the boundary.
+//! Stateless Swift boundary. Match include/CodexDockCore.h. Borrowed buffers
+//! are scoped to a call. No ownership crosses the boundary.
 use crate::quota::{self, Fit, Limits, Thresholds};
 
 #[repr(C)]
@@ -105,4 +105,26 @@ pub unsafe extern "C" fn cd_recovery_order(projects: *mut usize, count: usize) {
     let rows = unsafe { std::slice::from_raw_parts_mut(projects, count) };
     let indices = order(rows.iter().copied().enumerate(), TieBreak::InputOrder);
     rows.copy_from_slice(&indices);
+}
+
+#[no_mangle]
+pub extern "C" fn cd_default_prompt() -> *const std::ffi::c_char {
+    crate::task::DEFAULT_PROMPT_C.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn cd_prompt_limit() -> usize {
+    crate::task::MAX_PROMPT
+}
+
+/// # Safety
+/// `utf8` must be readable for `length` bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn cd_model_allowed(utf8: *const u8, length: usize) -> bool {
+    if utf8.is_null() || length > isize::MAX as usize {
+        return false;
+    }
+    // SAFETY: Swift lends the model name's UTF-8 buffer only for this call.
+    let bytes = unsafe { std::slice::from_raw_parts(utf8, length) };
+    std::str::from_utf8(bytes).is_ok_and(crate::task::restricted_model)
 }

@@ -9,67 +9,10 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
-pub const DEFAULT_TEST_PROMPT: &str = "ciallo";
-pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
-pub const PELICAN_LABEL: &str = "鹈鹕测试";
+pub use codexdock_core::task::{
+    TestSettings, DEFAULT_TEST_MODEL, DEFAULT_TEST_PROMPT, DEFAULT_WAKE_PROMPT, PELICAN_LABEL,
+};
 const DEFAULT_RUNNING_REFRESH: i64 = 60;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestSettings {
-    pub model: String,
-    pub effort: String,
-}
-
-impl TestSettings {
-    pub fn default_effort(model: &str) -> &'static str {
-        if model == DEFAULT_TEST_MODEL {
-            "max"
-        } else {
-            "medium"
-        }
-    }
-
-    pub fn new(model: &str, effort: &str) -> Result<Self> {
-        let model = model.trim();
-        ensure!(!model.is_empty(), "请选择或输入模型");
-        ensure!(
-            model.len() <= 128
-                && !model.starts_with('-')
-                && !model.contains(|c: char| c.is_whitespace() || c.is_control()),
-            "请输入有效的模型名称（最多 128 字节，不能包含空格）"
-        );
-        ensure!(
-            crate::upstream::TEST_EFFORTS
-                .iter()
-                .any(|&(id, _)| id == effort),
-            "请选择思考强度"
-        );
-        Ok(Self {
-            model: model.into(),
-            effort: effort.into(),
-        })
-    }
-
-    pub fn summary(&self) -> String {
-        format!("{}  ·  {}", self.model, self.effort)
-    }
-}
-
-#[test]
-fn benchmark_selection_is_validated_before_scheduling() {
-    assert_eq!(TestSettings::default_effort(DEFAULT_TEST_MODEL), "max");
-    for &(id, _) in crate::upstream::TEST_EFFORTS {
-        assert_eq!(
-            TestSettings::new("  custom-id  ", id).unwrap().model,
-            "custom-id"
-        );
-    }
-    for invalid in ["", " -c", "bad model", "bad\nmodel", &"a".repeat(129)] {
-        assert!(TestSettings::new(invalid, "max").is_err());
-    }
-    assert!(TestSettings::new(DEFAULT_TEST_MODEL, "bogus").is_err());
-}
 
 pub fn now() -> i64 {
     Local::now().timestamp()

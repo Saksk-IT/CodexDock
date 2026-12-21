@@ -3,7 +3,11 @@
 use super::{launch, storage::Options};
 use crate::upstream;
 use anyhow::{bail, ensure, Context, Result};
-use codexdock_core::quota::{Report, WakeBlock};
+use codexdock_core::{
+    quota::{Report, WakeBlock},
+    recovery::{self, Progress},
+    task,
+};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -255,15 +259,15 @@ impl Drop for TaskDir {
 fn task_text(input: &Value, test: bool) -> Result<(&str, u64)> {
     if let Some(text) = input["prompt"].as_str() {
         ensure!(
-            !text.trim().is_empty() && text.chars().count() <= 4000,
+            !text.trim().is_empty() && text.chars().count() <= task::MAX_PROMPT,
             "提示词应为 1 至 4000 个字符"
         );
-        return Ok((text, 180));
+        return Ok((text, task::reply_seconds(false)));
     }
     Ok(if test {
-        (upstream::PELICAN, 900)
+        (upstream::PELICAN, task::reply_seconds(true))
     } else {
-        ("ciallo", 180)
+        (task::DEFAULT_WAKE_PROMPT, task::reply_seconds(false))
     })
 }
 
@@ -272,32 +276,13 @@ async fn prompt(mut cmd: Command, test: Option<(&str, &str)>, input: &Value) -> 
     let dir = TaskDir(std::env::temp_dir().join(format!("codexdock-{}", Uuid::new_v4())));
     let temp = &dir.0;
     super::storage::private_dir(temp)?;
-    cmd.current_dir(temp).args([
-        "exec",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-    ]);
-    if let Some((model, effort)) = test {
-        ensure!(
-            (1..=100).contains(&model.len())
-                && !model.starts_with('-')
-                && model
-                    .bytes()
-                    .all(|ch| ch.is_ascii_alphanumeric() || b".-_:".contains(&ch))
-                && upstream::TEST_EFFORTS.iter().any(|e| e.0 == effort),
-            "请选择支持的模型和推理强度"
-        );
-        cmd.args([
-            "--model",
-            model,
-            "-c",
-            &format!("model_reasoning_effort=\"{effort}\""),
-        ]);
-    }
+    let settings = test
+        .map(|(model, effort)| task::TestSettings::restricted(model, effort))
+        .transpose()?;
+    cmd.current_dir(temp)
+        .args(task::prompt_args(settings.as_ref()));
     let output = timeout(Duration::from_secs(seconds), async {
-        let mut child = cmd.arg("-").spawn()?;
+        let mut child = cmd.spawn()?;
         let mut input = child.stdin.take().context("无法发送任务")?;
         input.write_all(text.as_bytes()).await?;
         drop(input);
@@ -313,12 +298,7 @@ async fn prompt(mut cmd: Command, test: Option<(&str, &str)>, input: &Value) -> 
             buf.len() < 1_048_576 && child.wait().await?.success() && !buf.is_empty(),
             "任务未完成，请检查模型和账号状态"
         );
-        Ok::<_, anyhow::Error>(
-            String::from_utf8_lossy(&buf)
-                .chars()
-                .take(120000)
-                .collect::<String>(),
-        )
+        Ok::<_, anyhow::Error>(task::reply(&buf, false))
     })
     .await;
     output.context("等待任务回复超时")?
@@ -352,26 +332,26 @@ async fn resume(
         .context("续跑指令长度需为 1 至 2000 字")?;
     cmd.env_remove("CODEX_APP_TOOLS_PIPE_PATH")
         .env_remove("CODEX_ELECTRON_USER_DATA_PATH")
-        .current_dir(cwd)
-        .args(["exec", "resume", "--json"]);
-    if let Some(path) = input["instanceProject"]
+        .current_dir(cwd);
+    let own_project = match input["instanceProject"]
         .as_str()
         .and_then(|s| Path::new(s).canonicalize().ok())
     {
-        if cwd.canonicalize()? == path {
-            cmd.arg("--skip-git-repo-check");
-        }
-    }
+        Some(path) => cwd.canonicalize()? == path,
+        None => false,
+    };
+    let thread = id.to_string();
+    cmd.args(recovery::resume_args(&thread, own_project));
     let dir = home.join(".dock-recovery");
     super::storage::private_dir(&dir)?;
     super::automatic::mark(&dir, current["turn"].as_str().context("缺少轮次")?)?;
     // Claim before launch. On interruption an uncertain send must never be retried.
-    let mut child = cmd.arg(id.to_string()).arg("-").spawn()?;
+    let mut child = cmd.spawn()?;
     let mut pipe = child.stdin.take().context("无法发送续跑指令")?;
     pipe.write_all(text.as_bytes()).await?;
     drop(pipe);
     let mut output = BufReader::new(child.stdout.take().context("无法确认任务")?);
-    let mut started = false;
+    let mut stream = recovery::Resume::new(&thread);
     let mut phase = "";
     // The GUI receives only status transitions. Never forward CLI messages,
     // prompts, tool parameters or paths from the JSON event stream.
@@ -394,27 +374,14 @@ async fn resume(
         let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        match msg["type"].as_str() {
-            Some("thread.started") => {
-                ensure!(msg["thread_id"] == id.to_string(), "会话不符，请手动核对");
-                started = true;
-                report("accepted")?;
-            }
-            Some("item.started")
-                if started
-                    && matches!(
-                        msg["item"]["type"].as_str(),
-                        Some("request_user_input" | "approval_request")
-                    ) =>
-            {
-                report("waiting")?
-            }
-            Some("turn.started" | "item.started" | "item.completed") if started => {
-                report("running")?
-            }
-            Some("turn.completed") if started => break,
-            Some("turn.failed") => bail!("续跑未完成，请在原会话查看"),
-            _ => {}
+        match stream.event(&msg) {
+            Progress::WrongThread => bail!("会话不符，请手动核对"),
+            Progress::Matched => report("accepted")?,
+            Progress::Waiting => report("waiting")?,
+            Progress::Running => report("running")?,
+            Progress::Completed => break,
+            Progress::Failed => bail!("续跑未完成，请在原会话查看"),
+            Progress::Other => {}
         }
     }
     // A tool or child process may inherit stdout long after the turn ends.

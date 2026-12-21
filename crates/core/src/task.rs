@@ -1,0 +1,155 @@
+//! Model selection and CLI tasks. Never pass prompts on the command line.
+use anyhow::{ensure, Result};
+
+pub const DEFAULT_PROMPT_C: &std::ffi::CStr = c"ciallo";
+pub const DEFAULT_WAKE_PROMPT: &str = match DEFAULT_PROMPT_C.to_str() {
+    Ok(s) => s,
+    Err(_) => panic!("invalid prompt"),
+};
+pub const DEFAULT_TEST_PROMPT: &str = DEFAULT_WAKE_PROMPT;
+pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
+pub const PELICAN_LABEL: &str = "鹈鹕测试";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestSettings {
+    pub model: String,
+    pub effort: String,
+}
+
+impl TestSettings {
+    pub fn default_effort(model: &str) -> &'static str {
+        if model == DEFAULT_TEST_MODEL {
+            "max"
+        } else {
+            "medium"
+        }
+    }
+
+    pub fn new(model: &str, effort: &str) -> Result<Self> {
+        let model = model.trim();
+        ensure!(!model.is_empty(), "请选择或输入模型");
+        ensure!(
+            model.len() <= 128
+                && !model.starts_with('-')
+                && !model.contains(|c: char| c.is_whitespace() || c.is_control()),
+            "请输入有效的模型名称（最多 128 字节，不能包含空格）"
+        );
+        ensure!(
+            crate::upstream::TEST_EFFORTS
+                .iter()
+                .any(|&(id, _)| id == effort),
+            "请选择思考强度"
+        );
+        Ok(Self {
+            model: model.into(),
+            effort: effort.into(),
+        })
+    }
+
+    pub fn summary(&self) -> String {
+        format!("{}  ·  {}", self.model, self.effort)
+    }
+}
+
+#[test]
+fn benchmark_selection_is_validated_before_scheduling() {
+    assert_eq!(TestSettings::default_effort(DEFAULT_TEST_MODEL), "max");
+    for &(id, _) in crate::upstream::TEST_EFFORTS {
+        assert_eq!(
+            TestSettings::new("  custom-id  ", id).unwrap().model,
+            "custom-id"
+        );
+    }
+    for invalid in ["", " -c", "bad model", "bad\nmodel", &"a".repeat(129)] {
+        assert!(TestSettings::new(invalid, "max").is_err());
+    }
+    assert!(TestSettings::new(DEFAULT_TEST_MODEL, "bogus").is_err());
+}
+
+pub const MAX_PROMPT: usize = 4_000;
+
+pub fn reply_seconds(drawing: bool) -> u64 {
+    if drawing {
+        900
+    } else {
+        180
+    }
+}
+
+/// The Mac helper accepts only these IDs over its existing IPC boundary.
+/// Desktop form input on Windows also supports custom model names.
+pub fn restricted_model(model: &str) -> bool {
+    (1..=100).contains(&model.len())
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b".-_:".contains(&ch))
+}
+
+impl TestSettings {
+    pub fn restricted(model: &str, effort: &str) -> Result<Self> {
+        ensure!(restricted_model(model), "请选择支持的模型和推理强度");
+        Self::new(model, effort).map_err(|_| anyhow::anyhow!("请选择支持的模型和推理强度"))
+    }
+}
+
+pub fn prompt_args(test: Option<&TestSettings>) -> Vec<String> {
+    let mut args = [
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+    ]
+    .map(String::from)
+    .into_iter()
+    .collect::<Vec<_>>();
+    if let Some(test) = test {
+        args.extend([
+            "--model".into(),
+            test.model.clone(),
+            "-c".into(),
+            format!(r#"model_reasoning_effort="{}""#, test.effort),
+        ]);
+    }
+    args.push("-".into());
+    args
+}
+
+pub fn reply(bytes: &[u8], trim: bool) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let body = if trim { text.trim() } else { &text };
+    body.chars().take(120_000).collect()
+}
+
+#[test]
+fn task_policy_is_compatible_with_old_custom_ids_and_strict_ipc() {
+    assert_eq!(DEFAULT_TEST_PROMPT, "ciallo");
+    let settings = TestSettings::restricted("demo:1.0_2", "medium").unwrap();
+    assert!(TestSettings::restricted("demo/1", "medium").is_err());
+    assert!(TestSettings::new("demo/1", "medium").is_ok());
+    assert_eq!(
+        prompt_args(Some(&settings)),
+        [
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--model",
+            "demo:1.0_2",
+            "-c",
+            r#"model_reasoning_effort="medium""#,
+            "-"
+        ]
+    );
+    assert_eq!(prompt_args(None).last().unwrap(), "-");
+    assert_eq!(reply(b" x\n", true), "x");
+    assert_eq!(reply(b" x\n", false), " x\n");
+    assert_eq!(
+        reply("字".repeat(120_001).as_bytes(), false)
+            .chars()
+            .count(),
+        120_000
+    );
+}

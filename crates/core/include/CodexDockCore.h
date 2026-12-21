@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// By-value ABI. Missing observations are NaN, never zero or "100%".
+// Quota ABI. Missing observations are NaN, never zero or "100%".
 typedef struct {
     double short_left, week_left, short_reset, week_reset;
     bool blocked;
@@ -27,3 +27,7 @@ uint8_t cd_parallel(uint8_t requested);
 bool cd_can_start(uintptr_t busy, uintptr_t limit, bool directory_busy);
 // Replaces project numbers with source row indices, in dispatch order.
 void cd_recovery_order(uintptr_t *projects, uintptr_t count);
+
+const char *cd_default_prompt(void);
+uintptr_t cd_prompt_limit(void);
+bool cd_model_allowed(const uint8_t *utf8, uintptr_t length);
