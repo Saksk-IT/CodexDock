@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod cli_transport;
 #[cfg(target_os = "macos")]
 mod macos;
 

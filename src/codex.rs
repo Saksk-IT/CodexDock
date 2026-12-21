@@ -1,8 +1,9 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
-use crate::auth;
 use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings, PELICAN_LABEL};
 use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
+use crate::{auth, cli_transport};
 use anyhow::{anyhow, bail, ensure, Context, Result};
+pub(crate) use codexdock_core::task::ReplyTimeout;
 use codexdock_core::{
     quota::Report,
     recovery::{self, Progress},
@@ -15,12 +16,11 @@ use serde_json::Value;
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
     time::timeout,
 };
 
@@ -68,117 +68,49 @@ fn command(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Command> 
         .env("CODEX_HOME", home)
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(HIDDEN)
-        .kill_on_drop(true);
-    Ok(cmd)
+        .creation_flags(HIDDEN);
+    Ok(cli_transport::piped(cmd))
 }
 
-struct Client {
+type Client = cli_transport::Server<Desktop>;
+struct Desktop {
     proxy: Option<Endpoint>,
-    child: Child,
-    lines: Lines<BufReader<ChildStdout>>,
-    seq: u32,
 }
 
-// The CLI can include URLs, response bodies and logins in the RPC error.
-// Only the fixed category and our own short message may leave this layer.
-fn request_error(method: &str, message: &str, proxied: bool) -> anyhow::Error {
-    let msg = message.to_ascii_lowercase();
-    if msg.split(|c: char| !c.is_ascii_digit()).any(|s| s == "401")
-        || [
-            "unauthorized",
-            "not authenticated",
-            "login required",
-            "invalid_grant",
-            "refresh_token_expired",
-            "refresh_token_reused",
-            "refresh_token_invalidated",
-            "invalid_refresh_token",
-            "refresh token was revoked",
-            "refresh token has expired",
-        ]
-        .iter()
-        .any(|pattern| msg.contains(pattern))
-    {
-        return anyhow!("登录已失效，请重新授权");
-    }
-    let category = crate::diagnostics::category(&msg);
-    if method == "initialize" && category == "timeout" {
-        return anyhow!("Codex 本地进程初始化超时，请重试。");
-    }
-    let transport = matches!(
-        category,
-        "timeout" | "dns" | "refused" | "reset" | "tls" | "unreachable" | "proxy"
-    ) || msg.contains("error sending request")
-        || msg.contains("connection failed");
-    if method != "initialize" && transport {
-        if proxied {
-            return ConnectionFailure(if category == "timeout" {
-                "通过代理访问服务超时，请在「代理管理」检测出口后重试。"
-            } else {
-                "通过代理连接服务失败，请在「代理管理」检测出口后重试。"
-            })
-            .into();
+impl cli_transport::Protocol for Desktop {
+    const RESPONSE: ResponsePolicy = ResponsePolicy::AllowMissingResult;
+    const DEADLINE: Option<Duration> = Some(Duration::from_secs(22));
+    fn request_error(&self, method: &str, failure: rpc::Failure) -> anyhow::Error {
+        use rpc::Failure;
+        match failure {
+            Failure::Login => anyhow!("登录已失效，请重新授权"),
+            Failure::InitializationTimeout => anyhow!("Codex 本地进程初始化超时，请重试。"),
+            Failure::Transport | Failure::Timeout if self.proxy.is_some() => {
+                ConnectionFailure(if failure == Failure::Timeout {
+                    "通过代理访问服务超时，请在「代理管理」检测出口后重试。"
+                } else {
+                    "通过代理连接服务失败，请在「代理管理」检测出口后重试。"
+                })
+                .into()
+            }
+            Failure::Transport | Failure::Timeout => anyhow!("连接服务失败，请检查网络后重试。"),
+            Failure::Other => anyhow!("Codex 请求未完成（{}）", method),
         }
-        return anyhow!("连接服务失败，请检查网络后重试。");
     }
-    anyhow!("Codex 请求未完成（{}）", method)
+}
+
+#[cfg(test)]
+fn request_error(method: &str, message: &str, proxied: bool) -> anyhow::Error {
+    use cli_transport::Protocol;
+    Desktop {
+        proxy: proxied.then(|| Endpoint::new(8080).unwrap()),
+    }
+    .request_error(method, rpc::failure(method, message))
 }
 
 impl Client {
     async fn open(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Self> {
-        let mut child = command(exe, home, proxy)?
-            .arg("app-server")
-            .spawn()
-            .context("无法启动官方 Codex 本地进程")?;
-        let lines = BufReader::new(child.stdout.take().context("无法读取 Codex 输出")?).lines();
-        let mut c = Self {
-            proxy,
-            child,
-            lines,
-            seq: 0,
-        };
-        c.call(Request::initialize(env!("CARGO_PKG_VERSION")))
-            .await?;
-        c.send(rpc::initialized()).await?;
-        Ok(c)
-    }
-    async fn send(&mut self, request: Value) -> Result<()> {
-        let writer = self.child.stdin.as_mut().context("Codex 连接已关闭")?;
-        let encoded = rpc::line(&request)?;
-        writer.write_all(&encoded).await?;
-        writer.flush().await?;
-        Ok(())
-    }
-    async fn recv(&mut self) -> Result<Value> {
-        let line = self.lines.next_line().await?.context("Codex 已关闭连接")?;
-        serde_json::from_str(&line).context("Codex 本地协议格式不兼容")
-    }
-    async fn call(&mut self, request: Request) -> Result<Value> {
-        let method = request.method;
-        let message = request.message(&mut self.seq);
-        self.send(message).await?;
-        timeout(Duration::from_secs(22), async {
-            loop {
-                let message = self.recv().await?;
-                if let Some(result) =
-                    rpc::response(message, self.seq, ResponsePolicy::AllowMissingResult)
-                {
-                    return result.map_err(|err| {
-                        request_error(
-                            method,
-                            err["message"].as_str().unwrap_or_default(),
-                            self.proxy.is_some(),
-                        )
-                    });
-                }
-            }
-        })
-        .await
-        .map_err(|_| request_error(method, "timeout", self.proxy.is_some()))?
+        Self::connect(command(exe, home, proxy)?, Desktop { proxy }).await
     }
 }
 
@@ -285,24 +217,17 @@ async fn sync(
     let refresh =
         !matches!(job, Job::Login | Job::Local) && crate::transfer::refresh_due(&account, root)?;
     let response = cli.call(Request::account(refresh)).await?;
-    let user = &response["account"];
-    if user.is_null() {
-        bail!("尚未登录，请在浏览器中授权")
-    }
-    ensure!(user["type"] == "chatgpt", "仅支持 ChatGPT 账号");
-    let email = user["email"]
-        .as_str()
-        .context("未返回邮箱，无法确认账号")?
-        .trim()
-        .to_lowercase();
-    let uid = response["userId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(String::from);
+    let user = rpc::identity(&response).map_err(|err| match err {
+        rpc::IdentityError::SignedOut => anyhow!("尚未登录，请在浏览器中授权"),
+        rpc::IdentityError::Unsupported => anyhow!("仅支持 ChatGPT 账号"),
+        rpc::IdentityError::MissingEmail => anyhow!("未返回邮箱，无法确认账号"),
+    })?;
+    let email = user.email.trim().to_lowercase();
+    let uid = user.user.filter(|s| !s.is_empty()).map(String::from);
     if local {
         account = Account::new(Contact {
             email,
-            plan: user["planType"].as_str().unwrap_or("").into(),
+            plan: user.plan.unwrap_or("").into(),
             ..Default::default()
         })?;
         return Ok(Update {
@@ -319,14 +244,10 @@ async fn sync(
     );
     account.uid = uid;
     crate::transfer::sync_profile_identity(&mut account, home)?;
-    if let Some(workspace) = user["workspaceName"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(workspace) = user.workspace.map(str::trim).filter(|s| !s.is_empty()) {
         account.workspace_name = Some(workspace.to_owned());
     }
-    account.contact.plan = user["planType"].as_str().unwrap_or("未知").to_owned();
+    account.contact.plan = user.plan.unwrap_or("未知").to_owned();
     account.access = Access::Verified;
     account.retry = None;
     account.issue.clear();
@@ -390,7 +311,7 @@ async fn sync(
             root,
             prompt,
             test.as_ref(),
-            cli.proxy,
+            cli.policy.proxy,
             reply_limit(label),
         )
         .await?;
@@ -423,19 +344,6 @@ fn reply_limit(label: &str) -> Duration {
     Duration::from_secs(task::reply_seconds(label == PELICAN_LABEL))
 }
 
-#[derive(Debug)]
-pub(crate) struct ReplyTimeout(pub Duration);
-
-impl std::fmt::Display for ReplyTimeout {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "等待回复超时（{} 分钟），未收到完整结果。请稍后重试。",
-            self.0.as_secs() / 60
-        )
-    }
-}
-
 async fn run_test(
     exe: &Path,
     home: &Path,
@@ -449,32 +357,10 @@ async fn run_test(
     cmd.args(task::prompt_args(test));
     let dir = root.join("tasks").join(crate::model::new_id());
     std::fs::create_dir_all(&dir)?;
-    let result = execute_prompt(cmd.current_dir(&dir), prompt, limit).await;
+    let result =
+        cli_transport::execute(cmd.current_dir(&dir), prompt, limit, task::Output::Trimmed).await;
     let _ = std::fs::remove_dir(&dir);
     result
-}
-
-async fn execute_prompt(cmd: &mut Command, prompt: &str, limit: Duration) -> Result<String> {
-    let mut child = cmd.spawn()?;
-    let mut input = child.stdin.take().context("无法写入提示词")?;
-    let mut output = child.stdout.take().context("无法读取 Codex 回复")?;
-    let mut bytes = Vec::new();
-    let result = timeout(limit, async {
-        input.write_all(prompt.as_bytes()).await?;
-        drop(input);
-        output.read_to_end(&mut bytes).await?;
-        child.wait().await
-    })
-    .await;
-    // On Windows the CLI can hold its working directory open until it exits.
-    if !matches!(result, Ok(Ok(_))) {
-        let _ = child.kill().await;
-    }
-    let status = result.context(ReplyTimeout(limit))??;
-    ensure!(status.success(), "任务未完成，请检查 Codex 登录及模型设置");
-    let text = task::reply(&bytes, true);
-    ensure!(!text.is_empty(), "没有收到回复");
-    Ok(text)
 }
 
 pub(crate) struct Resume<'a> {

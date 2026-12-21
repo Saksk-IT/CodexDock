@@ -1,7 +1,7 @@
 //! Small, short-lived connections to the selected profile's official CLI.
 //! Never forward server errors, stderr, authentication data or full thread records.
 use super::{launch, storage::Options};
-use crate::upstream;
+use crate::{cli_transport, upstream};
 use anyhow::{bail, ensure, Context, Result};
 use codexdock_core::{
     quota::{Report, WakeBlock},
@@ -10,61 +10,31 @@ use codexdock_core::{
     task,
 };
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{fs, path::Path, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::Command,
     time::timeout,
 };
 use uuid::Uuid;
 
 mod scan;
 
-struct Client {
-    _child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    seq: u32,
+type Client = cli_transport::Server<Helper>;
+struct Helper;
+
+impl cli_transport::Protocol for Helper {
+    const RESPONSE: ResponsePolicy = ResponsePolicy::RequireResult;
+    // The helper enforces a deadline on the entire operation, including startup.
+    const DEADLINE: Option<Duration> = None;
+    fn request_error(&self, method: &str, _failure: rpc::Failure) -> anyhow::Error {
+        anyhow::anyhow!("Codex 请求失败（{method}），请检查登录、代理和 CLI 版本")
+    }
 }
 
 impl Client {
-    async fn start(mut cmd: Command) -> Result<Self> {
-        let mut child = cmd.arg("app-server").spawn()?;
-        let mut client = Self {
-            input: child.stdin.take().context("无法连接 CLI 输入")?,
-            output: BufReader::new(child.stdout.take().context("无法连接 CLI 输出")?),
-            _child: child,
-            seq: 0,
-        };
-        client
-            .call(Request::initialize(env!("CARGO_PKG_VERSION")))
-            .await?;
-        client.send(rpc::initialized()).await?;
-        Ok(client)
-    }
-
-    async fn send(&mut self, msg: Value) -> Result<()> {
-        let buf = rpc::line(&msg)?;
-        self.input.write_all(&buf).await?;
-        Ok(())
-    }
-
-    async fn receive(&mut self) -> Result<Value> {
-        loop {
-            let mut bytes = Vec::new();
-            const LIMIT: u64 = 16 * 1024 * 1024;
-            let n = (&mut self.output)
-                .take(LIMIT)
-                .read_until(b'\n', &mut bytes)
-                .await?;
-            ensure!(
-                n > 0 && n < LIMIT as usize,
-                "CLI 返回异常，请检查客户端版本"
-            );
-            if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
-                return Ok(msg);
-            }
-        }
+    async fn start(cmd: Command) -> Result<Self> {
+        Self::connect(cmd, Helper).await
     }
 
     async fn login(&mut self) -> Result<()> {
@@ -89,20 +59,6 @@ impl Client {
             if msg["method"] == "account/login/completed" && msg["params"]["loginId"] == key {
                 ensure!(msg["params"]["success"] == true, "授权未完成，请重试");
                 return Ok(());
-            }
-        }
-    }
-
-    async fn call(&mut self, request: Request) -> Result<Value> {
-        let method = request.method;
-        let message = request.message(&mut self.seq);
-        self.send(message).await?;
-        loop {
-            let msg = self.receive().await?;
-            if let Some(result) = rpc::response(msg, self.seq, ResponsePolicy::RequireResult) {
-                return result.map_err(|_| {
-                    anyhow::anyhow!("Codex 请求失败（{method}），请检查登录、代理和 CLI 版本")
-                });
             }
         }
     }
@@ -185,19 +141,12 @@ impl Client {
 
     async fn account(&mut self) -> Result<Value> {
         let who = self.call(Request::account(false)).await?;
-        let account = &who["account"];
-        ensure!(
-            account["type"] == "chatgpt",
-            "请先在此实例登录 ChatGPT 账号"
-        );
-        let email = account["email"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .context("无法核对登录账号")?;
-        Ok(
-            json!({"email":email, "userId":who["userId"].as_str(), "plan":account["planType"].as_str(),
-            "workspace":account["workspaceName"].as_str()}),
-        )
+        let identity = rpc::identity(&who).map_err(|err| match err {
+            rpc::IdentityError::MissingEmail => anyhow::anyhow!("无法核对登录账号"),
+            _ => anyhow::anyhow!("请先在此实例登录 ChatGPT 账号"),
+        })?;
+        Ok(json!({"email":identity.email, "userId":identity.user,
+            "plan":identity.plan, "workspace":identity.workspace}))
     }
 }
 
@@ -276,36 +225,18 @@ async fn prompt(mut cmd: Command, test: Option<(&str, &str)>, input: &Value) -> 
         .transpose()?;
     cmd.current_dir(temp)
         .args(task::prompt_args(settings.as_ref()));
-    let output = timeout(Duration::from_secs(seconds), async {
-        let mut child = cmd.spawn()?;
-        let mut input = child.stdin.take().context("无法发送任务")?;
-        input.write_all(text.as_bytes()).await?;
-        drop(input);
-        let mut buf = vec![];
-        child
-            .stdout
-            .take()
-            .context("未收到回复")?
-            .take(1_048_576)
-            .read_to_end(&mut buf)
-            .await?;
-        ensure!(
-            buf.len() < 1_048_576 && child.wait().await?.success() && !buf.is_empty(),
-            "任务未完成，请检查模型和账号状态"
-        );
-        Ok::<_, anyhow::Error>(task::reply(&buf, false))
-    })
-    .await;
-    output.context("等待任务回复超时")?
+    cli_transport::execute(
+        &mut cmd,
+        text,
+        Duration::from_secs(seconds),
+        task::Output::Bounded,
+    )
+    .await
 }
 
 fn command(cli: &Path, home: &Path, options: &Options) -> Result<Command> {
-    let mut cmd = Command::from(launch::cli(cli, home, home, options.background_route())?);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    Ok(cmd)
+    let cmd = Command::from(launch::cli(cli, home, home, options.background_route())?);
+    Ok(cli_transport::piped(cmd))
 }
 
 fn login_key(binding: &super::transfer::Binding) -> String {

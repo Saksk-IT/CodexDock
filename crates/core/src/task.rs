@@ -112,6 +112,61 @@ pub fn prompt_args(test: Option<&TestSettings>) -> Vec<String> {
     args
 }
 
+#[derive(Debug)]
+pub struct ReplyTimeout(pub std::time::Duration);
+
+impl std::fmt::Display for ReplyTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "等待回复超时（{} 分钟），未收到完整结果。请稍后重试。",
+            self.0.as_secs() / 60
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Output {
+    Trimmed,
+    Bounded,
+}
+
+impl Output {
+    pub fn limit(self) -> u64 {
+        match self {
+            Self::Trimmed => u64::MAX,
+            Self::Bounded => 1_048_576,
+        }
+    }
+
+    pub fn check_size(self, len: usize) -> Result<()> {
+        ensure!(
+            (len as u64) < self.limit(),
+            "任务未完成，请检查模型和账号状态"
+        );
+        Ok(())
+    }
+
+    pub fn finish(self, success: bool, bytes: &[u8]) -> Result<String> {
+        self.check_size(bytes.len())?;
+        match self {
+            Self::Trimmed => {
+                ensure!(success, "任务未完成，请检查 Codex 登录及模型设置");
+                let text = reply(bytes, true);
+                ensure!(!text.is_empty(), "没有收到回复");
+                Ok(text)
+            }
+            Self::Bounded => {
+                ensure!(
+                    success && !bytes.is_empty(),
+                    "任务未完成，请检查模型和账号状态"
+                );
+                Ok(reply(bytes, false))
+            }
+        }
+    }
+}
+
 pub fn reply(bytes: &[u8], trim: bool) -> String {
     let text = String::from_utf8_lossy(bytes);
     let body = if trim { text.trim() } else { &text };
@@ -148,4 +203,15 @@ fn task_policy_is_compatible_with_old_custom_ids_and_strict_ipc() {
             .count(),
         120_000
     );
+}
+
+#[test]
+fn platform_reply_bounds_do_not_truncate_silently_at_the_pipe_limit() {
+    let cap = 1_048_576;
+    assert!(Output::Bounded.check_size(cap - 1).is_ok());
+    assert!(Output::Bounded.check_size(cap).is_err());
+    assert!(Output::Trimmed.check_size(cap).is_ok());
+    assert!(Output::Trimmed.finish(true, b"  ").is_err());
+    assert!(Output::Bounded.finish(true, b"").is_err());
+    assert!(Output::Bounded.finish(false, b"partial").is_err());
 }
