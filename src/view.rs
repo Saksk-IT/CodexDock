@@ -2,7 +2,7 @@ use crate::{
     app::{App, Operation, Popup},
     model::*,
     paint::*,
-    tasks::{Kind, Tasks},
+    tasks::{Kind, KindLabel, Tasks},
     upstream::InstanceLaunchMode,
 };
 use chrono::{Local, TimeZone};

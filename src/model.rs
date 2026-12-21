@@ -103,11 +103,8 @@ pub struct RefreshRetry {
     pub at: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefreshGroup {
-    Pool,
-    Running,
-}
+pub use codexdock_core::scheduling::RefreshGroup;
+use codexdock_core::scheduling::{self, Retry};
 
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -241,17 +238,20 @@ impl Account {
     pub fn refresh_due(&self, periodic: bool, t: i64) -> bool {
         // A regular quota check must never bypass an account's backoff.
         // Older versions saved the failure but had no retry deadline.
-        match self.access {
-            Access::Offline => self.retry.is_none_or(|r| t >= r.at),
-            _ => periodic,
-        }
+        let retry = match self.access {
+            Access::Offline => self
+                .retry
+                .map_or(Retry::LegacyFailure, |r| Retry::After(r.at as f64)),
+            _ => Retry::Periodic,
+        };
+        scheduling::due(periodic, retry, t as f64)
     }
     pub fn refresh_failed(&mut self, at: i64) {
-        let failures = self.retry.map_or(1, |r| r.failures.saturating_add(1));
+        let (failures, delay) = scheduling::failure(self.retry.map_or(0, |r| r.failures), u32::MAX);
         self.access = Access::Offline;
         self.retry = Some(RefreshRetry {
             failures,
-            at: at + i64::from(quota::retry_seconds(failures)),
+            at: at.saturating_add(i64::from(delay)),
         });
     }
     pub fn can_wake(&self) -> bool {

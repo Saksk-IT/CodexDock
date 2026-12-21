@@ -840,12 +840,15 @@ final class Workspace: ObservableObject {
         if !automatic { batch.removeAll { $0.automatic && requested.contains($0.id) } }
         var scheduled = Set(batch.map(\.id)).union(jobs.keys)
         var additions: [QueuedTask] = []
-        for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) && !launching.contains(item.id) {
-            if let linked = item.linkedID, scheduled.contains(linked) || launching.contains(linked) { continue }
-            if action == "account" && !item.hasLogin && accounts[item.id] == nil && !pendingLogins.contains(item.id) { continue }
+        for item in items {
+            let linkedBusy = item.linkedID.map { scheduled.contains($0) || launching.contains($0) } ?? false
+            let info = accounts[item.id]
+            guard SharedCore.acceptTask(action, duplicate: scheduled.contains(item.id),
+                reserved: launching.contains(item.id) || linkedBusy, archived: item.options.archived,
+                authorized: item.hasLogin || info != nil || pendingLogins.contains(item.id),
+                observed: info?.limits != nil) else { continue }
             var fields = parameters
-            if action != "account" {
-                guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
+            if action != "account", let info {
                 fields.merge(info.identity) { _, current in current }
             }
             scheduled.insert(item.id)
@@ -887,10 +890,7 @@ final class Workspace: ObservableObject {
     private func drain() {
         // A slow test must not hold up quota checks (or vice versa). Skip
         // saturated lanes rather than leaving runnable work behind the head.
-        while let index = batch.firstIndex(where: { task in
-            let limit = ["account", "test"].contains(task.action) ? 3 : 1
-            return executing.values.filter { $0.action == task.action }.count < limit
-        }) {
+        while let index = SharedCore.nextTask(batch, running: executing) {
             let next = batch.remove(at: index)
             guard let item = records.first(where: { $0.id == next.id }),
                   next.action != "test" || next.accountID == item.libraryID,

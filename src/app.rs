@@ -8,7 +8,7 @@ use crate::{
     paint::*,
     proxy::{Route, Target},
     store::Store,
-    tasks::{Kind, Task, Tasks},
+    tasks::{Kind, KindLabel, Task, Tasks},
     transfer,
     upstream::{InstanceLaunchMode, PELICAN},
 };
@@ -789,15 +789,9 @@ impl App {
         if self.data.refresh <= 0 && running <= 0 {
             return false;
         }
-        let advance = |last: &mut i64, interval: i64| {
-            let due = interval > 0 && t - *last >= interval;
-            if due {
-                *last = t;
-            }
-            due
-        };
-        let pool_due = advance(&mut self.last_pool_sync, self.data.refresh);
-        let running_due = advance(&mut self.last_running_sync, running);
+        use codexdock_core::scheduling::advance;
+        let pool_due = advance(&mut self.last_pool_sync, self.data.refresh, t);
+        let running_due = advance(&mut self.last_running_sync, running, t);
         let mut queued = false;
         let mut countdown = false;
         for a in &self.data.accounts {

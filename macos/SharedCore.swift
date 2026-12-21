@@ -124,3 +124,42 @@ enum SharedCore {
         Double(cd_retry_seconds(UInt32(clamping: failures)))
     }
 }
+
+extension SharedCore {
+    private static func jobKind(_ action: String) -> UInt8 {
+        switch action {
+        case "account": return UInt8(CDRefresh)
+        case "test": return UInt8(CDTest)
+        case "wake": return UInt8(CDWake)
+        case "redeem": return UInt8(CDRedeem)
+        case "authorize": return UInt8(CDLogin)
+        default: return UInt8(CDOther)
+        }
+    }
+
+    static func acceptTask(_ action: String, duplicate: Bool, reserved: Bool, archived: Bool,
+                           authorized: Bool, observed: Bool) -> Bool {
+        cd_accept_task(CDOffer(kind: jobKind(action), duplicate: duplicate, reserved: reserved, archived: archived,
+                               authorized: authorized, observed: observed))
+    }
+
+    static func nextTask(_ batch: [QueuedTask], running: [String: QueuedTask]) -> Int? {
+        guard !batch.isEmpty else { return nil }
+        let counts = running.values.reduce(into: [String: UInt]()) { $0[$1.action, default: 0] += 1 }
+        let slots = batch.map { CDSlot(kind: jobKind($0.action), active: counts[$0.action, default: 0]) }
+        let index = slots.withUnsafeBufferPointer { cd_next_task($0.baseAddress, UInt($0.count)) }
+        return index < UInt(batch.count) ? Int(index) : nil
+    }
+
+    static func refreshDue(interval: TimeInterval, completed: Date?, postponed: Date?, failure: RefreshPlan.Failure?,
+                           automaticRetry: Bool, now: Date) -> Bool {
+        let state = CDRefreshSchedule(interval: interval, completed: completed?.timeIntervalSinceReferenceDate ?? .nan,
+            postponed: postponed?.timeIntervalSinceReferenceDate ?? .nan,
+            retry: failure?.retry?.timeIntervalSinceReferenceDate ?? .nan, failed: failure != nil, automatic_retry: automaticRetry)
+        return cd_refresh_due(state, now.timeIntervalSinceReferenceDate)
+    }
+
+    static func nextFailure(_ previous: Int) -> Int {
+        Int(cd_next_failure(UInt32(clamping: previous)))
+    }
+}

@@ -9,6 +9,7 @@ pub mod preview;
 pub mod quota;
 pub mod recovery;
 pub mod rpc;
+pub mod scheduling;
 pub mod task;
 pub mod upstream;
 

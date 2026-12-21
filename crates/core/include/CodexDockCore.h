@@ -39,3 +39,5 @@ bool cd_record_mark(bool previous, bool flagged, bool explicit_mark);
 
 typedef struct { uintptr_t offset, length; bool html, found; } CDDrawingRange;
 CDDrawingRange cd_drawing(const uint8_t *utf8, uintptr_t length);
+
+#include "Scheduling.h"
