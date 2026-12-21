@@ -99,22 +99,26 @@ pub(crate) enum Status {
     Stopped,
 }
 impl Current {
+    pub(super) fn turn_state(&self, confirmed_empty: bool) -> codexdock_core::recovery::Turn {
+        codexdock_core::recovery::inspect(
+            self.active,
+            self.waiting,
+            self.turn.is_some(),
+            self.state.as_deref(),
+            self.error.as_deref(),
+            confirmed_empty,
+        )
+    }
+
     fn status(&self) -> Status {
-        use Status::*;
-        if self.active {
-            return if self.waiting {
-                Waiting
-            } else if self.turn.is_some() && self.state.as_deref() == Some("inProgress") {
-                Running
-            } else {
-                Unknown
-            };
-        }
-        match self.state.as_deref() {
-            Some("completed") => Done,
-            Some("interrupted" | "cancelled" | "canceled") => Stopped,
-            Some("failed") => Failed,
-            _ => Unknown,
+        use codexdock_core::recovery::Turn;
+        match self.turn_state(false) {
+            Turn::Waiting => Status::Waiting,
+            Turn::Running => Status::Running,
+            Turn::Completed => Status::Done,
+            Turn::Cancelled | Turn::Interrupted => Status::Stopped,
+            Turn::Failed | Turn::Quota => Status::Failed,
+            Turn::Unknown | Turn::Missing => Status::Unknown,
         }
     }
 }

@@ -112,15 +112,8 @@ pub(super) fn recompute(row: &mut Row, t: &Current, since: i64, empty: bool) -> 
     if !row.matches(t) {
         return Changed;
     }
-    use codexdock_core::recovery::{inspect, Turn};
-    match inspect(
-        t.active,
-        t.waiting,
-        t.turn.is_some(),
-        t.state.as_deref(),
-        t.error.as_deref(),
-        empty,
-    ) {
+    use codexdock_core::recovery::Turn;
+    match t.turn_state(empty) {
         Turn::Waiting => Approval,
         Turn::Running => Active,
         Turn::Quota
