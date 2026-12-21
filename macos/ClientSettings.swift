@@ -20,7 +20,7 @@ struct ClientSettings: View {
     @State private var permissions = false
     @State private var confirmClear = false
     @State private var clearError = false
-    @State private var retryAllowed = false
+    @State private var migration: String?
     @AppStorage("offerForceQuit") private var offerForceQuit = false
 
     var body: some View {
@@ -28,7 +28,7 @@ struct ClientSettings: View {
             preferences.tabItem { Label("常规", systemImage: "gearshape") }
             refreshSettings.tabItem { Label("额度与提醒", systemImage: "gauge.with.dots.needle.50percent") }
             UpdateSettings(workspace: workspace).tabItem { Label("关于与更新", systemImage: "info.circle") }
-        }.frame(width: 550, height: 535)
+        }.frame(width: 550, height: 535).dockControls()
         .sheet(isPresented: $permissions) { AccessGuide() }
         .confirmationDialog("清除此 Mac 上的诊断日志？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清除日志", role: .destructive) {
@@ -112,12 +112,17 @@ struct ClientSettings: View {
                     Spacer()
                     Button("清除诊断日志…") { confirmClear = true }
                 }
-                Button("重试钥匙串访问") {
-                    LocalSecrets.settings.allowRetry()
-                    retryAllowed = true
-                }
-                Text(retryAllowed ? "下次使用续跑或代理时会重新请求访问。" : "续跑设置和代理节点各自授权一次，退出应用后清除内存中的密钥。拒绝后暂停请求。")
+                Text("密码、验证器、代理和恢复设置以明文保存在本机。请勿共享应用数据目录。")
                     .font(.callout).foregroundStyle(.secondary)
+                DisclosureGroup("从旧版钥匙串迁移") {
+                    Text("点击对应按钮会请求访问钥匙串，并在本机保存明文副本。原件保留。旧账号密码和验证器请在对应授权窗口的“本机资料”中按需迁移。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        Button("导入旧版恢复设置") { migrate(.recovery) }
+                        Button("导入旧版代理设置") { migrate(.nodes) }
+                    }
+                    if let migration { Text(migration).font(.callout) }
+                }
                 Toggle("手动退出或重启超时后，询问是否强制退出", isOn: $offerForceQuit)
                 Text("强制退出可能丢失未保存的工作。自动换号始终只尝试正常退出。")
                     .foregroundStyle(.secondary).font(.callout)
@@ -134,6 +139,14 @@ struct ClientSettings: View {
         .onChange(of: menuSessions) { workspace.refreshMenuSessions(force: true) }
         .onChange(of: showMenuBar) { workspace.refreshMenuSessions(force: true) }
         .disabled(workspace.busy)
+    }
+
+    private func migrate(_ item: LocalSecrets.Item) {
+        do {
+            try LocalSecrets.migrate(item)
+            migration = "已保存到本机。日常使用无需访问钥匙串。"
+            if item == .recovery { workspace.recoveryChanged(RecoveryPlan.global) }
+        } catch { migration = error.localizedDescription }
     }
 
     private func picker(_ path: Binding<String>, bundle: Bool) -> some View {

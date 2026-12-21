@@ -28,46 +28,57 @@ struct SessionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             let hasRows = page?.threads.isEmpty == false
-            HStack {
-                if hasRows {
-                    TextField("搜索已加载的会话或项目", text: $query).textFieldStyle(.roundedBorder)
-                } else {
-                    Text("最近会话").font(.headline)
-                    Spacer()
-                }
-                Button("重新载入") { Task { await load() } }.disabled(loading)
-                Button("终端选择…") { workspace.run(["terminal-resume", item.id]) }
-            }.disabled(workspace.state?.cli == nil)
-            if hasRows {
-                HStack {
-                    Picker("会话状态", selection: $status) {
-                        Text("全部会话").tag(0)
-                        Text("进行中").tag(1)
-                        Text("其他会话").tag(2)
-                    }.labelsHidden().frame(width: 120)
-                    Button(marked.isEmpty ? "选前 12 条" : "取消选择") {
-                        marked = marked.isEmpty ? Set(matching.filter { $0.status != "active" }.prefix(12).map(\.id)) : []
-                    }.disabled(marked.isEmpty && !matching.contains { $0.status != "active" })
-                    Spacer()
-                    if loading { ProgressView().controlSize(.small) }
-                    Button("检查并恢复（\(marked.count)）") {
-                        targets = matching.filter { marked.contains($0.id) }
-                        review = true
-                    }.disabled(marked.isEmpty || loading)
+            let enabled = RecoveryPlan.enabled(item.id)
+            let recovering = workspace.recoveryTasks[item.id] != nil
+            HStack(spacing: 8) {
+                TextField("搜索已加载的会话或项目", text: $query).textFieldStyle(.roundedBorder)
+                    .disabled(!hasRows)
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "restore-search"))
+                    #endif
+                Picker("会话状态", selection: $status) {
+                    Text("全部会话").tag(0)
+                    Text("进行中").tag(1)
+                    Text("其他会话").tag(2)
+                }.labelsHidden().fixedSize().disabled(!hasRows)
+                Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(loading || workspace.state?.cli == nil).help("重新载入").accessibilityLabel("重新载入")
+                MoreActions(title: "更多会话操作与自动恢复设置") {
+                    Button("在终端选择会话…") { workspace.run(["terminal-resume", item.id]) }
+                        .disabled(workspace.state?.cli == nil)
+                    Divider()
+                    Button(marked.isEmpty ? "自动恢复设置…" : "为选中会话配置自动恢复…") { automatic = true }
+                        .disabled(loading || recovering)
+                    if enabled {
+                        Button("立即检查并按规则恢复") { workspace.scheduleRecovery(item.id) }
+                            .disabled(workspace.jobs[item.id] != nil)
+                        Button("关闭自动恢复", role: .destructive) { workspace.disableRecovery(item.id) }
+                    }
                 }
             }
-            let enabled = RecoveryPlan.enabled(item.id)
             if hasRows || enabled {
-                HStack {
-                    Button("自动换号续跑…", systemImage: "arrow.triangle.2.circlepath") { automatic = true }
-                        .disabled(loading || (!enabled && marked.isEmpty) || workspace.recoveryTasks[item.id] != nil)
-                    Text(workspace.recoveryStatus[item.id] ?? (enabled ? "已启用" : "选择会话后可配置"))
-                        .font(.callout).foregroundStyle(.secondary).lineLimit(2)
-                    Spacer()
+                HStack(spacing: 10) {
+                    if hasRows {
+                        let count = min(12, matching.filter { $0.status != "active" }.count)
+                        Button(marked.isEmpty ? (count == 0 ? "暂无可选会话" : "选前 \(count) 条") : "取消选择") {
+                            marked = marked.isEmpty ? Set(matching.filter { $0.status != "active" }.prefix(12).map(\.id)) : []
+                        }.buttonStyle(.link).disabled(marked.isEmpty && count == 0)
+                        #if LAYOUT_TEST
+                        .background(LayoutProbe(name: "restore-select"))
+                        #endif
+                    }
+                    if loading || recovering { ProgressView().controlSize(.small) }
                     if enabled {
-                        Button("立即检查") { workspace.scheduleRecovery(item.id) }
-                            .disabled(workspace.jobs[item.id] != nil)
-                        Button("停用", role: .destructive) { workspace.disableRecovery(item.id) }
+                        let text = workspace.recoveryStatus[item.id] ?? "已启用自动恢复"
+                        Text(text).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(text)
+                    }
+                    Spacer(minLength: 0)
+                    if recovering { Button("取消本批") { workspace.cancelRecovery(item.id) } }
+                    if !marked.isEmpty {
+                        Button("检查并恢复 \(marked.count) 条") {
+                            targets = matching.filter { marked.contains($0.id) }
+                            review = true
+                        }.buttonStyle(.borderedProminent).disabled(loading || recovering)
                     }
                 }
             }
@@ -119,14 +130,19 @@ struct SessionView: View {
                             Button("互换账号并在原项目恢复…") { switching = row }
                         }.fixedSize().disabled(row.status == "active")
                     }.padding(.vertical, 6)
-                }.listStyle(.inset)
+                }.listStyle(.plain).scrollContentBackground(.hidden)
             }
             if let cursor = page?.cursor {
                 Button("载入更多") { Task { await load(cursor) } }.disabled(loading)
             }
         }
         #if LAYOUT_TEST
-        .task { page = History(threads: [], cursor: nil) }
+        .task {
+            page = History(threads: item.hasLogin ? [
+                Session(id: "thread-1", title: "继续完成测试文档的修复与回归验证", cwd: "/example/project", status: "idle", updated: 1700000000),
+                Session(id: "thread-2", title: "核对较长的项目标题是否会影响右侧的查看和恢复按钮", cwd: "/example/design", status: "active", updated: 1700000001)
+            ] : [], cursor: nil)
+        }
         #else
         .task { await load() }
         #endif
@@ -276,8 +292,11 @@ struct ActivitiesView: View {
                     .background(LayoutProbe(name: "activities-title"))
                     #endif
                 Spacer()
-                Button("导出诊断…", action: diagnostics)
-                Button("清空记录…") { clearing = true }.disabled(workspace.activities.isEmpty)
+                Button("会话总览") { workspace.selection = "sessions" }.help("查看 CLI 和桌面版的对话")
+                MoreActions(title: "任务记录操作") {
+                    Button("导出诊断…", action: diagnostics)
+                    Button("清空记录…", role: .destructive) { clearing = true }.disabled(workspace.activities.isEmpty)
+                }
             }
             Toggle("在这台 Mac 上保留最近的账号任务回复", isOn: Binding(
                 get: { workspace.rememberReplies }, set: { _ in saving = true }
@@ -290,10 +309,6 @@ struct ActivitiesView: View {
                 Text("账号测智等任务的名称、时间、模型和回复会以明文保存在本机，最多 100 条、4 MB。关闭后删除存档，仅保留本次运行的记录。终端与桌面对话不会写入这里。")
             }
             HStack {
-                Text("CLI 和桌面版的对话请在会话总览中查看。").font(.callout).foregroundStyle(.secondary)
-                Button("会话总览") { workspace.selection = "sessions" }.buttonStyle(.link)
-            }
-            HStack {
                 Picker("任务分区", selection: $workspace.showTests) {
                     Text("测智批次").tag(true)
                     Text("其他记录").tag(false)
@@ -303,7 +318,7 @@ struct ActivitiesView: View {
                     Text("全部记录").tag(0)
                     Text("有回复").tag(1)
                     Text("失败").tag(2)
-                }.labelsHidden().frame(width: 116)
+                }.labelsHidden().fixedSize()
             }
             let queue = workspace.batch.filter { ($0.action == "test") == workspace.showTests }
             if !queue.isEmpty {

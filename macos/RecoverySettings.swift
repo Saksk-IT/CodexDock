@@ -4,18 +4,22 @@ struct RecoverySettings: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
     let selected: [Session]
+    var global = false
     @Environment(\.dismiss) private var dismiss
     @State private var original: RecoveryPlan?
+    @State private var policy = RecoveryPolicy()
     @State private var backups = Set<String>()
     @State private var short = 5
     @State private var week = 10
-    @State private var prompt = "继续完成上次因额度不足而中断的任务。先检查已有进度，避免重复已经完成的操作。"
-    @State private var quitDesktop = false
+    @State private var prompt = RecoveryPlan.standardPrompt
+    @State private var quitDesktop = true
     @State private var approved = false
     @State private var checking = false
     @State private var message: String?
     @State private var blocked = false
+    @State private var copied = false
 
+    private var scope: String { global ? RecoveryPlan.global : item.id }
     private var pool: [Instance] {
         workspace.pool.filter { $0.binding != nil && !$0.options.flagged }
     }
@@ -27,125 +31,229 @@ struct RecoverySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("自动换号续跑").font(.title2.bold())
-            Text("「\(item.name)」只在工作台运行期间检查。每分钟查看一次，仅处理明确因额度不足失败的最后一轮。")
-                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(global ? "全局恢复规则" : "实例恢复规则").font(.title2.bold())
+                if !global { Text(item.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                Spacer()
+                if !global && RecoveryPlan.override(item.id) {
+                    Button("改用全局设置") { workspace.disableRecovery(item.id, inherit: true); dismiss() }
+                }
+            }
+            Picker("恢复模式", selection: $policy.mode) {
+                ForEach(RecoveryMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }.pickerStyle(.segmented).labelsHidden()
             Form {
-                Section("原项目 · \(rows.count) 个会话") {
-                    if rows.isEmpty {
-                        Text("请先回到会话页勾选 1 至 12 条会话。").foregroundStyle(.secondary)
-                    } else if selected.isEmpty, let original {
-                        ForEach(original.targets) { target in
-                            Text("\(target.id.prefix(8))  ·  \(target.cwd)").lineLimit(1).truncationMode(.middle)
-                        }
-                    } else {
-                        ForEach(selected) { session in
-                            Text(session.title).lineLimit(1).help(session.cwd ?? "缺少项目目录")
-                        }
-                        if original != nil { Text("保存后将用本次勾选替换原会话清单。").foregroundStyle(.secondary) }
+                Section {
+                    Text(description).fixedSize(horizontal: false, vertical: true)
+                    if policy.mode != .off {
+                        Stepper("5 小时剩余 ≤ \(short)%", value: $short, in: 0...90)
+                        Stepper("本周剩余 ≤ \(week)%", value: $week, in: 0...90)
                     }
                 }
-                Section("备用账号 · 两项余额均需高于阈值") {
-                    if pool.isEmpty { Text("请先在账号库中授权一个未绑定的备用账号。").foregroundStyle(.secondary) }
-                    ForEach(pool) { other in
-                        Toggle(isOn: Binding(get: { backups.contains(other.id) }, set: { enabled in
-                            if enabled { backups.insert(other.id) } else { backups.remove(other.id) }
-                            approved = false
-                        })) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(other.name).lineLimit(1).truncationMode(.middle).help(other.name)
-                                if let info = workspace.accounts[other.id], let limits = info.limits {
-                                    Text("5 小时 \(percent(limits.short))   本周 \(percent(limits.week))")
-                                        .font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                                } else { Text("请刷新额度").font(.callout).foregroundStyle(.secondary) }
+                if policy.mode.sends {
+                    sessions
+                    accounts
+                    Section("续跑指令") {
+                        TextField("续跑指令", text: $prompt, axis: .vertical).lineLimit(2...6)
+                        HStack {
+                            Button("恢复默认") { prompt = RecoveryPlan.standardPrompt }
+                            Spacer()
+                            Button(copied ? "已复制" : "复制指令") {
+                                NSPasteboard.general.clearContents()
+                                copied = NSPasteboard.general.setString(prompt, forType: .string)
                             }
                         }
                     }
-                    HStack {
-                        Stepper("短期 \(short)%", value: $short, in: 0...90)
-                        Spacer()
-                        Stepper("每周 \(week)%", value: $week, in: 0...90)
-                    }
-                    Button("刷新账号和额度") { workspace.enqueue([item] + pool) }
-                        .disabled(workspace.jobs[item.id] != nil)
-                }
-                Section("交给原项目执行的指令") {
-                    TextField("续跑指令", text: $prompt, axis: .vertical).lineLimit(2...5)
-                    Toggle("允许正常退出并重新打开本实例的桌面版", isOn: $quitDesktop)
-                    Text("退出会影响该窗口的其他工作和 Skydive。默认等待手动退出，不强制结束进程。")
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             }.formStyle(.grouped)
-            Toggle("允许切换到所选账号，并通过 CLI 在原项目发送指令。新账号可访问原实例的会话和文件。", isOn: $approved)
-                .fixedSize(horizontal: false, vertical: true)
+            if policy.mode.sends {
+                Toggle("允许\(global ? "所有沿用规则的实例" : "此实例")换号并发送指令。新账号可访问原会话和项目文件，任务会消耗额度。", isOn: $approved)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                if RecoveryPlan.enabled(item.id) {
-                    Button("停用并清除", role: .destructive) { workspace.disableRecovery(item.id); dismiss() }
+                if RecoveryPlan.enabled(scope) {
+                    Button(global ? "关闭全局规则" : "停用自动恢复", role: .destructive) {
+                        workspace.disableRecovery(scope); dismiss()
+                    }
                 }
                 Spacer()
                 if checking { ProgressView().controlSize(.small) }
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("仅检查") { validate(save: false) }.disabled(rows.isEmpty || blocked)
-                Button("保存并启用") { validate(save: true) }
+                if policy.mode.sends && !global { Button("仅检查") { validate(save: false) }.disabled(blocked) }
+                Button("保存") { validate(save: true) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(rows.isEmpty || !approved || marked.isEmpty || blocked)
+                    .disabled(blocked || (policy.mode.sends && (!approved || (!policy.automaticPool && marked.isEmpty))))
             }
         }
         .padding(20).frame(width: 570, height: 620)
         .disabled(checking).interactiveDismissDisabled(checking)
-        .onAppear {
-            do {
-                if let plan = try RecoveryPlan.load(item.id) {
-                    original = plan
-                    prompt = plan.prompt
-                    short = plan.short
-                    week = plan.week
-                    quitDesktop = plan.quitDesktop
-                    backups = Set(plan.backups)
+        .onAppear { load() }
+        .onChange(of: policy) { approved = false; message = nil }
+        .onChange(of: short) { approved = false }
+        .onChange(of: week) { approved = false }
+        .onChange(of: prompt) { copied = false; approved = false }
+        .onChange(of: quitDesktop) { approved = false }
+    }
+
+    private var description: String {
+        switch policy.mode {
+        case .off: return global ? "默认关闭。单独配置的实例保留自己的规则。" : "关闭此实例的自动恢复，不受全局规则影响。"
+        case .notify: return "任一额度达到阈值时提醒一次。保留原账号、窗口和任务。"
+        case .single: return "每分钟检查一次。额度达到阈值时只恢复最近一条因额度中断的会话。"
+        case .multi: return "每分钟检查一次。达到任一阈值时按项目轮流安排任务，已完成和手动停止的会话不会重发。"
+        }
+    }
+
+    @ViewBuilder private var sessions: some View {
+        Section("恢复范围") {
+            if !global && !rows.isEmpty {
+                Picker("会话", selection: $policy.discover) {
+                    Text("仅选中的 \(rows.count) 条").tag(false)
+                    Text("本次桌面启动后的会话").tag(true)
                 }
-            } catch {
-                blocked = true
-                message = "无法读取原配置，请解锁钥匙串，或停用并清除后重新设置。"
+            }
+            if policy.discover {
+                Text("只检查本次启动后有更新的本地桌面会话，跳过归档、子代理和其他实例。")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(rows, id: \.self) { row in
+                    Text(selected.first { $0.id == row["id"] }?.title ?? row["cwd"] ?? "")
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            if policy.mode == .multi {
+                Stepper("每个实例最多同时 \(policy.parallel) 条", value: $policy.parallel, in: 1...10)
+                Toggle("同一工作目录一次只运行一条", isOn: $policy.serialDirectory)
+                if policy.discover {
+                    Toggle("倒计时 8 秒后允许中断正在执行的任务", isOn: $policy.allowInterrupt)
+                    if policy.allowInterrupt {
+                        Text("仅恢复本批明确暂停的任务。需要审批、输入或无法确认时将保留窗口。")
+                            .font(.callout).foregroundStyle(.orange)
+                    }
+                }
+            }
+            if !policy.discover {
+                Toggle("允许正常退出并重开本实例桌面版", isOn: $quitDesktop)
+            }
+            Text("换号会正常退出桌面版和关联的 Skydive，随后先打开原桌面再续跑。请保存工作。")
+                .foregroundStyle(.secondary).font(.callout)
+            ForEach(policy.excluded.sorted(), id: \.self) { path in
+                HStack {
+                    Text("已排除 · " + (path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("取消排除") { policy.excluded.remove(path) }
+                }
+            }
+            Button("排除工作目录…") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.allowsMultipleSelection = true
+                if panel.runModal() == .OK { policy.excluded.formUnion(panel.urls.map(\.path)) }
             }
         }
     }
 
+    @ViewBuilder private var accounts: some View {
+        Section("备用账号") {
+            if !global { Toggle("自动选择账号库中的空闲账号", isOn: $policy.automaticPool) }
+            if policy.automaticPool {
+                Text("包括以后授权的账号。跳过已绑定、降智、归档、额度不足或身份不明的账号，换号前再次核对。")
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+            } else {
+                if pool.isEmpty { Text("请先在账号库中授权一个未绑定的备用账号。").foregroundStyle(.secondary) }
+                ForEach(pool) { other in
+                    Toggle(isOn: Binding(get: { backups.contains(other.id) }, set: { enabled in
+                        if enabled { backups.insert(other.id) } else { backups.remove(other.id) }
+                        approved = false
+                    })) {
+                        HStack {
+                            Text(other.name).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            let limits = workspace.quotaInfo(other)?.limits
+                            Text("5 小时 \(percent(limits?.short)) · 本周 \(percent(limits?.week))")
+                                .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
+            Button("刷新额度") { workspace.enqueue(global ? workspace.refreshTargets : [item] + pool) }
+        }
+    }
+
+    private func load() {
+        do {
+            original = try RecoveryPlan.load(scope)
+            if let plan = original {
+                prompt = plan.prompt
+                short = plan.short
+                week = plan.week
+                quitDesktop = plan.quitDesktop
+                backups = Set(plan.backups)
+                policy = plan.options
+            } else {
+                policy.automaticPool = true
+            }
+            if !selected.isEmpty {
+                policy.discover = false
+                policy.mode = .multi
+            } else if rows.isEmpty { policy.discover = true }
+            if global { policy.automaticPool = true; policy.discover = true }
+        } catch {
+            blocked = true
+            message = "无法读取原配置。可在设置 → 常规中导入旧版恢复设置，或关闭原规则。"
+        }
+    }
+
     private func validate(save: Bool) {
+        if policy.mode == .off { workspace.disableRecovery(scope); dismiss(); return }
         checking = true
         message = nil
         Task {
             defer { checking = false }
             do {
-                let inspected = try await RecoveryTarget.inspect(item.id, rows)
-                guard inspected.count == rows.count else {
-                    throw LaunchError(message: "仅 \(inspected.count) 条通过。请排除运行中、非本地、子代理或缺少项目的会话。")
+                var inspected = [RecoveryTarget]()
+                if policy.mode.sends && !policy.discover {
+                    inspected = try await RecoveryTarget.inspect(item.id, rows)
+                    guard !rows.isEmpty, inspected.count == rows.count else {
+                        throw LaunchError(message: "仅 \(inspected.count) 条通过。请排除运行中、非本地、子代理或缺少项目的会话。")
+                    }
                 }
-                let count = inspected.filter(\.canSend).count
                 guard save else {
-                    message = "已核对 \(inspected.count) 条会话，其中 \(count) 条因额度中断且尚未续跑。本次未换号或发送。"
+                    if policy.discover {
+                        guard let start = item.started else { throw LaunchError(message: "请先启动桌面版。") }
+                        inspected = try await RecoveryTarget.inspect(item.id, [], since: start)
+                    }
+                    let count = inspected.filter { $0.canSend && !policy.excluded.contains($0.cwd) }.count
+                    message = "已核对 \(inspected.count) 条，其中 \(count) 条因额度中断。未换号或发送。"
                     return
                 }
                 let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard (1...2000).contains(text.unicodeScalars.count) else { throw LaunchError(message: "请输入 1 至 2000 字的指令。") }
-                let sources = [item] + marked
-                let keys = sources.compactMap { source -> String? in
-                    guard let info = workspace.accounts[source.id], info.binding != nil, info.limits != nil,
-                          Date().timeIntervalSince1970 - info.updated < 600, workspace.jobs[source.id] == nil,
-                          !source.options.flagged && !source.options.archived else { return nil }
-                    return info.loginKey
+                guard !policy.mode.sends || ((1...2000).contains(text.unicodeScalars.count) && !text.contains("\0")) else {
+                    throw LaunchError(message: "请输入 1 至 2000 字的指令。")
                 }
-                guard Set(keys).count == sources.count else {
-                    throw LaunchError(message: "请先刷新所有勾选账号，确认文件登录有效、账号不同且没有正在执行的任务。")
+                var keys = Set<String>(), ids = [String]()
+                if !policy.automaticPool && policy.mode.sends {
+                    guard let currentID = item.accountId else { throw LaunchError(message: "请先绑定已授权账号。") }
+                    let sources = [item] + marked
+                    for source in sources {
+                        guard let info = workspace.accounts[source.id], let key = info.loginKey,
+                              info.binding != nil, info.binding == source.binding, info.limits != nil,
+                              (0...600).contains(Date().timeIntervalSince1970 - info.updated), !workspace.occupied(source),
+                              !source.options.flagged && keys.insert(key).inserted else {
+                            throw LaunchError(message: "请先刷新额度，确认所选账号身份有效、不同且没有进行中的任务。")
+                        }
+                    }
+                    ids = [currentID] + marked.map(\.id)
                 }
-                guard let currentID = item.accountId else {
-                    throw LaunchError(message: "请先在此实例绑定已授权账号。")
-                }
-                let plan = RecoveryPlan(targets: inspected, backups: [currentID] + marked.map(\.id), logins: Set(keys),
-                                        short: short, week: week, prompt: text, quitDesktop: quitDesktop)
-                try plan.save(item.id)
-                workspace.recoveryStatus[item.id] = "已启用 · \(inspected.count) 个会话"
-                workspace.nextRecovery[item.id] = .distantPast
+                var saved = policy
+                if saved.mode == .notify { saved.automaticPool = true; saved.discover = true }
+                if !saved.discover || saved.mode != .multi { saved.allowInterrupt = false }
+                let plan = RecoveryPlan(targets: inspected, backups: ids, logins: keys, short: short, week: week,
+                                        prompt: text, quitDesktop: saved.discover || quitDesktop, policy: saved)
+                try plan.save(scope)
+                workspace.recoveryChanged(scope)
                 dismiss()
             } catch { message = error.localizedDescription }
         }

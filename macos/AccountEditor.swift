@@ -20,6 +20,10 @@ struct AccountDetails: View {
                     Text(workspace.related(row).map { "已绑定 · " + $0.name } ?? "未绑定")
                         .foregroundStyle(.secondary).lineLimit(1)
                 }
+                if let date = QualityMark.date(row) {
+                    Label("\(row.options.flagged ? "降智" : "没降智") · 最近标记于 \(QualityMark.label(date))", systemImage: "flag")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 ScrollView { AccountView(workspace: workspace, item: row).padding(.trailing, 6) }
             }
         }.padding(22).frame(width: 570, height: 524)
@@ -45,7 +49,7 @@ struct AccountEditor: View {
                 .foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
-                    Text("邮箱")
+                    Text("邮箱").frame(width: 64, alignment: .leading)
                     TextField("登录邮箱", text: Binding(get: { draft.email ?? "" }, set: { draft.email = $0 }))
                         .autocorrectionDisabled().disabled(row?.hasLogin == true && row?.email != nil)
                 }
@@ -56,8 +60,8 @@ struct AccountEditor: View {
             HStack {
                 Toggle("置顶", isOn: $draft.options.favorite)
                 Toggle("标记降智", isOn: $draft.options.flagged)
-            }
-            TagEditor(tags: $draft.options.tags, text: $tagText)
+            }.padding(.leading, 78)
+            TagEditor(tags: $draft.options.tags, text: $tagText).padding(.leading, 78)
             Divider()
             RouteEditor(title: "账号代理", inherit: "跟随实例或系统", address: $draft.options.taskProxy, custom: $custom)
             Text("用于账号授权、刷新和后台任务。桌面版和终端继续使用实例的客户端代理。")

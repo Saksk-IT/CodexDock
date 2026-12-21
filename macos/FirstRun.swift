@@ -42,8 +42,8 @@ struct AccessGuide: View {
                         Button("App 管理设置") { open("com.apple.preference.security?Privacy_AppBundles") }
                     }
                     Divider()
-                    Label("钥匙串与本机数据", systemImage: "key").font(.headline)
-                    Text("保存密码、验证器密钥或代理配置时可能提示访问钥匙串。任务回复默认不存档。诊断日志只保留最近 2,000 条脱敏事件。")
+                    Label("本机数据", systemImage: "key").font(.headline)
+                    Text("应用在本机明文保存私密资料，请勿共享数据目录。仅手动迁移旧资料时访问钥匙串。任务回复默认不存档。诊断日志只保留最近 2,000 条脱敏事件。")
                 }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(10)
             }
             HStack {

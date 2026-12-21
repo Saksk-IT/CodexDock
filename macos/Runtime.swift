@@ -47,6 +47,7 @@ struct Instance: Identifiable, Decodable {
     var legacyHome: Bool?
     var started: UInt64?
     var linkedID: String? { ownerId ?? accountId }
+    var libraryID: String? { isAccount == true ? id : accountId }
 }
 
 struct Snapshot: Decodable {
@@ -126,6 +127,7 @@ struct QueuedTask: Identifiable {
     var ordinal = 0
     var total = 1
     var label = ""
+    var accountID: String?
 }
 
 struct Activity: Identifiable, Codable {
@@ -139,6 +141,7 @@ struct Activity: Identifiable, Codable {
     var ordinal: Int?
     var total: Int?
     var wasCancelled: Bool?
+    var accountID: String?
     var isTest: Bool { title == "账号测智" }
 
     func matches(_ search: String, filter: Int) -> Bool {
@@ -243,6 +246,17 @@ enum Runtime {
             }
         }
         environment["CODEXDOCK_JOB"] = control == nil ? nil : "1"
+        #if LAYOUT_TEST
+        let testHome = try LayoutTest.testHome()
+        let mock = testHome.appendingPathComponent("simulate-recovery.py")
+        if FileManager.default.fileExists(atPath: mock.path) {
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            task.arguments = [mock.path] + arguments
+        }
+        environment["HOME"] = testHome.path
+        environment["CODEXDOCK_DESKTOP"] = testHome.appendingPathComponent("absent.app").path
+        environment["CODEXDOCK_CLI"] = testHome.appendingPathComponent("absent-cli").path
+        #endif
         task.environment = environment
         let pipe = Pipe(), errors = Pipe(), request = Pipe()
         task.standardOutput = pipe
@@ -316,6 +330,7 @@ enum DesktopPhase: String {
 final class Workspace: ObservableObject {
     #if LAYOUT_TEST
     @Published var layoutDark = false
+    var testTrash: URL?
     #endif
     private var visiblePIDs = Set<pid_t>()
     @Published var state: Snapshot? {
@@ -359,6 +374,7 @@ final class Workspace: ObservableObject {
     }
     @Published var notice: String?
     @Published var unbinding: Instance?
+    @Published var removal: Instance?
     func requestUnbind(_ item: Instance) {
         guard item.pid == nil, !occupied(item) else { error = "请先退出客户端并等待账号任务结束。"; return }
         unbinding = item
@@ -368,11 +384,16 @@ final class Workspace: ObservableObject {
     @Published var jobs: [String: String] = [:]
     @Published var loginWindows: [String: LoginPanel] = [:]
     @Published var recoveryStatus = [String: String]()
+    @Published var recoveryRevision = 0
     @Published var menuCounts = [String: SessionCounts]()
     var menuReader: JobControl?
     var nextMenuRead = Date.distantPast
     @Published var recoveryTasks = [String: Task<Void, Never>]()
-    var recoveryJobs = [String: JobControl]()
+    var recoveryJobs = [String: [String: JobControl]]()
+    var pendingLogWrites = [String: Task<Void, Never>]()
+    @Published var recoveryLog = [String: [RecoveryBatch]]()
+    var recoveryNotified = Set<String>()
+    var cancelledTurns = [String: Set<String>]()
     var nextRecovery = [String: Date]()
     @Published var activities: [Activity] = []
     @Published private(set) var rememberReplies = false
@@ -386,15 +407,18 @@ final class Workspace: ObservableObject {
     private var cancelled = Set<String>()
 
     init() {
+        #if !LAYOUT_TEST
         timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
+                for id in self.recoveryTasks.keys { self.showRecoveryProgress(id) }
                 self.scheduleRecovery()
                 // Keep the catalog synchronized even when no quota refresh is enabled.
                 // This clears stale running states after an external client or Skydive exits.
                 self.run()
                 if !(self.refresh.enabled || self.menuTracking) { Updates.shared.check(automatic: true) }
             }
+        #endif
     }
 
     private var controls: [String: JobControl] = [:]
@@ -406,7 +430,7 @@ final class Workspace: ObservableObject {
 
     func cancel(_ id: String) {
         Journal.shared.add("task-cancel", profile: id, batch: executing[id]?.runID ?? batch.first(where: { $0.id == id })?.runID)
-        if recoveryTasks[id] != nil { disableRecovery(id); return }
+        if recoveryTasks[id] != nil { cancelRecovery(id); return }
         if let panel = loginWindows[id] { panel.close(); return }
         if let task = batch.first(where: { $0.id == id }) { cancelQueued(task) }
         batch.removeAll { $0.id == id }
@@ -560,19 +584,37 @@ final class Workspace: ObservableObject {
                     guard let path = removed["removed"], !snapshot.instances.contains(where: { $0.id == id }) else {
                         throw LaunchError(message: "未能确认实例已移除，请刷新。")
                     }
-                    RecoveryPlan.remove(id)
+                    do {
+                        try RecoveryPlan.remove(id)
+                        try RecoveryVault.remove(RecoveryBatch.key(id))
+                    } catch { self.error = "实例已移除，但本机恢复设置清理失败。" }
+                    recoveryLog[id] = nil
                     recoveryStatus[id] = nil
                     menuCounts[id] = nil
                     resetLoginCache([id])
                     selection = "overview"
                     do {
-                        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                        var target: NSURL?
+                        #if LAYOUT_TEST
+                        guard path.hasPrefix(try LayoutTest.testHome().path + "/"), path.contains("/removed-instances/") else {
+                            throw LaunchError(message: "拒绝操作测试目录外的路径")
+                        }
+                        #endif
+                        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &target)
+                        #if LAYOUT_TEST
+                        testTrash = target as URL?
+                        #endif
                         notice = "实例已删除，数据已移到废纸篓，项目文件夹已保留。"
                     } catch {
                         notice = "实例已移除，无法移到废纸篓。原数据保留在 \(path)"
                     }
                 }
                 if arguments.first == "save-account" {
+                    let saved = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let item = library.first(where: { $0.id == saved }),
+                       (prior[saved]?.options.flagged ?? false) != item.options.flagged {
+                        QualityMark.record(item)
+                    }
                     selection = "library"
                     notice = "账号已保存，可在账号库中授权或绑定实例。"
                 }
@@ -743,12 +785,17 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func removalBlock(_ item: Instance) -> String? {
+        guard let current = state?.instances.first(where: { $0.id == item.id }), current.options.archived,
+              current.name == item.name, current.home == item.home else { return "实例已变化，请重新选择。" }
+        if current.hasLogin || current.accountId != nil { return "请先恢复此实例，解除账号绑定后再归档删除。" }
+        if current.pid != nil || occupied(current) { return "请先退出客户端并结束这个实例的任务。" }
+        return busy ? "正在刷新，请稍候。" : nil
+    }
+
     func removeArchived(_ item: Instance) {
-        guard item.options.archived, !occupied(item), item.pid == nil,
-              !item.hasLogin, item.accountId == nil else {
-            error = "请先退出客户端、完成任务并解绑账号。"
-            return
-        }
+        guard removal?.id == item.id, removalBlock(item) == nil else { return }
+        removal = nil
         do { run(["remove-instance", item.id], input: try JSONEncoder().encode(["name": item.name])) }
         catch { self.error = error.localizedDescription }
     }
@@ -759,7 +806,15 @@ final class Workspace: ObservableObject {
                 item.pid != nil || launching.contains(item.id) || jobs[item.id] != nil || batch.contains(where: { $0.id == item.id })
             }) { throw LaunchError(message: "有实例仍在运行或排队，请先完成任务并退出客户端。") }
             let fields: [String: Any] = ["ids": items.map(\.id), "action": action, "value": value]
-            run(["batch"], input: try JSONSerialization.data(withJSONObject: fields), completion: completion)
+            run(["batch"], input: try JSONSerialization.data(withJSONObject: fields)) { message in
+                if message == nil && (action == "flag" || action == "unflag") {
+                    let ids = Set(items.map(\.id))
+                    for row in self.library where ids.contains(row.id) && row.options.flagged == (action == "flag") {
+                        QualityMark.record(row)
+                    }
+                }
+                if let completion { completion(message) } else if let message { self.error = message }
+            }
         } catch {
             if let completion { completion(error.localizedDescription) } else { self.error = error.localizedDescription }
         }
@@ -797,7 +852,7 @@ final class Workspace: ObservableObject {
             scheduled.insert(item.id)
             if let linked = item.linkedID { scheduled.insert(linked) }
             additions.append(QueuedTask(id: item.id, action: action, parameters: fields, automatic: automatic,
-                                        runID: runID, ordinal: additions.count, label: item.name))
+                                        runID: runID, ordinal: additions.count, label: item.name, accountID: item.libraryID))
         }
         guard !additions.isEmpty else { return }
         let size = additions.count
@@ -820,7 +875,7 @@ final class Workspace: ObservableObject {
         if task.automatic { refresh.postpone(task.id); return }
         if task.action == "account" { refreshSummary?.finish(cancelled: true) }
         record(Activity(name: task.label, title: Self.taskTitle(task.action), message: "已取消",
-                        runID: task.runID, ordinal: task.ordinal, total: task.total, wasCancelled: true))
+                        runID: task.runID, ordinal: task.ordinal, total: task.total, wasCancelled: true, accountID: task.accountID))
     }
 
     static func taskTitle(_ action: String) -> String {
@@ -839,6 +894,7 @@ final class Workspace: ObservableObject {
         }) {
             let next = batch.remove(at: index)
             guard let item = records.first(where: { $0.id == next.id }),
+                  next.action != "test" || next.accountID == item.libraryID,
                   jobs[item.id] == nil, item.linkedID.flatMap({ jobs[$0] }) == nil,
                   next.action == "account" || !item.options.archived else {
                 cancelQueued(next)
@@ -865,6 +921,7 @@ final class Workspace: ObservableObject {
         controls[id] = control
         func finish(_ event: Activity) {
             var event = event
+            if action == "test" { event.accountID = item.libraryID }
             event.runID = ticket?.runID
             event.ordinal = ticket?.ordinal
             event.total = ticket?.total

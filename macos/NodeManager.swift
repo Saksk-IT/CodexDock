@@ -24,8 +24,10 @@ struct NodeManager: View {
             Text("仅监听本机，不修改系统代理。按节点启动，退出工作台时停止。请先退出相关客户端，再停止内核。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("下载并安装…") { downloading = true }
-                Button("本地 GZ 安装…") { choose(yaml: false) }
+                Menu("安装内核") {
+                    Button("下载并安装…") { downloading = true }
+                    Button("从本地 GZ 安装…") { choose(yaml: false) }
+                }.fixedSize()
                 Button("导入 YAML…") { choose(yaml: true) }
                 Spacer()
                 Button("刷新") { run("node-status") { "" } }
@@ -61,12 +63,14 @@ struct NodeManager: View {
                                 run("node-start") { "已在本机端口 \(try ProxyEngine.shared.start(node.id)) 启动。" }
                             }.disabled(!state.installed)
                         } else { Button("停止…") { ask("停止内核", node) } }
-                        Button("检测出口…") { ask("检测出口", node) }.disabled(!state.installed)
-                        Button("删除…") { ask("删除节点", node) }
+                        MoreActions(title: "节点操作") {
+                            Button("检测出口…") { ask("检测出口", node) }.disabled(!state.installed)
+                            Button("删除节点…", role: .destructive) { ask("删除节点", node) }
+                        }
                     }.padding(.vertical, 5)
                 }
             }
-            Text(info.isEmpty ? "节点配置加密保存在本机，密钥存入钥匙串。" : info)
+            Text(info.isEmpty ? "节点配置以明文保存在本机，请勿共享数据目录。" : info)
                 .textSelection(.enabled).lineLimit(3).frame(minHeight: 36, alignment: .topLeading)
         }.frame(width: 566, height: 420).padding(22).disabled(working)
         .interactiveDismissDisabled(working)

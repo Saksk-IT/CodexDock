@@ -313,22 +313,26 @@ struct LoginPage: View {
             }
             HStack {
                 TextField("登录邮箱（可选）", text: $panel.email).disabled(panel.running || panel.item.email != nil)
-                Button("复制账号") { panel.copy(.email) }.disabled(panel.email.isEmpty)
-                Button("复制密码") { panel.copy(.password) }.disabled(panel.email.isEmpty)
+                Menu("复制") {
+                    Button("复制账号") { panel.copy(.email) }
+                    Button("复制密码") { panel.copy(.password) }
+                }.fixedSize().disabled(panel.email.isEmpty)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let left = 30 - Int(tick.date.timeIntervalSince1970) % 30
-                    Button("复制验证码 · \(left)s") { panel.copy(.code) }.monospacedDigit()
+                    Button("复制验证码 · \(String(format: "%02d", left))s") { panel.copy(.code) }.monospacedDigit()
                         .disabled(panel.email.isEmpty)
                 }
-                Button("钥匙串…") { editing = true }.disabled(panel.email.isEmpty)
+                Button("本机资料…") { editing = true }.disabled(panel.email.isEmpty)
             }
             HStack {
                 if panel.running {
                     if panel.hasLink {
                         Button("重开独立网页") { panel.reopen() }
                         Button("系统浏览器") { panel.external() }
-                        Button("复制授权链接") { panel.copy(.link) }
-                        Button("提交回调…") { manual = true }
+                        MoreActions(title: "授权链接和回调") {
+                            Button("复制授权链接") { panel.copy(.link) }
+                            Button("提交回调…") { manual = true }
+                        }
                     } else { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("取消授权") { panel.stop() }
@@ -344,10 +348,10 @@ struct LoginPage: View {
                 EmbeddedLogin(view: page).id(ObjectIdentifier(page))
             } else {
                 ContentUnavailableView("ChatGPT 登录", systemImage: "person.badge.key",
-                    description: Text("推荐使用系统浏览器。内置网页使用独立临时会话，部分登录服务仅支持外部浏览器。密码和验证器密钥仅按需保存到这台 Mac 的钥匙串。"))
+                    description: Text("推荐使用系统浏览器。内置网页使用独立临时会话，部分登录服务仅支持外部浏览器。密码和验证器密钥仅按需保存在本机。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }.padding(20).frame(minWidth: 690, minHeight: 480)
+        }.padding(20).frame(minWidth: 690, minHeight: 480).dockControls()
         .sheet(isPresented: $editing) { LoginFieldEditor(email: panel.email) }
         .sheet(isPresented: $manual, onDismiss: { callback = "" }) {
             VStack(alignment: .leading, spacing: 12) {
@@ -373,15 +377,21 @@ private struct LoginFieldEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("本机钥匙串").font(.title2.bold())
+            Text("本机资料").font(.title2.bold())
             Text(email).lineLimit(1)
             SecureField("密码（可选）", text: $fields.password)
             SecureField("验证器 Base32 密钥（可选）", text: $fields.seed)
-            Text("密码和验证器密钥保存在本机钥匙串中。验证码每 30 秒变化。内容不会自动填入网页或随账号导出。")
+            Text("密码和验证器密钥以明文保存在本机，请勿共享应用数据目录。验证码每 30 秒变化。只有完整迁移导出才包含私密资料。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
-                Button("删除…", role: .destructive) { deleting = true }
+                Button("删除…", role: .destructive) { deleting = true }.disabled(!loaded)
+                if loaded && fields.password.isEmpty && fields.seed.isEmpty {
+                    Button("从旧钥匙串读取") {
+                        do { fields = try LocalSecrets.legacyLogin(email); error = "点“保存”完成迁移，原件会保留。" }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存") {

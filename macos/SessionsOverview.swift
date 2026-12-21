@@ -62,7 +62,11 @@ struct SessionsOverview: View {
                     ForEach(workspace.active.filter { !$0.options.archived }) { item in
                         Text(item.name).tag(item.id)
                     }
-                }.labelsHidden().frame(maxWidth: 230).disabled(request != nil)
+                }.labelsHidden()
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "sessions-scope"))
+                    #endif
+                    .frame(maxWidth: 230, alignment: .leading).disabled(request != nil)
                 Spacer()
                 if total > 0 { Text("\(completed) / \(total) 个实例").foregroundStyle(.secondary) }
                 if request != nil {
@@ -76,6 +80,9 @@ struct SessionsOverview: View {
             }
             HStack {
                 TextField(hidden ? "搜索实例" : "搜索实例、会话或项目", text: $search).textFieldStyle(.roundedBorder)
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "sessions-search"))
+                    #endif
                 Picker("会话状态", selection: $status) {
                     Text("全部状态").tag(0)
                     Text("待处理").tag(1)
@@ -83,7 +90,7 @@ struct SessionsOverview: View {
                     Text("异常").tag(3)
                     Text("空闲").tag(4)
                     Text("未加载").tag(5)
-                }.labelsHidden().frame(width: 112)
+                }.labelsHidden().fixedSize()
             }
             Text("每个实例最多读取最近 50 条。状态来自读取时的 CLI，桌面版的实时进度请在原窗口确认。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

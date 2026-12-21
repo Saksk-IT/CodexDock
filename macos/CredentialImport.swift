@@ -65,13 +65,13 @@ struct CredentialImport {
             var seedChanged = false
             if let password = row.password, !password.isEmpty {
                 if !fields.password.isEmpty && fields.password != password {
-                    throw LaunchError(message: "导入的密码与本机钥匙串不一致，已保留本机资料，请先处理冲突后重试。")
+                    throw LaunchError(message: "导入的密码与本机资料不一致，已保留本机资料，请先处理冲突后重试。")
                 }
                 if fields.password.isEmpty { fields.password = password; passwordChanged = true }
             }
             if let seed = row.seed, !seed.isEmpty {
                 if !fields.seed.isEmpty && fields.seed != seed {
-                    throw LaunchError(message: "导入的 2FA 密钥与本机钥匙串不一致，已保留本机资料，请先处理冲突后重试。")
+                    throw LaunchError(message: "导入的 2FA 密钥与本机资料不一致，已保留本机资料，请先处理冲突后重试。")
                 }
                 if fields.seed.isEmpty { fields.seed = seed; seedChanged = true }
             }
@@ -90,7 +90,7 @@ struct CredentialImport {
             }
         } catch {
             for (email, old) in saved.reversed() { try? write(old ?? LoginFields(), email) }
-            throw LaunchError(message: "账号列表已导入，但密码或 2FA 未能完整保存。请解锁钥匙串后重新导入补全。")
+            throw LaunchError(message: "账号列表已导入，但密码或 2FA 未能完整保存。请检查本机数据目录权限。")
         }
         return changes.reduce(into: CredentialRestoreResult()) { result, change in
             result.accounts += 1

@@ -108,7 +108,7 @@ struct DockApp: App {
                 #endif
         }
         .defaultSize(width: 1000, height: 700)
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandMenu("工作台") {
                 Button("实例总览") { workspace.selection = "overview" }.keyboardShortcut("0")
@@ -135,7 +135,6 @@ struct Dashboard: View {
     @ObservedObject var workspace: Workspace
     @State private var editor: Draft?
     @State private var organizing: Instance?
-    @State private var removing: Instance?
     @State private var binding: Instance?
     @ObservedObject private var updates = Updates.shared
 
@@ -177,7 +176,7 @@ struct Dashboard: View {
                         .background(LayoutProbe(name: "divider"))
                         #endif
                 }
-                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                detail.dockControls().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 800, minHeight: 540)
@@ -196,6 +195,12 @@ struct Dashboard: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("CodexDock").font(.headline).lineLimit(1)
+                    #if LAYOUT_TEST
+                    .background(SidebarProbe(key: "window-title"))
+                    #endif
+            }
             ToolbarItem(placement: .navigation) {
                 Button { showSidebar.toggle() } label: {
                     Label("显示或隐藏侧栏", systemImage: "sidebar.left")
@@ -232,11 +237,8 @@ struct Dashboard: View {
         .sheet(item: $organizing) { item in ClassifySheet(workspace: workspace, item: item) }
         .sheet(item: $binding) { item in BindingSheet(workspace: workspace, unit: item) }
         .sheet(item: $workspace.report) { event in ReplyView(event: event) }
-        .alert(item: $removing) { item in
-            Alert(title: Text("删除已归档实例「\(item.name)」？"),
-                  message: Text("实例会从清单移除，续跑规则会清除，会话、配置和桌面数据将移到废纸篓。保留项目文件夹、账号库和钥匙串。删除后不能从归档菜单恢复。"),
-                  primaryButton: .destructive(Text("删除实例")) { workspace.removeArchived(item) },
-                  secondaryButton: .cancel(Text("取消")))
+        .sheet(item: $workspace.removal) { item in
+            RemovalSheet(workspace: workspace, item: item)
         }
         .alert(item: $workspace.forcedExit) { request in
             Alert(title: Text("强制退出「\(request.item.name)」\(request.restart ? "并重启" : "")？"),
@@ -351,14 +353,13 @@ struct Dashboard: View {
                     ForEach(archived) { item in
                         Menu(item.name) {
                             Button("恢复") { workspace.change([item], action: "restore") }
-                            Button("删除实例…", role: .destructive) {
-                                if item.hasLogin || item.accountId != nil {
-                                    workspace.error = "请先恢复此实例并解绑账号，再归档删除。"
-                                } else { removing = item }
-                            }.disabled(workspace.busy || workspace.occupied(item) || item.pid != nil)
+                            Button("删除实例…", role: .destructive) { workspace.removal = item }
                         }
                     }
                 }.padding(.horizontal, 12).padding(.top, 8)
+                #if LAYOUT_TEST
+                .background(SidebarProbe(key: "archived-menu"))
+                #endif
             }
             HStack {
                 Button { editor = Draft() } label: {
@@ -422,9 +423,12 @@ private struct InstanceView: View {
     var body: some View {
         let operation = workspace.desktopProgress[item.id]
         let starting = operation != nil
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
                 Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "instance-title"))
+                    #endif
                 if item.pid != nil && !starting {
                     Label(workspace.desktopStatus(item), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                         .help(workspace.desktopHint(item))
@@ -435,7 +439,7 @@ private struct InstanceView: View {
                     DesktopControls(workspace: workspace, item: item)
                 }
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { workspace.openDesktop(item) } label: {
                     Label(item.pid == nil ? "启动桌面版" : "定位窗口", systemImage: "macwindow")
                 }.buttonStyle(.borderedProminent).disabled(state.desktop == nil || starting)
@@ -445,8 +449,8 @@ private struct InstanceView: View {
                 Button { workspace.run(["terminal", item.id]) } label: {
                     Label("启动 CLI", systemImage: "terminal")
                 }.disabled(state.cli == nil)
-                Button("恢复会话") { workspace.detailTab = 1 }.disabled(state.cli == nil)
-            }.controlSize(.large)
+                Button("恢复会话", systemImage: "arrow.counterclockwise") { workspace.detailTab = 1 }.disabled(state.cli == nil)
+            }
             if let operation {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

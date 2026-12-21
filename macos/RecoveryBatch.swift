@@ -1,0 +1,179 @@
+import Foundation
+
+struct RecoveryBatch: Identifiable, Codable {
+    enum Phase: String, Codable {
+        case queued = "排队", checking = "核验中", sent = "待确认", accepted = "已接收"
+        case running = "执行中", waiting = "等待交互", done = "本轮完成", uncertain = "待核对", cancelled = "已取消"
+        var active: Bool { [.checking, .sent, .accepted, .running, .waiting].contains(self) }
+    }
+    struct Step: Codable {
+        let phase: Phase
+        let date: Date
+    }
+    struct Entry: Identifiable, Codable {
+        let target: RecoveryTarget
+        var phase: Phase = .queued
+        var detail = ""
+        var started: Date?
+        var steps: [Step]?
+        var id: String { target.id }
+
+        mutating func transition(to next: Phase, now: Date = Date()) {
+            guard next != phase else { return }
+            if next == .checking { started = now }
+            phase = next
+            steps = Array(((steps ?? []) + [Step(phase: next, date: now)]).suffix(24))
+        }
+    }
+
+    var id = UUID()
+    var started = Date()
+    let previous, incoming: String
+    var entries: [Entry]
+    var result: String?
+    var switched = false
+
+    var completed: Int { entries.filter { $0.phase == .done }.count }
+    var summary: String {
+        let counts = Dictionary(grouping: entries, by: \.phase)
+        let phases: [Phase] = [.queued, .checking, .sent, .accepted, .running, .waiting, .done, .uncertain, .cancelled]
+        return phases.compactMap { phase in
+            counts[phase].map { "\(phase.rawValue) \($0.count)" }
+        }.joined(separator: " · ")
+    }
+    mutating func close(_ message: String, interrupted: Bool = false) {
+        for i in entries.indices {
+            switch entries[i].phase {
+            case .queued: entries[i].transition(to: interrupted && switched ? .uncertain : .cancelled)
+            case let phase where phase.active: entries[i].transition(to: .uncertain)
+            default: break
+            }
+        }
+        result = message
+    }
+
+    static func key(_ id: String) -> String { "recovery.log." + id }
+    static func read(_ id: String) throws -> [Self] {
+        let key = key(id)
+        var log = try RecoveryVault.load([Self].self, for: key) ?? []
+        for i in log.indices where log[i].result == nil {
+            log[i].close("上次工作台已退出，请先在原会话核对进度。", interrupted: true)
+        }
+        return log
+    }
+    static func write(_ log: [Self], for id: String) throws {
+        let key = key(id)
+        try RecoveryVault.save(log, for: key)
+    }
+}
+
+@MainActor
+extension Workspace {
+    func loadRecoveryLog(_ id: String) throws {
+        if recoveryLog[id] == nil { recoveryLog[id] = try RecoveryBatch.read(id) }
+    }
+
+    func updateBatch(_ id: String, _ edit: (inout RecoveryBatch) -> Void) {
+        guard var log = recoveryLog[id], !log.isEmpty else { return }
+        let switched = log[0].switched
+        edit(&log[0])
+        recoveryLog[id] = log
+        if log[0].result != nil || switched != log[0].switched {
+            pendingLogWrites.removeValue(forKey: id)?.cancel()
+            saveRecoveryLog(id)
+        } else if pendingLogWrites[id] == nil {
+            // Coalesce simultaneous events. The helper claims each turn on
+            // disk before launch, independently of this display history.
+            pendingLogWrites[id] = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                self?.pendingLogWrites[id] = nil
+                self?.saveRecoveryLog(id)
+            }
+        }
+    }
+
+    private func saveRecoveryLog(_ id: String) {
+        guard let log = recoveryLog[id] else { return }
+        do { try RecoveryBatch.write(log, for: id) }
+        catch { self.error = "无法保存恢复日志，请在退出前核对本批结果。" }
+    }
+
+    func progress(_ id: String, thread: String, phase: RecoveryBatch.Phase, detail: String = "") {
+        guard let batch = recoveryLog[id]?.first, batch.result == nil,
+              let index = batch.entries.firstIndex(where: { $0.id == thread }),
+              batch.entries[index].phase.active || batch.entries[index].phase == .queued else { return }
+        updateBatch(id) { batch in
+            batch.entries[index].transition(to: phase)
+            batch.entries[index].detail = detail
+        }
+        showRecoveryProgress(id)
+    }
+
+    func showRecoveryProgress(_ id: String) {
+        guard let batch = recoveryLog[id]?.first, batch.switched, batch.result == nil,
+              batch.entries.contains(where: { $0.started != nil }) else { return }
+        let elapsed = Int(max(0, -batch.started.timeIntervalSinceNow))
+        let message = "\(batch.summary) · \(elapsed / 60) 分 \(elapsed % 60) 秒"
+        jobs[id] = message
+        recoveryStatus[id] = message
+    }
+
+    private func send(_ row: RecoveryTarget, id: String, plan: RecoveryPlan, info: Account) async throws {
+        try Task.checkCancellation()
+        var fields: [String: Any] = info.identity
+        fields["loginKey"] = info.loginKey
+        fields["binding"] = info.binding
+        fields["id"] = row.id
+        fields["cwd"] = row.cwd
+        fields["project"] = row.project
+        fields["turn"] = row.turn
+        fields["short"] = plan.short
+        fields["week"] = plan.week
+        fields["prompt"] = plan.prompt
+        fields["desktop"] = row.desktop
+        fields["progress"] = true
+        if row.state == "interrupted" { fields["pausedAt"] = row.ended }
+        let input = try JSONSerialization.data(withJSONObject: fields)
+        let job = JobControl()
+        recoveryJobs[id, default: [:]][row.id] = job
+        defer { recoveryJobs[id]?[row.id] = nil }
+        let data = try await Task.detached { [weak self] in
+            try Runtime.call(["continue-turn", id], input: input, control: job, progress: { event in
+                let stages: [String: RecoveryBatch.Phase] = [
+                    "sent": .sent, "accepted": .accepted, "running": .running, "waiting": .waiting
+                ]
+                if let phase = stages[event] {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.recoveryJobs[id]?[row.id] === job else { return }
+                        self.progress(id, thread: row.id, phase: phase)
+                    }
+                }
+            })
+        }.value
+        struct Result: Decodable { let id: String; let completed: Bool }
+        let result = try JSONDecoder().decode(Result.self, from: data)
+        guard result.id == row.id && result.completed else { throw LaunchError(message: "请在原会话核对进度。") }
+    }
+
+    func dispatch(_ rows: [RecoveryTarget], id: String, plan: RecoveryPlan, account: Account) async {
+        var queue = RecoveryQueue(rows, plan: plan)
+        await withTaskGroup(of: String.self) { group in
+            while !Task.isCancelled {
+                while !Task.isCancelled, let target = queue.take() {
+                    progress(id, thread: target.id, phase: .checking)
+                    group.addTask { @MainActor in
+                        do {
+                            try await self.send(target, id: id, plan: plan, info: account)
+                            self.progress(id, thread: target.id, phase: .done)
+                        } catch {
+                            self.progress(id, thread: target.id, phase: .uncertain, detail: error.localizedDescription)
+                        }
+                        return target.id
+                    }
+                }
+                guard let finished = await group.next() else { break }
+                queue.finish(finished)
+            }
+        }
+    }
+}

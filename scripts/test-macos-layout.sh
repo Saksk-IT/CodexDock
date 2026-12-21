@@ -1,5 +1,5 @@
 #!/bin/bash
-# Give the fixture the real icon, version and platform metadata, but no account helper.
+# The native test host runs the packaged helper with a disposable, empty HOME.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
@@ -12,8 +12,8 @@ host=$(mktemp -d "$PWD/target/layout-host.XXXXXXXX")
 trap 'rm -rf -- "$host"' EXIT
 app="$host/CodexDock.app"
 contents="$app/Contents"
-mkdir -p "$contents/MacOS"
-/usr/bin/unzip -q "$archive" CodexDock.app/Contents/Info.plist CodexDock.app/Contents/Resources/CodexDock.icns -d "$host"
+mkdir -p "$contents/MacOS" "$host/test-home"
+/usr/bin/unzip -q "$archive" CodexDock.app/Contents/Info.plist CodexDock.app/Contents/Resources/CodexDock.icns CodexDock.app/Contents/Helpers/codexdock -d "$host"
 [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$contents/Info.plist")" == "$version" ]]
 [[ -s "$contents/Resources/CodexDock.icns" ]]
 plutil -replace CFBundleIdentifier -string io.github.saksk-it.CodexDock.layout "$contents/Info.plist"
@@ -29,4 +29,5 @@ plutil -insert CFBundleExecutable -string WindowTest "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 xcrun swiftc -warnings-as-errors -target arm64-apple-macosx14.0 tests/fixtures/macos-window.swift -o "$client/Contents/MacOS/WindowTest"
 codesign --force --sign - --timestamp=none "$client"
-CODEXDOCK_TEST_PACKAGE="$PWD/$archive" "$contents/MacOS/CodexDock"
+cp tests/fixtures/macos-recovery.py "$host/"
+CODEXDOCK_TEST_PACKAGE="$PWD/$archive" "$contents/MacOS/CodexDock" "$@"

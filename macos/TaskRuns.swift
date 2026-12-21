@@ -83,6 +83,7 @@ struct TaskResultRow: View {
                     .lineLimit(1).truncationMode(.middle).help(event.name)
                 Text(event.message).textSelection(.enabled).foregroundStyle(.secondary)
                     .lineLimit(3).help(event.message)
+                if event.isTest { QualityControls(workspace: workspace, event: event) }
             }
             Spacer()
             Text(event.date.formatted(date: grouped ? .omitted : .abbreviated, time: .shortened))
@@ -126,25 +127,30 @@ struct RunSummary: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
-                            Text("测智 · \(run.total) 个账号").font(.headline)
+                            Text(run.total == 1 ? (run.events.first?.name ?? "账号测智") : "测智 · \(run.total) 个账号")
+                                .font(.headline).lineLimit(1).truncationMode(.middle)
                             if let date = run.events.last?.date {
-                                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary).fixedSize()
                             }
                         }
                         if let model = run.events.first?.details {
                             Text(model).lineLimit(1).foregroundStyle(.secondary)
                         }
-                        HStack {
-                            if run.active {
-                                ProgressView(value: Double(run.events.count), total: Double(max(1, run.total)))
-                                    .progressViewStyle(.linear).frame(width: 80)
-                                Text("\(run.events.count)/\(run.total)")
-                            }
-                            Text("回复 \(run.replies)")
-                            if run.failed > 0 { Text("失败 \(run.failed)").foregroundStyle(.orange) }
-                            if run.cancelled > 0 { Text("取消 \(run.cancelled)") }
-                            if !run.active && run.events.count < run.total { Text("仅显示保留的记录") }
-                        }.font(.callout).monospacedDigit()
+                        if run.total == 1, let event = matches.first, !expanded {
+                            QualityControls(workspace: workspace, event: event)
+                        } else {
+                            HStack(spacing: 10) {
+                                if run.active {
+                                    ProgressView(value: Double(run.events.count), total: Double(max(1, run.total)))
+                                        .progressViewStyle(.linear).frame(width: 80)
+                                    Text("\(run.events.count)/\(run.total)")
+                                }
+                                Label("回复 \(run.replies)", systemImage: "bubble.left")
+                                if run.failed > 0 { Text("失败 \(run.failed)").foregroundStyle(.orange) }
+                                if run.cancelled > 0 { Text("取消 \(run.cancelled)") }
+                                if !run.active && run.events.count < run.total { Text("仅显示保留的记录") }
+                            }.font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button("汇总查看") {
@@ -156,16 +162,39 @@ struct RunSummary: View {
             .onAppear { expanded = run.active || !search.isEmpty || filter != 0 }
             .onChange(of: search) { if !search.isEmpty { expanded = true } }
             .onChange(of: filter) { if filter != 0 { expanded = true } }
-            .sheet(isPresented: $comparing) { RunReplies(run: run) }
+            .sheet(isPresented: $comparing) { RunReplies(workspace: workspace, run: run) }
         }
     }
 }
 
-private struct RunReplies: View {
+private struct QualitySummary: View {
+    let events: [Activity]
+    let library: [Instance]
+
+    var body: some View {
+        let accounts = events.compactMap { QualityMark.resolve($0, in: library) }
+        let flagged = accounts.filter(\.options.flagged).count
+        let normal = accounts.filter { !$0.options.flagged && QualityMark.date($0) != nil }.count
+        if !accounts.isEmpty && events.count > 1 {
+            HStack(spacing: 16) {
+                Text("当前标记").font(.callout.weight(.medium))
+                Distribution(parts: [
+                    .init("没降智", normal, .green), .init("降智", flagged, .orange),
+                    .init("未标记", accounts.count - normal - flagged, .secondary.opacity(0.4)),
+                    .init("未关联", events.count - accounts.count, .secondary)
+                ])
+            }
+        }
+    }
+}
+
+struct RunReplies: View {
+    @ObservedObject var workspace: Workspace
     let run: TestRun
     @Environment(\.dismiss) private var dismiss
     @State private var detail: Activity?
     @State private var copied = false
+    @State private var original = false
     var body: some View {
         let events = run.events.sorted { ($0.ordinal ?? 0) < ($1.ordinal ?? 0) }
         VStack(alignment: .leading, spacing: 14) {
@@ -173,6 +202,10 @@ private struct RunReplies: View {
                 Text("测智结果").font(.title2.bold())
                 Text("已返回 \(run.replies) / \(run.total)").foregroundStyle(.secondary)
                 Spacer()
+                Picker("显示方式", selection: $original) {
+                    Text("预览").tag(false)
+                    Text("原文").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Button(copied ? "已复制" : "复制全部") {
                     let text = events.map { "\($0.name)\n\($0.reply ?? $0.message)" }.joined(separator: "\n\n")
                     NSPasteboard.general.clearContents()
@@ -181,24 +214,41 @@ private struct RunReplies: View {
                 }.help("复制本批账号名称、回复和失败原因")
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
+            QualitySummary(events: events, library: workspace.library)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top),
+                                         count: !original && events.count > 1 ? 2 : 1), spacing: 14) {
                     ForEach(events) { event in
                         GroupBox {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text(event.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                                    Text(event.name).font(.headline).lineLimit(1).truncationMode(.middle).help(event.name)
                                     Spacer()
-                                    if event.reply != nil { Button("查看回复") { detail = event } }
+                                    if event.reply != nil {
+                                        Button { detail = event } label: {
+                                            Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 16, height: 16)
+                                        }.accessibilityLabel("查看回复").help("放大查看回复")
+                                    }
+                                }.frame(height: 24)
+                                if !original, let reply = event.reply, let preview = ReplyImage.document(reply) {
+                                    DrawingDisplay(document: preview)
+                                        .frame(height: events.count == 1 ? 320 : 188)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .allowsHitTesting(false)
+                                } else {
+                                    Text(event.reply ?? event.message).lineLimit(original ? nil : 8).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                Text(event.reply ?? event.message).lineLimit(8).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack {
+                                    QualityControls(workspace: workspace, event: event)
+                                    Spacer(minLength: 0)
+                                }.frame(height: 24)
                             }.padding(8)
                         }
                     }
                 }
             }
-        }.padding(20).frame(width: 620, height: 500)
+        }.padding(20).frame(width: 750, height: 550).dockControls()
         .sheet(item: $detail) { ReplyView(event: $0) }
     }
 }

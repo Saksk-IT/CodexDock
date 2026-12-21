@@ -93,24 +93,38 @@ struct InstanceOverview: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("实例总览").font(.largeTitle.bold())
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "overview-title"))
+                    #endif
                 Text("\(all.count)").foregroundStyle(.secondary)
                 Spacer()
                 Button("刷新额度", systemImage: "arrow.clockwise") {
                     workspace.enqueue(all.filter { $0.hasLogin && !$0.options.archived })
                 }.disabled(workspace.state?.cli == nil || !all.contains(where: \.hasLogin))
-                Button("新建实例…", action: create).buttonStyle(.borderedProminent)
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "overview-refresh"))
+                    #endif
+                Button("新建实例", action: create).buttonStyle(.borderedProminent)
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "overview-create"))
+                    #endif
             }
             if all.isEmpty {
                 ContentUnavailableView("还没有实例", systemImage: "rectangle.stack",
                     description: Text("新建项目环境后，可以从账号库绑定账号。"))
             } else {
-                HStack(spacing: 16) {
-                    Label("运行中 \(all.filter { $0.pid != nil }.count)", systemImage: "macwindow")
-                    Label("已绑定 \(bound.count)", systemImage: "link")
+                HStack(spacing: 18) {
+                    OverviewMetric(title: "运行中", icon: "macwindow", value: all.filter { $0.pid != nil }.count,
+                                   total: all.count, color: .green)
+                    Divider()
+                    OverviewMetric(title: "已绑定", icon: "link", value: bound.count, total: all.count, color: .accentColor)
+                    Divider()
                     let low = all.filter { workspace.quotaInfo($0)?.limits?.low == true }.count
-                    Label("额度偏低 \(low)", systemImage: "gauge.with.dots.needle.0percent")
-                        .foregroundStyle(low > 0 ? Color.orange : .secondary)
-                }.font(.callout).foregroundStyle(.secondary)
+                    OverviewMetric(title: "额度偏低", icon: "gauge.with.dots.needle.0percent", value: low,
+                                   total: all.count, color: low > 0 ? .orange : .secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.vertical, 12)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
                 HStack {
                     TextField("搜索实例或绑定的账号", text: $search).textFieldStyle(.roundedBorder)
                     Picker("筛选实例", selection: $filter) {
@@ -161,7 +175,7 @@ struct InstanceOverview: View {
                 HStack(spacing: 8) {
                     Button(item.pid == nil ? "启动桌面版" : "定位窗口") { workspace.openDesktop(item) }
                         .disabled(workspace.state?.desktop == nil || workspace.launching.contains(item.id))
-                    Button(item.accountId == nil ? "选择账号…" : "切换账号…") { binding = item }
+                    Button(item.accountId == nil ? "选择账号" : "切换账号") { binding = item }
                         .disabled(!workspace.readyForSwitch(item))
                     if item.hasLogin {
                         Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
@@ -187,42 +201,57 @@ extension Limits {
 
 struct RecoveryHub: View {
     @ObservedObject var workspace: Workspace
+    @State private var automatic = true
     var body: some View {
         let choices = workspace.active.filter { !$0.options.archived }
         let item = choices.first { $0.id == workspace.recoveryID } ?? choices.first { $0.hasLogin } ?? choices.first
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("会话恢复").font(.largeTitle.bold())
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "restore-title"))
+                    #endif
                 Spacer()
-                if let item {
-                    Picker("实例", selection: Binding(get: { item.id }, set: { workspace.recoveryID = $0 })) {
-                        ForEach(choices) { row in Text(row.name).tag(row.id) }
-                    }.frame(maxWidth: 244)
-                }
+                Picker("恢复方式", selection: $automatic) {
+                    Text("自动恢复").tag(true)
+                    Text("手动恢复").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
             }
             if let item {
-                HStack {
-                    Text(workspace.related(item)?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
-                        .lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    if let limits = workspace.quotaInfo(item)?.limits {
-                        Text("5 小时剩余 \(percent(limits.short)) · 本周剩余 \(percent(limits.week))").monospacedDigit()
-                    }
-                    Button("查看实例") { workspace.selection = item.id }
-                }
-                if workspace.state?.cli == nil {
-                    ContentUnavailableView("未找到 Codex CLI", systemImage: "terminal",
-                        description: Text("在设置的常规页选择桌面版或独立 CLI。"))
+                if automatic {
+                    RecoveryBoard(workspace: workspace, items: choices, item: item)
                 } else {
-                    Text("勾选会话可按原项目批量恢复。自动换号续跑仅处理额度不足的中断，需要已授权的未绑定备用账号。")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Picker("实例", selection: Binding(get: { item.id }, set: { workspace.recoveryID = $0 })) {
+                            ForEach(choices) { row in Text(row.name).tag(row.id) }
+                        }.labelsHidden()
+                        #if LAYOUT_TEST
+                        .background(LayoutProbe(name: "restore-instance"))
+                        #endif
+                        .frame(maxWidth: 160, alignment: .leading)
+                        Text(workspace.related(item)?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        if let limits = workspace.quotaInfo(item)?.limits {
+                            Text("5 小时 \(percent(limits.short)) · 本周 \(percent(limits.week))")
+                                .font(.callout).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                        }
+                        Button("查看实例") { workspace.selection = item.id }
+                    }
                     Divider()
-                    SessionView(workspace: workspace, item: item).id(item.id)
+                    if workspace.state?.cli == nil {
+                        ContentUnavailableView("未找到 Codex CLI", systemImage: "terminal",
+                            description: Text("在设置的常规页选择桌面版或独立 CLI。"))
+                    } else {
+                        SessionView(workspace: workspace, item: item).id(item.id)
+                    }
                 }
             } else {
                 ContentUnavailableView("没有可恢复的实例", systemImage: "bubble.left.and.bubble.right",
                     description: Text("请先新建实例或从侧栏恢复已归档的实例。"))
             }
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { automatic = workspace.recoveryID == nil }
+        .onDisappear { workspace.recoveryID = nil }
     }
 }

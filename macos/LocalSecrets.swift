@@ -3,94 +3,125 @@ import Security
 import CryptoKit
 import AppKit
 
-// Only the two settings encryption keys live for the app's lifetime. Never
-// cache account passwords, TOTP seeds or the user's macOS password here.
-final class SettingsKeys: @unchecked Sendable {
-    enum Item: String { case recovery = "recovery-v1", nodes = "nodes-v1" }
-    private let lock = NSLock()
-    private var keys: [Item: SymmetricKey] = [:]
-    private var declined = Set<Item>()
+// This store is separate from the app bundle, the managed instance homes
+// and portable exports. Its security boundary is the macOS user account.
+struct PrivateStore {
+    let directory: URL
+    private let files = FileManager.default
+    private let problem = LaunchError(message: "无法安全读写本机私密资料，请检查目录权限。原资料已保留。")
 
-    func access(_ item: Item, read: () throws -> SymmetricKey) throws -> SymmetricKey {
-        lock.lock()
-        defer { lock.unlock() }
-        if let key = keys[item] { return key }
-        guard !declined.contains(item) else {
-            throw LaunchError(message: "钥匙串访问已暂停。请在设置 → 常规中点“重试钥匙串访问”。")
-        }
-        do {
-            let key = try read()
-            keys[item] = key
-            return key
-        } catch {
-            declined.insert(item)
-            throw error
-        }
+    private func withDirectory<T>(_ work: (Int32) throws -> T) throws -> T {
+        let parent = directory.deletingLastPathComponent()
+        try files.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let base = open(parent.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        guard base >= 0 else { throw problem }
+        defer { close(base) }
+        let name = directory.lastPathComponent
+        guard mkdirat(base, name, 0o700) == 0 || errno == EEXIST else { throw problem }
+        let fd = openat(base, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { throw problem }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+              flock(fd, LOCK_EX) == 0 else { throw problem }
+        defer { flock(fd, LOCK_UN) }
+        return try work(fd)
     }
 
-    func allowRetry() {
-        lock.lock()
-        defer { lock.unlock() }
-        declined.removeAll()
+    func path(_ name: String) -> String {
+        SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined() + ".json"
+    }
+
+    private func read(_ name: String, in dir: Int32) throws -> Data? {
+        let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        if fd < 0 && errno == ENOENT { return nil }
+        guard fd >= 0 else { throw problem }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFREG,
+              info.st_mode & 0o077 == 0, info.st_nlink == 1, (1...33_554_432).contains(info.st_size) else { throw problem }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try handle.read(upToCount: Int(info.st_size) + 1), data.count == info.st_size else { throw problem }
+        return data
+    }
+
+    private func commit(_ data: Data, to name: String, in dir: Int32) throws {
+        let tmp = UUID().uuidString
+        let fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw problem }
+        defer { close(fd); unlinkat(dir, tmp, 0) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        guard renameat(dir, tmp, dir, name) == 0 else { throw problem }
+    }
+
+    func contains(_ name: String) -> Bool {
+        files.fileExists(atPath: directory.appendingPathComponent(path(name)).path)
+    }
+
+    func get(_ name: String) throws -> Data? {
+        try withDirectory { dir in try read(path(name), in: dir) }
+    }
+
+    func put(_ data: Data?, name: String, replace: Bool = true) throws {
+        try withDirectory { dir in
+            let file = path(name)
+            var info = stat()
+            let exists = fstatat(dir, file, &info, AT_SYMLINK_NOFOLLOW) == 0
+            guard exists ? (info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid() && info.st_nlink == 1) : (errno == ENOENT)
+            else { throw problem }
+            if exists && !replace { throw LaunchError(message: "本机已有资料，未覆盖。") }
+            guard let data else {
+                if exists && unlinkat(dir, file, 0) != 0 { throw problem }
+                return
+            }
+            guard (1...33_554_432).contains(data.count) else { throw problem }
+            try commit(data, to: file, in: dir)
+        }
     }
 }
 
 enum LocalSecrets {
-    static let settings = SettingsKeys()
-    private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "io.github.saksk-it.CodexDock.private",
-         kSecAttrAccount as String: account,
-         kSecAttrSynchronizable as String: false]
-    }
-    static func get(_ name: String) throws -> Data? {
-        var fields = query(name)
-        fields[kSecReturnData as String] = true
-        fields[kSecMatchLimit as String] = kSecMatchLimitOne
+    enum Item: String { case recovery = "recovery-v1", nodes = "nodes-v1" }
+    #if LAYOUT_TEST
+    static let store = PrivateStore(directory: try! LayoutTest.testHome().appendingPathComponent("private-v1"))
+    #else
+    static let store = PrivateStore(directory: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/CodexDock/private-v1", isDirectory: true))
+    #endif
+
+    // Never called by background refresh, startup, import, export or recovery.
+    // A user-initiated migration can read one specific CodexDock entry only.
+    private static func legacy(_ name: String) throws -> Data {
+        #if LAYOUT_TEST
+        throw LaunchError(message: "禁止测试程序访问真实钥匙串")
+        #else
+        let fields: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "io.github.saksk-it.CodexDock.private",
+            kSecAttrAccount as String: name, kSecAttrSynchronizable as String: false,
+            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne
+        ]
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(fields as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw LaunchError(message: "无法读取本机钥匙串，请解锁后允许访问。")
-        }
+        guard SecItemCopyMatching(fields as CFDictionary, &result) == errSecSuccess, let data = result as? Data
+        else { throw LaunchError(message: "没有找到旧资料或未获授权，原记录没有改动。") }
         return data
-    }
-    static func put(_ value: Data?, name: String) throws {
-        var fields = query(name)
-        guard let value else {
-            let result = SecItemDelete(fields as CFDictionary)
-            guard result == errSecSuccess || result == errSecItemNotFound else {
-                throw LaunchError(message: "无法删除钥匙串记录。")
-            }
-            return
-        }
-        let change = [kSecValueData as String: value]
-        var status = SecItemUpdate(fields as CFDictionary, change as CFDictionary)
-        if status == errSecItemNotFound {
-            fields[kSecValueData as String] = value
-            status = SecItemAdd(fields as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw LaunchError(message: "无法保存到本机钥匙串。") }
+        #endif
     }
 
-    static func key(_ item: SettingsKeys.Item, create: Bool) throws -> SymmetricKey {
-        try settings.access(item) {
-            let name = item.rawValue
-            if let data = try get(name) {
-                guard data.count == 32 else { throw LaunchError(message: "钥匙串密钥格式异常，已保留原记录。") }
-                return SymmetricKey(data: data)
-            }
-            guard create else { throw LaunchError(message: "钥匙串中缺少解密密钥，原文件已保留。") }
-            let key = SymmetricKey(size: .bits256)
-            var fields = query(name)
-            fields[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-            fields[kSecAttrLabel as String] = item == .recovery ? "CodexDock 续跑设置" : "CodexDock 代理节点"
-            // Another process may have added its own key after our lookup.
-            guard SecItemAdd(fields as CFDictionary, nil) == errSecSuccess else {
-                throw LaunchError(message: "无法新建设置密钥，请在设置中重试钥匙串访问。")
-            }
-            return key
+    static func migrate(_ item: Item) throws {
+        let data = try legacy(item.rawValue)
+        guard data.count == 32 else { throw LaunchError(message: "旧版设置密钥格式异常。") }
+        let key = SymmetricKey(data: data)
+        switch item {
+        case .recovery: try RecoveryVault.migrate(using: key)
+        case .nodes: try ProxyEngine.shared.migrate(using: key)
         }
+    }
+
+    static func legacyLogin(_ email: String) throws -> LoginFields {
+        try JSONDecoder().decode(LoginFields.self, from: legacy(LoginFields.key(email)))
     }
 }
 
@@ -102,14 +133,14 @@ struct LoginFields: Codable {
         return "oauth-" + SHA256.hash(data: Data(normalized.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static func load(_ email: String) throws -> LoginFields? {
-        guard let stored = try LocalSecrets.get(key(email)) else { return nil }
+        guard let stored = try LocalSecrets.store.get(key(email)) else { return nil }
         return try JSONDecoder().decode(Self.self, from: stored)
     }
     func save(_ email: String) throws {
         guard email.contains("@"), !email.contains(" "), !email.contains("\n") else { throw LaunchError(message: "请填写完整邮箱。") }
         if !seed.isEmpty { _ = try code() }
         let data = password.isEmpty && seed.isEmpty ? nil : try JSONEncoder().encode(self)
-        try LocalSecrets.put(data, name: Self.key(email))
+        try LocalSecrets.store.put(data, name: Self.key(email))
     }
 
     // Imported backups are preserved byte-for-byte so a Windows export can be
@@ -121,7 +152,7 @@ struct LoginFields: Codable {
             throw LaunchError(message: "请填写完整邮箱。")
         }
         let data = password.isEmpty && seed.isEmpty ? nil : try JSONEncoder().encode(self)
-        try LocalSecrets.put(data, name: Self.key(email))
+        try LocalSecrets.store.put(data, name: Self.key(email))
     }
 
     func code(at date: Date = Date()) throws -> String {

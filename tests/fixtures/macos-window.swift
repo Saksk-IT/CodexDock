@@ -6,6 +6,8 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
                           styleMask: [.titled, .miniaturizable, .closable], backing: .buffered, defer: false)
     func applicationDidFinishLaunching(_ notification: Notification) {
         window.title = "CodexDock window test"
+        window.collectionBehavior.insert(.canJoinAllSpaces)
+        window.center()
         window.makeKeyAndOrderFront(nil)
         if CommandLine.arguments.contains("--minimize") { window.miniaturize(nil) }
     }
@@ -14,6 +16,17 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         return false
+    }
+
+    // A real locate command starts with a click in CodexDock. Give focus
+    // back to that specific test host before it tries to locate its peer.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard let index = CommandLine.arguments.firstIndex(of: "--return-focus"),
+              index + 1 < CommandLine.arguments.count, let pid = Int32(CommandLine.arguments[index + 1]),
+              let host = NSRunningApplication(processIdentifier: pid),
+              host.bundleIdentifier == "io.github.saksk-it.CodexDock.layout" else { return }
+        NSApp.yieldActivation(to: host)
+        _ = host.activate(options: [])
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

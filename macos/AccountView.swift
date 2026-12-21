@@ -81,14 +81,18 @@ struct AccountView: View {
                             Button("刷新额度") { workspace.enqueue([item]) }.disabled(offline)
                             Menu("授权") {
                                 Button(item.hasLogin ? "重新授权…" : "打开授权窗口…") { workspace.openLogin(item) }
-                                    .disabled(item.pid != nil)
+                                    .disabled(offline || item.pid != nil)
                                 if item.isAccount != true {
-                                    Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }
-                                    Button("与其他实例互换账号…") { swapping = true }
+                                    Button("在终端登录…") { workspace.run(["terminal-login", item.id]) }.disabled(offline)
+                                    Button("与其他实例互换账号…") { swapping = true }.disabled(offline)
+                                    if item.accountId != nil {
+                                        Button("解除绑定…") { workspace.requestUnbind(item) }
+                                            .disabled(item.pid != nil || workspace.occupied(item))
+                                    }
                                     Divider()
-                                    Button("退出登录…") { request("logout") }
+                                    Button("退出登录…") { request("logout") }.disabled(offline)
                                 }
-                            }.fixedSize().disabled(offline)
+                            }.fixedSize().disabled(offline && item.accountId == nil)
                         }
                     }
                     if item.isAccount != true {
@@ -97,11 +101,6 @@ struct AccountView: View {
                             Label(linked.map { $0.name == $0.email ? "已绑定账号库" : "已绑定 · " + $0.name } ?? "未关联账号库", systemImage: "link")
                                 .lineLimit(1).foregroundStyle(.secondary)
                             Spacer()
-                            if item.accountId != nil {
-                                Button("解绑…") { workspace.requestUnbind(item) }
-                                    .disabled(item.pid != nil || workspace.occupied(item))
-                                    .help(item.pid != nil ? "单独解绑前请退出实例，换号可直接点上方的切换账号。" : "将登录送回账号库")
-                            }
                         }
                     }
                     if let warning = workspace.issues[item.id] ?? workspace.state?.cliError {

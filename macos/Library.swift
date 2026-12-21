@@ -54,7 +54,6 @@ struct LibraryView: View {
                     Button("账号文件…", action: chooseFiles)
                     Button("邮箱清单…") { addingEmails = true }
                 }.fixedSize()
-                if !selected.isEmpty { Button("导出…") { exporting = true } }
                 Button("添加账号") { edit(.account()) }.buttonStyle(.borderedProminent)
             }
             HStack(spacing: 8) {
@@ -87,14 +86,14 @@ struct LibraryView: View {
                     Text("刷新异常").tag(6)
                     Text("已置顶").tag(7)
                     Text("已归档").tag(4)
-                }.labelsHidden().frame(width: 104)
+                }.labelsHidden().fixedSize()
                 Picker("排序", selection: $sort) {
                     Text("默认排序").tag(0)
                     Text("最快重置").tag(1)
                     Text("最晚重置").tag(2)
                     Text("5 小时剩余").tag(3)
                     Text("周额度剩余").tag(4)
-                }.labelsHidden().frame(width: 102)
+                }.labelsHidden().fixedSize()
                 Button { filters.toggle() } label: {
                     Image(systemName: filters || scope.group != nil || scope.tag != nil
                         ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
@@ -112,14 +111,17 @@ struct LibraryView: View {
             HStack {
                 Button(!visible.isEmpty && selected.count == visible.count ? "取消全选" : "全选") {
                     marked = selected.count == visible.count ? [] : Set(visible.map(\.id))
-                }.disabled(visible.isEmpty)
+                }.buttonStyle(.link).disabled(visible.isEmpty)
                 if !selected.isEmpty { Text("已选 \(selected.count)").foregroundStyle(.secondary) }
                 Spacer()
                 if !workspace.batch.isEmpty {
                     Button("停止排队") { workspace.cancelQueue() }.help("取消 \(workspace.batch.count) 个排队任务")
                 }
                 if !selected.isEmpty {
-                    Button("批量管理…") { managed = selected; managing = true }
+                    Menu("批量管理") {
+                        Button("编辑所选账号…") { managed = selected; managing = true }
+                        Button("导出所选账号…") { exporting = true }
+                    }.fixedSize()
                     if scope.status != 4 { Button("批量任务…") { tasks = true } }
                 }
                 let targets = (selected.isEmpty ? visible : selected).filter { $0.hasLogin && !$0.options.archived }
@@ -158,7 +160,7 @@ struct LibraryView: View {
             Button("仅导出账号资料（不含密码和 2FA）") { exportSelected(selected, includePrivate: false) }
             Button("导出账号资料、密码和 2FA") { exportSelected(selected, includePrivate: true) }
         } message: {
-            Text("账号资料可在 Windows 和 macOS 间互相导入。只有选择完整迁移时才会读取钥匙串中的密码和 2FA，生成的文件含明文敏感信息，请保存在私密目录。")
+            Text("账号资料可在 Windows 和 macOS 间互相导入。只有选择完整迁移时才会读取本机保存的密码和 2FA，生成的文件含明文敏感信息，请保存在私密目录。")
         }
     }
 
@@ -222,7 +224,7 @@ struct EmailImportView: View {
             if withSecrets {
                 Text("每行填写 邮箱----密码----2FA密钥，使用四个半角连字符分隔，无需取件链接。密钥应为 Base32 格式。")
                     .fixedSize(horizontal: false, vertical: true)
-                Text("仅预览邮箱。确认后将密码和密钥存入这台 Mac 的钥匙串。重复邮箱只补全缺失字段，冲突时停止。请自行清理原剪贴板。")
+                Text("仅预览邮箱。确认后在本机明文保存密码和验证器密钥。请勿共享应用数据目录。重复邮箱只补全缺失字段，冲突时停止。请自行清理原剪贴板。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("从剪贴板粘贴清单", systemImage: "doc.on.clipboard") {
                     contacts = []
@@ -257,7 +259,7 @@ struct EmailImportView: View {
                 Spacer()
                 if workspace.busy { ProgressView().controlSize(.small) }
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(withSecrets ? "添加并保存到钥匙串" : "添加账号") { submit() }.keyboardShortcut(.defaultAction)
+                Button(withSecrets ? "添加并保存到本机" : "添加账号") { submit() }.keyboardShortcut(.defaultAction)
                     .disabled(!(1...500).contains(count))
             }
         }
@@ -308,7 +310,12 @@ private struct LibraryRow: View {
                         HStack(spacing: 5) {
                             if item.options.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                             Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                            if item.options.flagged { Image(systemName: "flag.fill").foregroundStyle(.orange).help("降智") }
+                            if item.options.flagged || QualityMark.date(item) != nil {
+                                Image(systemName: item.options.flagged ? "flag.fill" : "flag")
+                                    .foregroundStyle(item.options.flagged ? Color.orange : .secondary)
+                                    .help((item.options.flagged ? "降智" : "没降智") +
+                                        (QualityMark.date(item).map { " · " + QualityMark.label($0) } ?? ""))
+                            }
                         }
                         Text(subtitle).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                         let labels = [info?.plan, item.options.group.isEmpty ? nil : item.options.group]
@@ -325,7 +332,7 @@ private struct LibraryRow: View {
                 }
                 Group {
                 if item.options.archived {
-                    Button("恢复") { workspace.change([item], action: "restore") }
+                    Button("恢复账号") { workspace.change([item], action: "restore") }
                 } else if let owner = workspace.related(item) {
                     if owner.options.archived {
                         Button("恢复实例") { workspace.change([owner], action: "restore") }
@@ -333,13 +340,13 @@ private struct LibraryRow: View {
                         Button("查看实例") { workspace.selection = owner.id }
                     }
                 } else if item.binding != nil {
-                    Button("绑定…") { binding = true }.disabled(workspace.occupied(item))
+                    Button("绑定实例") { binding = true }.disabled(workspace.occupied(item))
                 } else {
-                    Button(workspace.loginWindows[item.id] == nil ? "授权…" : "返回授权") { workspace.openLogin(item) }
+                    Button(workspace.loginWindows[item.id] == nil ? "授权账号" : "返回授权") { workspace.openLogin(item) }
                         .disabled(workspace.state?.cli == nil)
                 }
-                }.frame(width: 76, alignment: .trailing)
-                Menu {
+                }.fixedSize().frame(width: 76, alignment: .trailing)
+                MoreActions(title: "账号操作") {
                     Button("账号详情…") { viewing = true }
                     Button("编辑…", action: edit)
                     if !item.options.archived {
@@ -357,13 +364,14 @@ private struct LibraryRow: View {
                     if item.legacyHome == true && item.ownerId == nil {
                         Button("还原为旧版实例…") { restoring = true }
                     }
-                    Button(item.options.flagged ? "取消降智标记" : "标记降智") { workspace.update(item) { $0.flagged.toggle() } }
+                    Button(item.options.flagged ? "取消降智标记" : "标记降智") {
+                        workspace.change([item], action: item.options.flagged ? "unflag" : "flag")
+                    }
                     if !item.options.archived {
                         Button("归档") { workspace.change([item], action: "archive") }
                             .disabled(item.ownerId != nil || workspace.occupied(item))
                     }
-                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("账号操作")
+                }
             }.padding(8)
         }
         .sheet(isPresented: $viewing) { AccountDetails(workspace: workspace, id: item.id) }
@@ -428,6 +436,9 @@ struct RoutesView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("代理管理").font(.largeTitle.bold())
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "route-title"))
+                    #endif
                 Spacer()
                 Button("内核与节点…") { manager = true }.buttonStyle(.borderedProminent)
             }
@@ -435,7 +446,10 @@ struct RoutesView: View {
                 Picker("代理范围", selection: $accountMode) {
                     Text("实例").tag(false)
                     Text("账号").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 154)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "route-scope"))
+                    #endif
                 TextField("搜索名称、分组或代理地址", text: $search).textFieldStyle(.roundedBorder)
             }
             Text(accountMode ? "账号代理用于授权、额度和后台任务，绑定后优先于实例的后台代理。" :

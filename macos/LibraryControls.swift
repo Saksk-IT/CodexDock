@@ -9,7 +9,7 @@ struct RouteEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(title).frame(width: 70, alignment: .leading)
                 Picker(title, selection: Binding(
                     get: { address.hasPrefix("node:") ? 3 : (custom || (!address.isEmpty && address != "direct") ? 2 : (address.isEmpty ? 0 : 1)) },

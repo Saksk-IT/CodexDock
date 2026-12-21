@@ -5,7 +5,8 @@ struct ProxyNode: Codable, Identifiable {
     let id: String
     let name: String
     let kind: String
-    let sealed: Data
+    var configuration: Data?
+    var sealed: Data?
     var route: String { "node:" + id }
 }
 
@@ -31,7 +32,11 @@ final class ProxyEngine: @unchecked Sendable {
     private let lock = NSLock()
     private var workers = [String: Worker]()
     private let files = FileManager.default
+    #if LAYOUT_TEST
+    private let root = try! LayoutTest.testHome().appendingPathComponent("proxy-engine")
+    #else
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/CodexDock/proxy-engine", isDirectory: true)
+    #endif
     private var binary: URL { root.appendingPathComponent("mihomo") }
     private var catalog: URL { root.appendingPathComponent("nodes.json") }
     static func label(_ value: String) -> String {
@@ -54,6 +59,7 @@ final class ProxyEngine: @unchecked Sendable {
     }
 
     private func nodes() throws -> [ProxyNode] {
+        if let bytes = try LocalSecrets.store.get("proxy-nodes") { return try JSONDecoder().decode([ProxyNode].self, from: bytes) }
         guard files.fileExists(atPath: catalog.path) else { return [] }
         let attrs = try files.attributesOfItem(atPath: catalog.path)
         guard attrs[.type] as? FileAttributeType == .typeRegular, (attrs[.size] as? NSNumber)?.intValue ?? Int.max <= 32 * 1024 * 1024 else {
@@ -67,8 +73,22 @@ final class ProxyEngine: @unchecked Sendable {
         guard nodes.count <= 5000, bytes.count <= 32 * 1024 * 1024 else {
             throw LaunchError(message: "节点库超过 5000 条或 32 MB。")
         }
-        try bytes.write(to: catalog, options: .atomic)
-        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: catalog.path)
+        try LocalSecrets.store.put(bytes, name: "proxy-nodes")
+    }
+
+    func migrate(using key: SymmetricKey) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var items = try nodes()
+        let pending = items.indices.filter { items[$0].configuration == nil }
+        guard !pending.isEmpty else { throw LaunchError(message: "没有需要迁移的旧版代理节点。") }
+        for i in pending {
+            guard let sealed = items[i].sealed else { throw LaunchError(message: "旧版节点记录不完整。") }
+            items[i].configuration = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key,
+                                                     authenticating: Data(items[i].id.utf8))
+            items[i].sealed = nil
+        }
+        try save(items)
     }
 
     func status() throws -> EngineStatus {
@@ -115,17 +135,13 @@ final class ProxyEngine: @unchecked Sendable {
         try prepare()
         var items = try nodes()
         var names = Set(items.map(\.name))
-        let key = try LocalSecrets.key(.nodes, create: items.isEmpty)
         var added = 0
         for row in rows {
             guard let name = row["name"] as? String, let kind = row["kind"] as? String, let value = row["value"],
                   names.insert(name).inserted else { continue }
             let id = UUID().uuidString.lowercased()
             let bytes = try JSONSerialization.data(withJSONObject: ["value": value])
-            guard let sealed = try AES.GCM.seal(bytes, using: key, authenticating: Data(id.utf8)).combined else {
-                throw LaunchError(message: "无法加密节点。")
-            }
-            items.append(ProxyNode(id: id, name: name, kind: kind, sealed: sealed))
+            items.append(ProxyNode(id: id, name: name, kind: kind, configuration: bytes))
             added += 1
         }
         try save(items)
@@ -161,8 +177,9 @@ final class ProxyEngine: @unchecked Sendable {
         guard let node = try nodes().first(where: { $0.id == id }) else {
             throw LaunchError(message: "已分配的节点不存在，请重新选择。")
         }
-        let key = try LocalSecrets.key(.nodes, create: false)
-        let opened = try AES.GCM.open(AES.GCM.SealedBox(combined: node.sealed), using: key, authenticating: Data(id.utf8))
+        guard let opened = node.configuration else {
+            throw LaunchError(message: "请在设置 → 常规中导入旧版代理设置。")
+        }
         let process = Process(), pipe = Pipe(), response = Pipe(), errors = Pipe()
         process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codexdock")
         process.arguments = ["node-run"]
