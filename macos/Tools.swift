@@ -73,7 +73,10 @@ struct SessionView: View {
                         Text(text).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(text)
                     }
                     Spacer(minLength: 0)
-                    if recovering { Button("取消本批") { workspace.cancelRecovery(item.id) } }
+                    if recovering {
+                        Button("停止派发") { workspace.cancelRecovery(item.id) }
+                            .help("停止发送后续指令，原桌面已接收的任务继续执行")
+                    }
                     if !marked.isEmpty {
                         Button("检查并恢复 \(marked.count) 条") {
                             targets = matching.filter { marked.contains($0.id) }

@@ -778,6 +778,13 @@ enum LayoutTest {
                                 prompt: "继续", quitDesktop: true)
         let legacy = try JSONDecoder().decode(RecoveryPlan.self, from: JSONEncoder().encode(plan))
         try verifyLegacySettings(legacy)
+        let terminal = row(1, "Project A", desktop: false)
+        var unknownOrigin = one
+        unknownOrigin.desktop = nil
+        guard !terminal.canSend, !unknownOrigin.canSend,
+              legacy.pending([terminal, unknownOrigin]).isEmpty else {
+            throw LaunchError(message: "旧规则不能自动恢复终端或来源不明的会话")
+        }
         guard !legacy.options.automaticPool, !legacy.options.discover, legacy.limit == 1,
               legacy.pending(all).map(\.id) == [one.id] else { throw LaunchError(message: "旧配置扩大了范围") }
         plan.policy = RecoveryPolicy(mode: .multi, parallel: 2, serialDirectory: true, automaticPool: true, discover: true)
@@ -814,6 +821,10 @@ enum LayoutTest {
             throw LaunchError(message: "旧规则不应中断运行中或等待交互的会话")
         }
         plan.policy?.mode = .single
+        plan.policy?.excluded = [one.project]
+        guard plan.options.excludes(one), plan.pending(all).map(\.id) == [three.id] else {
+            throw LaunchError(message: "按项目排除的预览和派发范围不一致")
+        }
         plan.policy?.excluded = [one.cwd]
         try plan.save(id)
         guard try RecoveryPlan.load(id)?.pending(all).map(\.id) == [three.id], plan.limit == 1 else {

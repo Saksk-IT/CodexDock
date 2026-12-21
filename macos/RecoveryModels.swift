@@ -15,6 +15,10 @@ struct RecoveryPolicy: Codable, Equatable {
     var automaticPool = false
     var excluded = Set<String>()
     var discover = false
+
+    func excludes(_ row: RecoveryTarget) -> Bool {
+        excluded.contains(row.cwd) || excluded.contains(row.project)
+    }
 }
 
 // New settings never touch Keychain. Old v1 settings are only read when
@@ -200,14 +204,10 @@ struct RecoveryPlan: Codable {
         return SharedCore.score(limits, rule: thresholds, now: Date().timeIntervalSince1970)
     }
 
-    func excludes(_ row: RecoveryTarget) -> Bool {
-        options.excluded.contains(row.cwd) || options.excluded.contains(row.project)
-    }
-
     private func decision(_ row: RecoveryTarget, cancelled: Bool = false) -> SharedCore.RecoveryDecision {
         let scope = options
         let selected = scope.discover || targets.contains { $0.id == row.id && $0.cwd == row.cwd && $0.project == row.project }
-        return SharedCore.review(row, selected: scope.mode.sends && selected, excluded: excludes(row),
+        return SharedCore.review(row, selected: scope.mode.sends && selected, excluded: scope.excludes(row),
                                  cancelled: cancelled)
     }
 

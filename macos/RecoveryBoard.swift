@@ -261,7 +261,7 @@ struct RecoveryInspector: View {
                 Text(batch.result ?? workspace.recoveryStatus[item.id] ?? "准备中").foregroundStyle(.secondary)
             } else if !history {
                 Text("已检查 \(scans.count + problems.count)/\(report.items.count) 个实例 · \(projects.count) 个项目 · \(rows.count) 条会话")
-                let quota = rows.filter { $0.canSend && rules[item.id]?.excludes($0) != true }.count
+                let quota = rows.filter { $0.canSend && rules[item.id]?.options.excludes($0) != true }.count
                 let running = rows.filter { $0.state == "running" }.count
                 let waiting = rows.filter { $0.state == "waiting" }.count
                 Distribution(parts: [
@@ -287,7 +287,7 @@ struct RecoveryInspector: View {
                                 if let entry, entry.phase.active, let start = entry.started {
                                     Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary).fixedSize()
                                 }
-                                Text(entry?.phase.rawValue ?? (rules[item.id]?.excludes(row) == true ? "已排除" : row.label))
+                                Text(entry?.phase.rawValue ?? (rules[item.id]?.options.excludes(row) == true ? "已排除" : row.label))
                                     .font(.callout).foregroundStyle(.secondary)
                                 Button("查看") { reading = row }.help("读取此实例的原会话")
                                 if history {

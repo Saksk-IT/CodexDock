@@ -212,7 +212,7 @@ struct RecoverySettings: View {
                         let desktop = try RecoveryDesktop(item)
                         inspected = try await RecoveryTarget.inspect(item.id, [], desktop: desktop, since: desktop.started)
                     }
-                    let count = inspected.filter { $0.canSend && !policy.excluded.contains($0.cwd) }.count
+                    let count = inspected.filter { $0.canSend && !policy.excludes($0) }.count
                     message = "已核对 \(inspected.count) 条，其中 \(count) 条因额度中断。未换号或发送。"
                     return
                 }
