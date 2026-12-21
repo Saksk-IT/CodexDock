@@ -1,11 +1,18 @@
+[workspace]
+members = ["crates/core"]
+default-members = [".", "crates/core"]
+resolver = "2"
+
 [package]
 name = "codexdock"
-version = "0.5.12"
+version = "0.5.13"
 edition = "2021"
 license = "CC-BY-NC-SA-4.0"
 description = "Native Windows and macOS workspace for Codex instances"
 
 [dependencies]
+codexdock-core = { path = "crates/core" }
+rusqlite = { version = "0.32", features = ["bundled"] }
 getrandom = "0.4"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 zeroize = "1.8"
@@ -15,7 +22,6 @@ sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 serde_json = "1"
-yaml_serde = "0.10.7"
 sha2 = "0.10"
 
 base64 = "0.22"
@@ -34,7 +40,6 @@ semver = "1"
 ntapi = "0.4.3"
 quick-xml = "0.40"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
 webview2-com = "0.33"
 windows = { version = "0.58", features = [
   "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Com",

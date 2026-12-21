@@ -99,7 +99,7 @@ extension Workspace {
             fields["first"] = stamp
         }
         if let account {
-            guard account.isAccount == true, account.ownerId == nil, let stamp = account.binding else {
+            guard SharedCore.bindingIssue(account, busy: false) == nil, let stamp = account.binding else {
                 throw LaunchError(message: "请选择已授权且未绑定的账号。")
             }
             fields["account"] = account.id

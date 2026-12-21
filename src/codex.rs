@@ -1,20 +1,28 @@
 //! Local official Codex CLI adapter. Login and refresh use isolated account homes.
-use crate::auth;
 use crate::model::{now, Access, Account, Contact, RefreshGroup, TestSettings, PELICAN_LABEL};
 use crate::proxy::{ConnectionFailure, Endpoint, Lease, Route};
-use crate::upstream::quota_from_protocol;
+use crate::{auth, cli_transport};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use serde_json::{json, Value};
+pub(crate) use codexdock_core::task::ReplyTimeout;
+use codexdock_core::{
+    quota::Report,
+    recovery::{self, Progress},
+    rpc::{self, Redemption, Request, ResponsePolicy},
+    task,
+};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
+#[cfg(test)]
+use tokio::time::timeout;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdout, Command},
-    time::timeout,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
 };
 
 const HIDDEN: u32 = 0x08000000;
@@ -61,117 +69,49 @@ fn command(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Command> 
         .env("CODEX_HOME", home)
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(HIDDEN)
-        .kill_on_drop(true);
-    Ok(cmd)
+        .creation_flags(HIDDEN);
+    Ok(cli_transport::piped(cmd))
 }
 
-struct Client {
+type Client = cli_transport::Server<Desktop>;
+struct Desktop {
     proxy: Option<Endpoint>,
-    child: Child,
-    lines: Lines<BufReader<ChildStdout>>,
-    seq: u32,
 }
 
-// The CLI can include URLs, response bodies and logins in the RPC error.
-// Only the fixed category and our own short message may leave this layer.
-fn request_error(method: &str, message: &str, proxied: bool) -> anyhow::Error {
-    let msg = message.to_ascii_lowercase();
-    if msg.split(|c: char| !c.is_ascii_digit()).any(|s| s == "401")
-        || [
-            "unauthorized",
-            "not authenticated",
-            "login required",
-            "invalid_grant",
-            "refresh_token_expired",
-            "refresh_token_reused",
-            "refresh_token_invalidated",
-            "invalid_refresh_token",
-            "refresh token was revoked",
-            "refresh token has expired",
-        ]
-        .iter()
-        .any(|pattern| msg.contains(pattern))
-    {
-        return anyhow!("登录已失效，请重新授权");
-    }
-    let category = crate::diagnostics::category(&msg);
-    if method == "initialize" && category == "timeout" {
-        return anyhow!("Codex 本地进程初始化超时，请重试。");
-    }
-    let transport = matches!(
-        category,
-        "timeout" | "dns" | "refused" | "reset" | "tls" | "unreachable" | "proxy"
-    ) || msg.contains("error sending request")
-        || msg.contains("connection failed");
-    if method != "initialize" && transport {
-        if proxied {
-            return ConnectionFailure(if category == "timeout" {
-                "通过代理访问服务超时，请在「代理管理」检测出口后重试。"
-            } else {
-                "通过代理连接服务失败，请在「代理管理」检测出口后重试。"
-            })
-            .into();
+impl cli_transport::Protocol for Desktop {
+    const RESPONSE: ResponsePolicy = ResponsePolicy::AllowMissingResult;
+    const DEADLINE: Option<Duration> = Some(Duration::from_secs(22));
+    fn request_error(&self, method: &str, failure: rpc::Failure) -> anyhow::Error {
+        use rpc::Failure;
+        match failure {
+            Failure::Login => anyhow!("登录已失效，请重新授权"),
+            Failure::InitializationTimeout => anyhow!("Codex 本地进程初始化超时，请重试。"),
+            Failure::Transport | Failure::Timeout if self.proxy.is_some() => {
+                ConnectionFailure(if failure == Failure::Timeout {
+                    "通过代理访问服务超时，请在「代理管理」检测出口后重试。"
+                } else {
+                    "通过代理连接服务失败，请在「代理管理」检测出口后重试。"
+                })
+                .into()
+            }
+            Failure::Transport | Failure::Timeout => anyhow!("连接服务失败，请检查网络后重试。"),
+            Failure::Other => anyhow!("Codex 请求未完成（{}）", method),
         }
-        return anyhow!("连接服务失败，请检查网络后重试。");
     }
-    anyhow!("Codex 请求未完成（{}）", method)
+}
+
+#[cfg(test)]
+fn request_error(method: &str, message: &str, proxied: bool) -> anyhow::Error {
+    use cli_transport::Protocol;
+    Desktop {
+        proxy: proxied.then(|| Endpoint::new(8080).unwrap()),
+    }
+    .request_error(method, rpc::failure(method, message))
 }
 
 impl Client {
     async fn open(exe: &Path, home: &Path, proxy: Option<Endpoint>) -> Result<Self> {
-        let mut child = command(exe, home, proxy)?
-            .arg("app-server")
-            .spawn()
-            .context("无法启动官方 Codex 本地进程")?;
-        let lines = BufReader::new(child.stdout.take().context("无法读取 Codex 输出")?).lines();
-        let mut c = Self {
-            proxy,
-            child,
-            lines,
-            seq: 0,
-        };
-        c.call("initialize",json!({"clientInfo":{"name":"codexdock","title":"CodexDock","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requestAttestation":false}})).await?;
-        c.send(json!({"method":"initialized"})).await?;
-        Ok(c)
-    }
-    async fn send(&mut self, request: Value) -> Result<()> {
-        let writer = self.child.stdin.as_mut().context("Codex 连接已关闭")?;
-        let mut encoded = serde_json::to_vec(&request)?;
-        encoded.push(10);
-        writer.write_all(&encoded).await?;
-        writer.flush().await?;
-        Ok(())
-    }
-    async fn recv(&mut self) -> Result<Value> {
-        let line = self.lines.next_line().await?.context("Codex 已关闭连接")?;
-        serde_json::from_str(&line).context("Codex 本地协议格式不兼容")
-    }
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.seq += 1;
-        self.send(json!({"method":method,"id":self.seq,"params":params}))
-            .await?;
-        timeout(Duration::from_secs(22), async {
-            loop {
-                let response = self.recv().await?;
-                if response["id"] != self.seq {
-                    continue;
-                }
-                if let Some(err) = response.get("error") {
-                    return Err(request_error(
-                        method,
-                        err["message"].as_str().unwrap_or_default(),
-                        self.proxy.is_some(),
-                    ));
-                }
-                return Ok(response["result"].clone());
-            }
-        })
-        .await
-        .map_err(|_| request_error(method, "timeout", self.proxy.is_some()))?
+        Self::connect(command(exe, home, proxy)?, Desktop { proxy }).await
     }
 }
 
@@ -189,18 +129,13 @@ fn merge_limits(a: &mut Account, r: &Value) -> Result<()> {
             "返回的额度与当前工作区不匹配，请核对登录账号"
         );
     }
-    let mut snap = &r["rateLimitsByLimitId"]["codex"];
-    if snap.is_null() {
-        snap = &r["rateLimits"]
-    }
-    ensure!(snap.is_object(), "暂未返回额度");
-    a.quota = Some(quota_from_protocol(snap)?);
+    let report = Report::parse(r)?;
+    a.quota = Some(report.quota);
     if let Some(workspace) = workspace {
         a.workspace.account_id = Some(workspace.to_owned());
     }
-    a.allowed = r["ordinaryUsageAllowed"].as_bool();
-    (a.cards, a.card_until) =
-        crate::credits::parse_reset_credits_snapshot(&r["rateLimitResetCredits"]);
+    a.allowed = report.allowed;
+    (a.cards, a.card_until) = (report.credits, report.expiry);
     a.updated = now();
     Ok(())
 }
@@ -271,15 +206,24 @@ pub async fn run(
     sync(&mut cli, exe, root, &home, account, job).await
 }
 
-async fn refresh_trial(account: &mut Account, home: &Path, proxy: Option<Endpoint>) {
-    account.skydive = crate::skydive_quota::read(
-        home,
-        &account.contact.plan,
-        account.uid.as_deref(),
-        account.workspace.account_id.as_deref(),
-        proxy.map(Endpoint::url),
-    )
-    .await;
+async fn refresh_usage(cli: &mut Client, account: &mut Account, home: &Path, daily: bool) {
+    let (trial, usage) = cli
+        .usage(
+            home,
+            &account.contact.plan,
+            account.uid.as_deref(),
+            account.workspace.account_id.as_deref(),
+            cli.policy.proxy.map(Endpoint::url),
+            daily,
+        )
+        .await;
+    account.skydive = trial;
+    let rows = usage.as_ref().and_then(rpc::daily);
+    if let Some(rows) = rows {
+        account.daily = rows
+            .map(|(date, tokens)| (date.to_owned(), tokens))
+            .collect();
+    }
 }
 
 async fn sync(
@@ -293,27 +237,18 @@ async fn sync(
     let local = matches!(job, Job::Local);
     let refresh =
         !matches!(job, Job::Login | Job::Local) && crate::transfer::refresh_due(&account, root)?;
-    let response = cli
-        .call("account/read", json!({"refreshToken":refresh}))
-        .await?;
-    let user = &response["account"];
-    if user.is_null() {
-        bail!("尚未登录，请在浏览器中授权")
-    }
-    ensure!(user["type"] == "chatgpt", "仅支持 ChatGPT 账号");
-    let email = user["email"]
-        .as_str()
-        .context("未返回邮箱，无法确认账号")?
-        .trim()
-        .to_lowercase();
-    let uid = response["userId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(String::from);
+    let response = cli.call(Request::account(refresh)).await?;
+    let user = rpc::identity(&response).map_err(|err| match err {
+        rpc::IdentityError::SignedOut => anyhow!("尚未登录，请在浏览器中授权"),
+        rpc::IdentityError::Unsupported => anyhow!("仅支持 ChatGPT 账号"),
+        rpc::IdentityError::MissingEmail => anyhow!("未返回邮箱，无法确认账号"),
+    })?;
+    let email = user.email.trim().to_lowercase();
+    let uid = user.user.filter(|s| !s.is_empty()).map(String::from);
     if local {
         account = Account::new(Contact {
             email,
-            plan: user["planType"].as_str().unwrap_or("").into(),
+            plan: user.plan.unwrap_or("").into(),
             ..Default::default()
         })?;
         return Ok(Update {
@@ -330,14 +265,10 @@ async fn sync(
     );
     account.uid = uid;
     crate::transfer::sync_profile_identity(&mut account, home)?;
-    if let Some(workspace) = user["workspaceName"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(workspace) = user.workspace.map(str::trim).filter(|s| !s.is_empty()) {
         account.workspace_name = Some(workspace.to_owned());
     }
-    account.contact.plan = user["planType"].as_str().unwrap_or("未知").to_owned();
+    account.contact.plan = user.plan.unwrap_or("未知").to_owned();
     account.access = Access::Verified;
     account.retry = None;
     account.issue.clear();
@@ -359,22 +290,17 @@ async fn sync(
     let mut note = "已刷新账号".to_owned();
     let mut reply = None;
     if let Job::Redeem(key) = job {
-        let r = cli
-            .call(
-                "account/rateLimitResetCredit/consume",
-                json!({"idempotencyKey":key}),
-            )
-            .await?;
-        note = match r["outcome"].as_str() {
-            Some("reset") => "已使用重置卡",
-            Some("nothingToReset") => "当前无需重置",
-            Some("noCredit") => "无可用重置卡",
-            Some("alreadyRedeemed") => "此次重置已处理",
-            _ => bail!("未确认重置结果，请刷新后再检查"),
+        let r = cli.call(Request::redeem(key)).await?;
+        note = match rpc::redemption(&r) {
+            Some(Redemption::Reset) => "已使用重置卡",
+            Some(Redemption::NothingToReset) => "当前无需重置",
+            Some(Redemption::NoCredit) => "无可用重置卡",
+            Some(Redemption::AlreadyRedeemed) => "此次重置已处理",
+            None => bail!("未确认重置结果，请刷新后再检查"),
         }
         .into();
     }
-    let limits = cli.call("account/rateLimits/read", Value::Null).await?;
+    let limits = cli.call(Request::limits()).await?;
     merge_limits(&mut account, &limits)?;
     if let Job::Message {
         label,
@@ -386,7 +312,7 @@ async fn sync(
             if let Some((reason, _)) = account.wake_blocker() {
                 // Keep the fresh quota snapshot so the row also explains the skip.
                 let note = format!("已跳过唤醒 · {reason}，未发送消息");
-                refresh_trial(&mut account, home, cli.proxy).await;
+                refresh_usage(cli, &mut account, home, false).await;
                 return Ok(Update {
                     login_file: None,
                     account,
@@ -408,40 +334,17 @@ async fn sync(
             root,
             prompt,
             test.as_ref(),
-            cli.proxy,
+            cli.policy.proxy,
             reply_limit(label),
         )
         .await?;
         reply = Some((label.clone(), output));
         note = format!("{label}已完成");
-        if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
+        if let Ok(r) = cli.call(Request::limits()).await {
             let _ = merge_limits(&mut account, &r);
         }
     }
-    if matches!(job, Job::Verify) {
-        refresh_trial(&mut account, home, cli.proxy).await;
-    } else {
-        let ((), usage) = tokio::join!(
-            refresh_trial(&mut account, home, cli.proxy),
-            timeout(
-                Duration::from_secs(7),
-                cli.call("account/usage/read", json!({}))
-            ),
-        );
-        if let Ok(Ok(v)) = usage {
-            if let Some(rows) = v["dailyUsageBuckets"].as_array() {
-                account.daily = rows
-                    .iter()
-                    .filter_map(|r| {
-                        Some((
-                            r["startDate"].as_str()?.get(..10)?.to_owned(),
-                            r["tokens"].as_u64()?,
-                        ))
-                    })
-                    .collect();
-            }
-        }
-    }
+    refresh_usage(cli, &mut account, home, !matches!(job, Job::Verify)).await;
     Ok(Update {
         login_file: None,
         account,
@@ -453,21 +356,7 @@ async fn sync(
 // A complete animated page can take several minutes at high reasoning effort.
 // Use the selected mode even when the user edits the built-in prompt.
 fn reply_limit(label: &str) -> Duration {
-    let minutes = if label == PELICAN_LABEL { 15 } else { 3 };
-    Duration::from_secs(minutes * 60)
-}
-
-#[derive(Debug)]
-pub(crate) struct ReplyTimeout(pub Duration);
-
-impl std::fmt::Display for ReplyTimeout {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "等待回复超时（{} 分钟），未收到完整结果。请稍后重试。",
-            self.0.as_secs() / 60
-        )
-    }
+    Duration::from_secs(task::reply_seconds(label == PELICAN_LABEL))
 }
 
 async fn run_test(
@@ -480,51 +369,13 @@ async fn run_test(
     limit: Duration,
 ) -> Result<String> {
     let mut cmd = command(exe, home, proxy)?;
-    cmd.args([
-        "exec",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-    ]);
-    if let Some(test) = test {
-        cmd.arg("--model")
-            .arg(&test.model)
-            .arg("-c")
-            .arg(format!(r#"model_reasoning_effort="{}""#, test.effort));
-    }
+    cmd.args(task::prompt_args(test));
     let dir = root.join("tasks").join(crate::model::new_id());
     std::fs::create_dir_all(&dir)?;
-    let result = execute_prompt(cmd.current_dir(&dir).arg("-"), prompt, limit).await;
+    let result =
+        cli_transport::execute(cmd.current_dir(&dir), prompt, limit, task::Output::Trimmed).await;
     let _ = std::fs::remove_dir(&dir);
     result
-}
-
-async fn execute_prompt(cmd: &mut Command, prompt: &str, limit: Duration) -> Result<String> {
-    let mut child = cmd.spawn()?;
-    let mut input = child.stdin.take().context("无法写入提示词")?;
-    let mut output = child.stdout.take().context("无法读取 Codex 回复")?;
-    let mut bytes = Vec::new();
-    let result = timeout(limit, async {
-        input.write_all(prompt.as_bytes()).await?;
-        drop(input);
-        output.read_to_end(&mut bytes).await?;
-        child.wait().await
-    })
-    .await;
-    // On Windows the CLI can hold its working directory open until it exits.
-    if !matches!(result, Ok(Ok(_))) {
-        let _ = child.kill().await;
-    }
-    let status = result.context(ReplyTimeout(limit))??;
-    ensure!(status.success(), "任务未完成，请检查 Codex 登录及模型设置");
-    let text = String::from_utf8_lossy(&bytes)
-        .trim()
-        .chars()
-        .take(120000)
-        .collect::<String>();
-    ensure!(!text.is_empty(), "没有收到回复");
-    Ok(text)
 }
 
 pub(crate) struct Resume<'a> {
@@ -575,23 +426,22 @@ pub(crate) async fn resume(
     let mut cmd = command(exe, &home, lease.endpoint())?;
     cmd.env_remove("CODEX_APP_TOOLS_PIPE_PATH")
         .env_remove("CODEX_ELECTRON_USER_DATA_PATH")
-        .current_dir(&session.dir)
-        .args(["exec", "resume", "--json"]);
-    // The instance's own workspace can be an empty, non-Git directory.
-    // Keep the CLI's directory check for any other Desktop project.
-    if let Ok(project) = unit.project_dir(root).canonicalize() {
-        if session.dir.canonicalize()? == project {
-            cmd.arg("--skip-git-repo-check");
-        }
-    }
-    let mut child = cmd.arg(&id).arg("-").spawn().inspect_err(|e| {
-        recovery!(
-            trace,
-            "error",
-            "无法启动后台 CLI · 系统错误码 {}",
-            e.raw_os_error().unwrap_or_default()
-        );
-    })?;
+        .current_dir(&session.dir);
+    let own_project = match unit.project_dir(root).canonicalize() {
+        Ok(project) => session.dir.canonicalize()? == project,
+        Err(_) => false,
+    };
+    let mut child = cmd
+        .args(recovery::resume_args(&id, own_project))
+        .spawn()
+        .inspect_err(|e| {
+            recovery!(
+                trace,
+                "error",
+                "无法启动后台 CLI · 系统错误码 {}",
+                e.raw_os_error().unwrap_or_default()
+            );
+        })?;
     recovery!(
         trace,
         "resume",
@@ -604,23 +454,20 @@ pub(crate) async fn resume(
         input.write_all(prompt.as_bytes()).await?;
         drop(input);
         recovery!(trace, "prompt", "续跑提示词已交给 CLI，等待确认原会话");
-        let mut matched = false;
-        let mut complete = false;
+        let mut stream = recovery::Resume::new(&id);
         while let Some(line) = output.next_line().await? {
             let event: Value = serde_json::from_str(&line).inspect_err(|_| {
                 recovery!(trace, "error", "CLI 返回了无法解析的事件");
             })?;
-            match event["type"].as_str() {
-                Some("thread.started") => {
-                    if event["thread_id"] != id {
-                        recovery!(trace, "error", "CLI 返回的会话与原会话不匹配，已停止");
-                        return Ok(RecoveryResult::Failed);
-                    }
-                    matched = true;
+            match stream.event(&event) {
+                Progress::WrongThread => {
+                    recovery!(trace, "error", "CLI 返回的会话与原会话不匹配，已停止");
+                    return Ok(RecoveryResult::Failed);
+                }
+                Progress::Matched => {
                     recovery!(trace, "resume", "已核对原会话，等待本轮任务完成");
                 }
-                Some("turn.completed") => complete = matched,
-                Some("turn.failed") => {
+                Progress::Failed => {
                     let reason = event["error"]["message"].as_str().unwrap_or_default();
                     recovery!(
                         trace,
@@ -634,7 +481,7 @@ pub(crate) async fn resume(
             }
         }
         let status = child.wait().await?;
-        Ok(if status.success() && complete {
+        Ok(if status.success() && stream.completed() {
             RecoveryResult::Completed
         } else {
             recovery!(
@@ -642,9 +489,9 @@ pub(crate) async fn resume(
                 "error",
                 "CLI 退出码 {} · {}",
                 status.code().unwrap_or(-1),
-                if !matched {
+                if !stream.matched() {
                     "未确认原会话"
-                } else if !complete {
+                } else if !stream.completed() {
                     "未收到任务完成事件"
                 } else {
                     "进程异常退出"
@@ -754,12 +601,12 @@ mod tests {
         let check =
             std::net::TcpListener::bind(("127.0.0.1", 1455)).expect("OAuth port is occupied");
         drop(check);
-        let result = client
-            .call("account/login/start", json!({"type":"chatgpt"}))
-            .await
-            .unwrap();
+        let result = client.call(Request::login()).await.unwrap();
         let _ = client
-            .call("account/login/cancel", json!({"loginId":result["loginId"]}))
+            .call(Request::new(
+                "account/login/cancel",
+                json!({"loginId":result["loginId"]}),
+            ))
             .await;
         let _ = client.child.kill().await;
         auth::verify_cli_link(result["authUrl"].as_str().unwrap());
@@ -825,7 +672,7 @@ mod tests {
         let mut client = Client::open(&cli().unwrap(), &root.0, lease.endpoint())
             .await
             .unwrap();
-        let request = client.call("account/rateLimits/read", Value::Null);
+        let request = client.call(Request::limits());
         let seen = async {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -851,10 +698,7 @@ mod tests {
     async fn isolated_cli() {
         let tmp = env::temp_dir().join(crate::model::new_id());
         let mut c = Client::open(&cli().unwrap(), &tmp, None).await.unwrap();
-        let r = c
-            .call("account/read", json!({"refreshToken":false}))
-            .await
-            .unwrap();
+        let r = c.call(Request::account(false)).await.unwrap();
         assert!(r["account"].is_null());
         let _ = c.child.kill().await;
         let _ = std::fs::remove_dir_all(tmp);

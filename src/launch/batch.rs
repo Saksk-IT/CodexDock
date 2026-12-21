@@ -12,6 +12,7 @@ use crate::{
     protected::Protected,
     transfer,
 };
+use codexdock_core::recovery::{Delivery, OnClose};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -88,11 +89,25 @@ impl Stage {
             Deferred => "等待下一次换号",
         }
     }
+    fn delivery(self) -> Delivery {
+        match self {
+            Queued => Delivery::Queued,
+            Sending => Delivery::Sending,
+            Submitted => Delivery::Submitted,
+            Running => Delivery::Running,
+            Waiting => Delivery::Waiting,
+            Done => Delivery::Done,
+            Unknown => Delivery::Unknown,
+            Failed | Depleted | Policy | Missing | Changed => Delivery::Failed,
+            Interrupted => Delivery::Stopped,
+            _ => Delivery::Terminal,
+        }
+    }
     pub fn stoppable(self) -> bool {
-        matches!(self, Queued | Submitted | Running | Waiting)
+        self.delivery().stoppable()
     }
     fn owned(self) -> bool {
-        matches!(self, Submitted | Running | Waiting)
+        self.delivery().owned()
     }
 }
 
@@ -133,18 +148,7 @@ impl Row {
         } else {
             "failed"
         };
-        let policy = serde_json::from_str::<Value>(&self.policy).unwrap_or_default();
-        let write = policy["file_system"]["entries"]
-            .as_array()
-            .is_some_and(|entries| entries.iter().any(|e| e["access"] == "write"));
-        let sandboxes: &[&str] = match policy["type"].as_str() {
-            Some("disabled" | "danger-full-access") => &["dangerfullaccess"],
-            Some("managed") if write => &["readonly", "workspacewrite"],
-            Some("managed") => &["readonly"],
-            Some("read-only") => &["readonly"],
-            Some("workspace-write") => &["workspacewrite", "readonly"],
-            _ => &[],
-        };
+        let sandboxes = crate::desktop_rpc::sandboxes(&self.policy);
         json!({"op":op,"id":self.id,"turn":if owned {self.new_turn} else {Some(self.turn)},"cwd":self.dir,
           "project":self.project,"state":state,"error":self.error,"model":self.model,"approval":self.approval,"sandboxes":sandboxes})
     }
@@ -211,23 +215,7 @@ pub(crate) struct Activity {
     latest: HashMap<Uuid, (Uuid, Status)>,
 }
 
-// A successful turn/start only acknowledges submission. Once the matching
-// turn is running, the worker stays attached for stops and the final result.
-#[derive(Default, Clone, Copy, Eq, PartialEq)]
-pub struct Progress {
-    dispatching: bool,
-    pub paused: bool,
-    pub stopping: bool,
-    pub queued: usize,
-    pub sending: usize,
-    pub submitted: usize,
-    pub running: usize,
-    pub waiting: usize,
-    pub done: usize,
-    pub unknown: usize,
-    pub failed: usize,
-    pub stopped: usize,
-}
+pub use codexdock_core::recovery::BatchProgress as Progress;
 
 impl View {
     pub fn watching(&self, unit: &Unit) -> bool {
@@ -254,13 +242,7 @@ impl View {
         // a follow-up is not evidence that the old result is current again.
         for row in &self.rows {
             if let Some(&(turn, status)) = self.activity.latest.get(&row.id) {
-                next.entry(row.id).or_insert((
-                    turn,
-                    match status {
-                        Status::Running | Status::Waiting => Status::Unknown,
-                        other => other,
-                    },
-                ));
+                next.entry(row.id).or_insert((turn, status.unobserved()));
             }
         }
         if next == self.activity.latest {
@@ -312,18 +294,7 @@ impl View {
             ..Default::default()
         };
         for row in &self.rows {
-            match stage(row) {
-                Queued => p.queued += 1,
-                Sending => p.sending += 1,
-                Submitted => p.submitted += 1,
-                Running => p.running += 1,
-                Waiting => p.waiting += 1,
-                Done => p.done += 1,
-                Unknown => p.unknown += 1,
-                Failed | Depleted | Policy | Missing | Changed => p.failed += 1,
-                Interrupted => p.stopped += 1,
-                _ => {}
-            }
+            p.record(stage(row).delivery());
             if row.stage.stoppable() && self.stop.contains(&row.id) {
                 p.stopping = true;
             }
@@ -332,27 +303,11 @@ impl View {
     }
 }
 
-impl Progress {
-    fn pending(self) -> usize {
-        self.queued + self.sending + self.submitted
-    }
-
-    pub fn tracking(self) -> bool {
-        self.dispatching && self.pending() == 0 && self.running + self.waiting > 0
-    }
-
-    pub fn can_yield(self) -> bool {
-        self.dispatching
-            && !self.stopping
-            && !self.paused
-            && self.sending + self.submitted + self.waiting == 0
-    }
-
-    pub fn restored(self) -> bool {
-        self.tracking() && !self.stopping && self.failed + self.unknown + self.stopped == 0
-    }
-
-    pub fn label(self) -> &'static str {
+pub(crate) trait ProgressLabel {
+    fn label(self) -> &'static str;
+}
+impl ProgressLabel for Progress {
+    fn label(self) -> &'static str {
         if self.stopping {
             "正在停止续跑"
         } else if !self.dispatching {

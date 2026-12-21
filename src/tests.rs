@@ -43,6 +43,33 @@ pub(crate) fn account(i: usize) -> Account {
     a
 }
 #[test]
+fn skydive_is_optional_in_saved_accounts_and_cannot_trigger_recovery() {
+    let original = serde_json::to_value(account(0)).unwrap();
+    assert!(original.get("skydive").is_none());
+    let mut loaded: Account = serde_json::from_value(original.clone()).unwrap();
+    let rule = Rule {
+        auto_resume: true,
+        hourly: 15,
+        weekly: 2,
+        ..Default::default()
+    };
+    assert!(loaded.skydive.is_none() && loaded.eligible(&rule));
+    loaded.skydive = Some(codexdock_core::skydive::Trial {
+        remaining: 0.,
+        exhausted: true,
+        minutes: 0,
+        reset_at: Some(now() + 60),
+        will_reset: Some(true),
+    });
+    let mut saved = serde_json::to_value(&loaded).unwrap();
+    let restored: Account = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(restored.skydive, loaded.skydive);
+    assert!(restored.eligible(&rule) && !rule.should_switch(&restored));
+    saved.as_object_mut().unwrap().remove("skydive");
+    assert_eq!(saved, original);
+}
+
+#[test]
 fn recovery_uses_valid_unrounded_windows_only() {
     let rule = Rule {
         auto_resume: true,

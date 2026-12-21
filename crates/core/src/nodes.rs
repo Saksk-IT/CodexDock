@@ -4,15 +4,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+pub const MAX_FILE: u64 = 8 * 1024 * 1024;
+
 #[derive(Serialize)]
-pub(crate) struct Node {
+pub struct Node {
     pub name: String,
     pub kind: String,
     pub value: Value,
 }
 
-pub(crate) fn parse(bytes: &[u8]) -> Result<(Vec<Node>, usize)> {
-    ensure!(bytes.len() <= 8 * 1024 * 1024, "代理配置文件不能超过 8 MB");
+pub fn parse(bytes: &[u8]) -> Result<(Vec<Node>, usize)> {
+    ensure!(bytes.len() as u64 <= MAX_FILE, "代理配置文件不能超过 8 MB");
     #[derive(Deserialize)]
     struct Source {
         proxies: Vec<yaml_serde::Value>,
@@ -129,7 +131,7 @@ impl Node {
     }
 }
 
-pub(crate) fn config(mut node: Value, port: u16) -> Value {
+pub fn config(mut node: Value, port: u16) -> Value {
     // A fixed internal name avoids special names and rule syntax in YAML labels.
     node["name"] = json!("dock-node");
     json!({
@@ -140,5 +142,80 @@ pub(crate) fn config(mut node: Value, port: u16) -> Value {
         "proxies": [node],
         // Mihomo skips unsupported UDP nodes. Never reach its default DIRECT.
         "rules": ["MATCH,dock-node", "MATCH,REJECT"]
+    })
+}
+
+/// Local configuration supplied by a platform adapter. No DNS lookup or
+/// credential-bearing URL is accepted here.
+pub fn http_address(value: &str) -> Result<std::net::SocketAddr> {
+    let addr = value.strip_prefix("http://").unwrap_or(value);
+    let addr = addr
+        .strip_prefix("localhost:")
+        .map(|port| format!("127.0.0.1:{port}"))
+        .unwrap_or_else(|| addr.to_string());
+    let socket: std::net::SocketAddr = addr
+        .parse()
+        .context("HTTP 代理请输入 IP:端口 或 localhost:端口，不支持密码和路径")?;
+    ensure!(
+        socket.port() != 0 && !socket.ip().is_unspecified(),
+        "代理地址或端口无效"
+    );
+    Ok(socket)
+}
+
+pub fn http_url(address: std::net::SocketAddr) -> String {
+    format!("http://{address}")
+}
+
+pub fn browser_route(url: &str) -> String {
+    if url.is_empty() {
+        "--no-proxy-server".into()
+    } else {
+        format!("--proxy-server={url}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    Windows,
+    Posix,
+}
+
+/// Empty values remove inherited settings. Keep platform-specific ALL_PROXY
+/// behaviour and the exact loopback exceptions used by existing clients.
+pub fn environment(url: &str, flavor: Environment) -> impl Iterator<Item = (&'static str, &str)> {
+    let (keys, bypass): (&[&str], _) = match flavor {
+        Environment::Windows => (
+            &[
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "NO_PROXY",
+                "NODE_USE_ENV_PROXY",
+            ],
+            "localhost,127.0.0.1,::1,[::1]",
+        ),
+        Environment::Posix => (
+            &[
+                "http_proxy",
+                "https_proxy",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+            ],
+            "localhost,127.0.0.1,::1",
+        ),
+    };
+    keys.iter().copied().map(move |key| {
+        let value = match key {
+            "NO_PROXY" | "no_proxy" => bypass,
+            "NODE_USE_ENV_PROXY" => "1",
+            "ALL_PROXY" | "all_proxy" if flavor == Environment::Posix => "",
+            _ => url,
+        };
+        (key, value)
     })
 }

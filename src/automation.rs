@@ -257,7 +257,7 @@ fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
             540.,
             &format!(
                 "跨项目恢复   ·   最多同时 {} 条   ·   跟随工作台推荐",
-                rule.parallel.clamp(1, 10)
+                codexdock_core::recovery::parallel(rule.parallel)
             ),
             15,
             INK,

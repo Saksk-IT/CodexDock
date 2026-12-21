@@ -205,6 +205,7 @@ enum LayoutTest {
         let owner = state!.library[0], spare = state!.library[1]
         QualityMark.record(owner, now: oldMark, preferences: prefs)
         QualityMark.record(owner, now: clock, preferences: prefs)
+        QualityMark.record(owner, previous: owner.options.flagged, now: clock.addingTimeInterval(120), preferences: prefs)
         let event = Activity(name: spare.name, title: "账号测智", message: "完成", accountID: owner.id)
         guard QualityMark.date(owner, preferences: prefs) == clock, QualityMark.date(spare, preferences: prefs) == nil,
               QualityMark.label(clock, now: clock).hasPrefix("今天 "),
@@ -333,7 +334,13 @@ enum LayoutTest {
             return (try? MacUpdate(version: target, current: current, zip: zip ?? bytes, checksum: checksum,
                                    signature: sig ?? signature, key: publicKey ?? signer)) != nil
         }
-        guard accepts(), !accepts("1.2.4"), !accepts("1.2.3","1.2.3"), !accepts("1.2.3","1.2.10"),
+        guard Release.target == "CodexDock-macos-arm64", Release.maxBytes == 60 * 1024 * 1024,
+              Release.valid("01.002.003"), !Release.valid("1.0.0\n"), !Release.valid("1.0.0-dev"),
+              Release.newer("1.0.11", than: "1.0.9"), !Release.newer("1.0.1", than: "1.0.01"),
+              Release.message("1.2.3", size: bytes.count, hash: hash) == message,
+              Release.message("1.2.3", size: bytes.count, hash: "bad") == nil,
+              Release.message("1.2.3", size: Release.maxBytes + 1, hash: hash) == nil,
+              accepts(), !accepts("1.2.4"), !accepts("1.2.3","1.2.3"), !accepts("1.2.3","1.2.10"),
               !accepts(zip: bytes + Data([0])), !accepts(sig: Data(repeating: 0, count: 64)),
               !accepts(publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
               !MacUpdate.validLocation(Bundle.main.bundleURL)
@@ -361,7 +368,10 @@ enum LayoutTest {
     static func verifyDrawings() async throws {
         let html = "<!DOCTYPE html><html><head><style>svg{width:100%}</style></head><body><svg viewBox=\"0 0 320 150\"><circle cx=\"160\" cy=\"75\" r=\"68\" fill=\"#2266cc\"/></svg></body></html>"
         let envelope = ReplyImage.document("说明\n```html\n" + html + "\n```")
-        guard let envelope, envelope.contains("default-src 'none'"), envelope.contains("svg{width:100%}"),
+        guard ReplyImage.html("示例 \u{1F426}<body>图</body> 结尾") == "<body>图</body>",
+              SharedCore.drawing("文字 <svg></svg> 图片")?.source == "<svg></svg>",
+              SharedCore.drawing("<svg>") == nil, SharedCore.drawing("") == nil,
+              let envelope, envelope.contains("default-src 'none'"), envelope.contains("svg{width:100%}"),
               !envelope.contains("script-src 'unsafe-inline'"), envelope.hasSuffix(html), ReplyImage.html(html) == html,
               ReplyImage.document(html, play: true)?.contains("script-src 'unsafe-inline'") == true else {
             throw LaunchError(message: "HTML 绘图隔离异常")
@@ -618,11 +628,12 @@ enum LayoutTest {
                 guard let menu = note.object as? NSMenu else { return }
                 RunLoop.main.perform(inModes: [.eventTracking, .default]) {
                     MainActor.assumeIsolated {
-                        menu.cancelTrackingWithoutAnimation()
                         guard let submenu = menu.item(withTitle: item.name)?.submenu else {
+                            menu.cancelTrackingWithoutAnimation()
                             print("Fixture menu entries: \(menu.items.map(\.title))")
                             return
                         }
+                        menu.cancelTrackingWithoutAnimation()
                         submenu.update()
                         let index = submenu.indexOfItem(withTitle: "删除实例…")
                         guard index >= 0, submenu.item(at: index)?.isEnabled == true else {
@@ -638,13 +649,19 @@ enum LayoutTest {
         defer { NotificationCenter.default.removeObserver(token) }
         let rect = view.convert(view.bounds, to: nil)
         let point = NSPoint(x: rect.midX, y: rect.midY - 4)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
             guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
             else { throw LaunchError(message: "无法点击归档实例菜单") }
-            NSApp.postEvent(event, atStart: false)
+            return event
         }
+        // The previous recovery test opens another app. The first posted click
+        // can be consumed by activation. Send the press to this host directly,
+        // with its release already queued for AppKit's nested tracking loop.
+        let down = try mouse(.leftMouseDown)
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: true)
+        window.sendEvent(down)
         for _ in 0..<35 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(60)) }
     }
 
@@ -691,14 +708,23 @@ enum LayoutTest {
         for action in ["remove-cancel","remove-confirm"] {
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
-            try await Task.sleep(for: .milliseconds(300))
+            for _ in 0..<60 where !window.isKeyWindow || archivedMenu?.window !== window || window.attachedSheet != nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if let sheet = window.attachedSheet {
+                if let surface = sheet.contentView { try capture(surface, page: "removal-blocked") }
+                throw LaunchError(message: "归档操作前有其他弹窗，\(workspace.error ?? "无工作台错误")")
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
             try await chooseRemoval(item, in: window)
             try await Task.sleep(for: .milliseconds(600))
+            guard fm.fileExists(atPath: file.path) else { throw LaunchError(message: "未确认就删除了测试实例") }
+            guard workspace.removal?.id == item.id else { throw LaunchError(message: "未触发目标实例的删除菜单操作") }
             guard let sheet = window.attachedSheet, var surface = sheet.contentView,
                   let button = action == "remove-cancel" ? removeCancel : removeConfirm,
-                  button.window === sheet, button.bounds.width > 30, fm.fileExists(atPath: file.path),
+                  button.window === sheet, button.bounds.width > 30,
                   workspace.removalBlock(item) == nil else {
-                throw LaunchError(message: "删除确认页未出现，或未确认就删除")
+                throw LaunchError(message: "删除确认页未显示可用的 \(action) 控件")
             }
             sheet.makeKeyAndOrderFront(nil)
             while let parent = surface.superview { surface = parent }
@@ -707,12 +733,17 @@ enum LayoutTest {
             let point = NSPoint(x: frame.midX, y: frame.midY)
             // Press only inside this disposable host. Looking up the native
             // control avoids a foreground change consuming synthetic events.
-            let hit = sheet.accessibilityHitTest(sheet.convertPoint(toScreen: point)) as? NSAccessibilityProtocol
-            if hit?.accessibilityIdentifier() == action, hit?.accessibilityPerformPress() == true {
+            // SwiftUI's virtual buttons can implement the AppKit selectors
+            // without formally conforming to NSAccessibilityProtocol.
+            let hit = sheet.accessibilityHitTest(sheet.convertPoint(toScreen: point)) as AnyObject?
+            let label = action == "remove-cancel" ? "取消" : "删除实例"
+            let matches = hit?.accessibilityIdentifier?() == action ||
+                (hit?.accessibilityRole?() == .button &&
+                 (hit?.accessibilityTitle?() == label || hit?.accessibilityLabel?() == label))
+            if matches, hit?.accessibilityPerformPress?() == true {
                 print("PASS native button \(action)")
             } else {
-                // Older SwiftUI hosts may not expose the button's AX identifier.
-                // Queue the release before sendEvent, which can track synchronously.
+                // Queue the release for controls that track the press synchronously.
                 for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
                     guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
@@ -767,6 +798,13 @@ enum LayoutTest {
                                 prompt: "继续", quitDesktop: true)
         let legacy = try JSONDecoder().decode(RecoveryPlan.self, from: JSONEncoder().encode(plan))
         try verifyLegacySettings(legacy)
+        let terminal = row(1, "Project A", desktop: false)
+        var unknownOrigin = one
+        unknownOrigin.desktop = nil
+        guard !terminal.canSend, !unknownOrigin.canSend,
+              legacy.pending([terminal, unknownOrigin]).isEmpty else {
+            throw LaunchError(message: "旧规则不能自动恢复终端或来源不明的会话")
+        }
         guard !legacy.options.automaticPool, !legacy.options.discover, legacy.limit == 1,
               legacy.pending(all).map(\.id) == [one.id] else { throw LaunchError(message: "旧配置扩大了范围") }
         plan.policy = RecoveryPolicy(mode: .multi, parallel: 2, serialDirectory: true, automaticPool: true, discover: true)
@@ -775,6 +813,15 @@ enum LayoutTest {
               plan.pending(all).map(\.id) == [one.id, two.id, three.id],
               (try? plan.checkActivity([waiting])) == nil, (try? plan.checkActivity([active])) == nil
         else { throw LaunchError(message: "全局规则、活动保护或桌面范围异常") }
+        guard SharedCore.defaultPrompt == "ciallo", SharedCore.promptLimit == 4000,
+              SharedCore.validModel("demo:1.0_2"), !SharedCore.validModel("-c"),
+              !SharedCore.validModel("abc\0x"), !SharedCore.validModel(""),
+              SharedCore.recoveryOrder([]).isEmpty,
+              SharedCore.recoveryOrder(["a", "b", "b", "a"]) == [0, 1, 2, 3],
+              SharedCore.recoveryOrder(["a", "a", "b", "b"]) == [0, 2, 1, 3],
+              [-1, 0, 5, 11, .max].map(SharedCore.parallel) == [1, 1, 5, 10, 10] else {
+            throw LaunchError(message: "共享调度顺序或并发限制异常")
+        }
         var queue = RecoveryQueue([one, two, three, one], plan: plan)
         guard queue.take()?.id == one.id, queue.take()?.id == three.id, queue.take() == nil else {
             throw LaunchError(message: "项目轮转异常")
@@ -784,10 +831,20 @@ enum LayoutTest {
         queue.finish(one.id)
         guard queue.take()?.id == two.id, queue.take() == nil else { throw LaunchError(message: "重复派发任务") }
         plan.policy?.allowInterrupt = true
-        guard try plan.checkActivity([active]).count == 1, (try? plan.checkActivity([waiting])) == nil else {
-            throw LaunchError(message: "可选暂停影响了等待交互会话")
+        let sent = RecoveryTarget(id: active.id, cwd: active.cwd, project: active.project, turn: active.turn,
+                                  state: active.state, sent: true, desktop: true)
+        guard (try? plan.checkActivity([active])) == nil, SharedCore.switchCountdown == 8,
+              (try? plan.checkActivity([waiting])) == nil, (try? plan.checkActivity([sent])) == nil,
+              (try? plan.checkActivity([row(9, "CLI", "running", desktop: false)])) == nil,
+              (try? plan.checkActivity([row(10, "Project B", "unknown")])) == nil,
+              (try? plan.checkActivity([row(11, "Project B", "future-state")])) == nil else {
+            throw LaunchError(message: "旧规则不应中断运行中或等待交互的会话")
         }
         plan.policy?.mode = .single
+        plan.policy?.excluded = [one.project]
+        guard plan.options.excludes(one), plan.pending(all).map(\.id) == [three.id] else {
+            throw LaunchError(message: "按项目排除的预览和派发范围不一致")
+        }
         plan.policy?.excluded = [one.cwd]
         try plan.save(id)
         guard try RecoveryPlan.load(id)?.pending(all).map(\.id) == [three.id], plan.limit == 1 else {
@@ -805,6 +862,31 @@ enum LayoutTest {
             .init(target: one, phase: .done), .init(target: two, phase: .queued),
             .init(target: three, phase: .running, started: Date()), .init(target: active, phase: .waiting, started: Date())
         ], switched: true)
+        var outcomes = RecoveryBatch(previous: "old", incoming: "new", entries: [
+            .init(target: one, phase: .failed), .init(target: two, phase: .interrupted),
+            .init(target: three, phase: .cancelled)
+        ], switched: true)
+        outcomes.close("test", interrupted: true)
+        guard outcomes.totals.failed == 2, outcomes.totals.stopped == 1, outcomes.completed == 0,
+              outcomes.entries.map(\.phase) == [.failed, .interrupted, .cancelled]
+        else { throw LaunchError(message: "失败、中断与停止派发的统计或记录异常") }
+        let counts = batch.totals
+        let observation = [("active", true), ("active", false), ("systemError", false),
+                           ("idle", true), ("notLoaded", false)]
+        for (i, sample) in observation.enumerated() {
+            let session = Session(id: "demo", title: "sample", cwd: nil, status: sample.0, updated: nil, waiting: sample.1)
+            guard session.matchesStatus(i + 1), session.matchesStatus(0),
+                  session.isActive == (i < 2), session.isWaiting == (i == 0)
+            else { throw LaunchError(message: "会话筛选或活动判断异常") }
+        }
+        guard SharedCore.pageSize == 50, SharedCore.manualLimit == 12,
+              counts.done == 1, counts.queued == 1, counts.running == 1,
+              counts.waiting == 1, counts.unknown == 0, counts.stopped == 0,
+              RecoveryBatch.Phase.queued.onClose(interruptedAfterSwitch: false) == .cancelled,
+              RecoveryBatch.Phase.sent.onClose(interruptedAfterSwitch: false) == .uncertain,
+              RecoveryBatch.Phase.done.onClose(interruptedAfterSwitch: true) == .done
+        else { throw LaunchError(message: "恢复进度或中断保护异常") }
+        print("PASS shared session filters, mixed progress counts and interrupted dispatch")
         let project = RecoveryLogFilter(item: item, directory: one.cwd)
         let thread = RecoveryLogFilter(item: item, thread: one.id)
         guard project.entries(in: batch).map(\.id) == [one.id, two.id],
@@ -896,8 +978,9 @@ enum LayoutTest {
         window.setContentSize(NSSize(width: 1032, height: 668))
     }
 
-    static func verifyDesktopBeforeSending() async throws {
+    static func verifyDesktopBeforeSending(_ mode: RecoveryMode = .multi) async throws {
         let home = try testHome()
+        let expectedCount = mode == .single ? 1 : 2
         let helper = home.appendingPathComponent("simulate-recovery.py")
         let root = home.deletingLastPathComponent()
         let fixture = root.appendingPathComponent("WindowTest.app")
@@ -911,17 +994,29 @@ enum LayoutTest {
             try? RecoveryPlan.remove("unit")
         }
         try fm.copyItem(at: root.appendingPathComponent("macos-recovery.py"), to: helper)
+        if mode == .single { try Data().write(to: home.appendingPathComponent("single-mode")) }
         workspace.state = try Runtime.read()
         let rows = ["one", "two"].map { key in
             let path = home.appendingPathComponent(key).path
-            return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false)
+            return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false, desktop: true)
         }
-        let plan = RecoveryPlan(targets: rows, backups: ["original", "spare"], logins: ["original", "spare"],
+        let plan = RecoveryPlan(targets: mode == .single ? [] : rows, backups: ["original", "spare"], logins: ["original", "spare"],
                                 short: 5, week: 10, prompt: "test", quitDesktop: true,
-                                policy: RecoveryPolicy(mode: .multi, parallel: 2))
+                                policy: RecoveryPolicy(mode: mode, parallel: 2, allowInterrupt: true, discover: mode == .single))
         try plan.save("unit")
-        workspace.scheduleRecovery("unit")
         func exists(_ key: String) -> Bool { fm.fileExists(atPath: home.appendingPathComponent(key).path) }
+        let busy = home.appendingPathComponent("other-running")
+        try Data().write(to: busy)
+        workspace.scheduleRecovery("unit")
+        for _ in 0..<100 where workspace.recoveryTasks["unit"] != nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard workspace.recoveryTasks["unit"] == nil, workspace.recoveryStatus["unit"]?.contains("其他任务仍在运行") == true,
+              !exists("verified-idle"), !exists("original-closed"), !exists("swapped"), !exists("start-desktop") else {
+            throw LaunchError(message: "其他项目运行时未保留原窗口")
+        }
+        try fm.removeItem(at: busy)
+        workspace.scheduleRecovery("unit")
         for _ in 0..<220 {
             if exists("start-desktop") || workspace.recoveryTasks["unit"] == nil { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -931,7 +1026,7 @@ enum LayoutTest {
         }
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        config.activates = true
+        config.activates = false
         let window = try await NSWorkspace.shared.openApplication(at: fixture, configuration: config)
         guard window.bundleIdentifier?.hasPrefix("io.github.saksk-it.CodexDock.windowtest.") == true,
               window.bundleURL?.standardizedFileURL == fixture.standardizedFileURL else {
@@ -939,26 +1034,29 @@ enum LayoutTest {
         }
         app = window
         try Data(String(window.processIdentifier).utf8).write(to: home.appendingPathComponent("window-pid"), options: .atomic)
+        func running() -> Bool {
+            exists("sent-one") && exists("sent-two") == (mode == .multi) &&
+                workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == expectedCount
+        }
         for _ in 0..<100 {
-            if workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == 2 ||
-                workspace.recoveryTasks["unit"] == nil { break }
+            if running() || workspace.recoveryTasks["unit"] == nil { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        guard exists("sent-one"), exists("sent-two"), InstanceWindow.visible(window.processIdentifier),
-              workspace.recoveryLog["unit"]?.first?.entries.filter({ $0.phase == .running }).count == 2 else {
-            throw LaunchError(message: "未收到两个项目的执行状态 \(workspace.recoveryStatus["unit"] ?? "-")")
+        guard running(), InstanceWindow.visible(window.processIdentifier) else {
+            throw LaunchError(message: "\(mode.rawValue)执行状态异常 \(workspace.recoveryStatus["unit"] ?? "-")")
         }
         try Data().write(to: home.appendingPathComponent("complete"))
         for _ in 0..<100 where workspace.recoveryTasks["unit"] != nil || workspace.busy {
             try await Task.sleep(for: .milliseconds(100))
         }
         let stored = try RecoveryBatch.read("unit")
-        guard let batch = stored.first, batch.completed == 2, batch.switched, batch.result != nil,
+        guard let batch = stored.first, batch.completed == expectedCount, batch.entries.count == expectedCount,
+              batch.switched, batch.result != nil,
               batch.entries.allSatisfy({ $0.steps?.map(\.phase) == [.checking, .sent, .accepted, .running, .done] }),
               workspace.jobs.isEmpty, workspace.recoveryTasks.isEmpty, workspace.pendingLogWrites.isEmpty else {
             throw LaunchError(message: "并发恢复完成后仍占用实例或日志异常")
         }
-        print("PASS Swift recovery, verified new binding, visible fixture desktop before send, two projects running, completed log")
+        print("PASS Swift \(mode.rawValue), verified original desktop, new binding, visible window and completed log")
     }
 
     static func verifyWindows() async throws {
@@ -1058,6 +1156,19 @@ enum LayoutTest {
         let reset = candidate("reset", "等待刷新", 99, 99, reset: -1)
         let threshold = candidate("threshold", "周额度偏低", 100, 10)
         let unauthorized = candidate("missing", "未登录", 100, 100, login: false)
+        guard let low = workspace.accounts[threshold.id]?.limits,
+              SharedCore.lowAlert(low, threshold: 10), !SharedCore.lowAlert(low, threshold: 0),
+              SharedCore.bindingIssue(flagged, busy: false) == nil,
+              !SharedCore.recoveryAvailable(flagged, relatedFlag: false, busy: false),
+              !SharedCore.recoveryAvailable(first, relatedFlag: true, busy: false),
+              SharedCore.recoveryAvailable(first, relatedFlag: false, busy: false),
+              !SharedCore.recoveryAvailable(snapshot.library[1], relatedFlag: false, busy: false),
+              LibraryScope(status: 3).matches(threshold, info: workspace.accounts[threshold.id], failed: false),
+              LibraryScope(quality: 1, status: 2).matches(flagged, info: workspace.accounts[flagged.id], failed: false),
+              !LibraryScope(quality: 2).matches(flagged, info: nil, failed: false),
+              LibraryScope(status: 5).matches(unauthorized, info: nil, failed: false)
+        else { throw LaunchError(message: "账号绑定、自动选择或筛选不一致") }
+        print("PASS shared catalog selection, low quota threshold and automatic binding guards")
         workspace.state?.library = [linked, spare, flagged, next, old, spent, reset, threshold, first, unauthorized]
         let rows = workspace.choices(for: live, rule: SwitchRule(), now: Date())
         let fit = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.fit) })
@@ -1090,6 +1201,10 @@ enum LayoutTest {
                 throw LaunchError(message: "无法读取安装包版本或图标")
             }
             NSApp.applicationIconImage = icon
+            if CommandLine.arguments.contains("--test-recovery") {
+                try await verifyDesktopBeforeSending(CommandLine.arguments.contains("--single") ? .single : .multi)
+                exit(0)
+            }
             if CommandLine.arguments.contains("--test-windows") {
                 try await Task.sleep(for: .milliseconds(500))
                 guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
@@ -1135,9 +1250,9 @@ enum LayoutTest {
             let now = Date().timeIntervalSince1970
             let limits = Limits(short: 72.5, week: 48, shortReset: now + 9000, weekReset: now + 325000,
                                 allowed: true, credits: 1, expiry: nil)
-            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false)
-            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false)
-            let sent = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t3", state: "quota", sent: true)
+            let target = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t1", state: "quota", sent: false, desktop: true)
+            let moved = RecoveryTarget(id: "first", cwd: "/example", project: "B", turn: "t2", state: "quota", sent: false, desktop: true)
+            let sent = RecoveryTarget(id: "first", cwd: "/example", project: "A", turn: "t3", state: "quota", sent: true, desktop: true)
             let rule = RecoveryPlan(targets: [target], backups: ["backup"], logins: ["a", "b"], short: 5, week: 10,
                                     prompt: "继续", quitDesktop: false)
             let low = Limits(short: 0, week: 90, shortReset: nil, weekReset: nil, allowed: false, credits: nil, expiry: nil)
@@ -1146,6 +1261,15 @@ enum LayoutTest {
                         warning: nil, message: nil, reply: nil, daily: nil, binding: "proof", loginKey: key)
             }
             let depleted = sample("a", low)
+            let ready = sample("b", limits)
+            guard SharedCore.classify(ready, rule: SwitchRule(), now: now, flagged: false, warning: false).0 == .ready,
+                  SharedCore.classify(ready, rule: SwitchRule(), now: now, flagged: false, warning: true).0 == .verify,
+                  SharedCore.classify(depleted, rule: SwitchRule(), now: now, flagged: true, warning: false).0 == .spent,
+                  SharedCore.classify(nil, rule: SwitchRule(), now: now, flagged: false, warning: false).0 == .manual,
+                  SharedCore.fresh(now - 600, now: now), !SharedCore.fresh(now + 1, now: now),
+                  SharedCore.fresh(now + 1, now: now, skew: 1), !SharedCore.current(limits, now: now + 9000),
+                  [1, 2, 3, 6].map(SharedCore.retryDelay) == [60, 300, 900, 1800]
+            else { throw LaunchError(message: "共享额度规则或本机调用结果异常") }
             guard rule.depleted(depleted), !rule.depleted(sample("c", low)),
                   rule.score(sample("a", limits), excluding: depleted) == nil,
                   rule.score(sample("b", low), excluding: depleted) == nil,
@@ -1167,6 +1291,9 @@ enum LayoutTest {
                 limits: limits, warning: nil, message: nil, reply: nil, daily: nil, binding: "proof",
                 skydive: SkydiveQuota(endsAt: now+900000, trial: pending))
             guard workspace.quotaInfo(a)?.skydive?.trial?.remaining == 82,
+                  SharedCore.skydiveStatus(sky, now: Date(timeIntervalSince1970: now)) == nil,
+                  SharedCore.skydiveStatus(sky, now: Date(timeIntervalSince1970: now + 287400)) == "待刷新",
+                  SharedCore.skydiveStatus(sky, now: Date(timeIntervalSince1970: sky.endsAt)) == "试用已结束",
                   roundedTrial.percentage == "<1%", roundedTrial.estimate == "不足 1 分钟",
                   workspace.quotaInfo(linked)?.skydive?.trial?.estimate == "约 49 分钟",
                   workspace.quotaInfo(spare)?.skydive?.trial?.resetText == "首次使用后 7 天重置",

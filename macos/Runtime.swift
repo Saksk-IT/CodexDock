@@ -96,7 +96,7 @@ struct Account: Decodable {
     let updated: Double
     let limits: Limits?
     let warning, message, reply: String?
-    let daily: [UsageDay]?
+    var daily: [UsageDay]?
     var binding: String?
     var loginKey: String?
     var userId: String?
@@ -116,16 +116,6 @@ struct Session: Identifiable, Decodable {
     let cwd, status: String?
     let updated: Double?
     var waiting: Bool?
-
-    var stateLabel: String {
-        switch status {
-        case "active": return waiting == true ? "待处理" : "进行中"
-        case "idle": return "空闲"
-        case "systemError": return "异常"
-        case "notLoaded": return "未加载"
-        default: return "状态未知"
-        }
-    }
 }
 
 struct History: Decodable {
@@ -186,7 +176,7 @@ struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-// Keep stdin open while a job is running. Rust owns and reaps the CLI child.
+// Closing stdin cancels the helper. A native observer leaves the desktop turn running.
 final class JobControl: @unchecked Sendable {
     private let lock = NSLock()
     private var file: FileHandle?
@@ -281,6 +271,11 @@ enum Runtime {
             }
         }
         environment["CODEXDOCK_JOB"] = control == nil ? nil : "1"
+        environment["CODEXDOCK_NATIVE"] = nil
+        if let action = arguments.first, ["desktop", "desktop-bound"].contains(action), arguments.count == 2,
+           let plan = try? RecoveryPlan.load(arguments[1]), plan.options.mode.sends {
+            environment["CODEXDOCK_NATIVE"] = "1"
+        }
         #if LAYOUT_TEST
         let testHome = try LayoutTest.testHome()
         let mock = testHome.appendingPathComponent("simulate-recovery.py")
@@ -646,9 +641,8 @@ final class Workspace: ObservableObject {
                 }
                 if arguments.first == "save-account" {
                     let saved = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let item = library.first(where: { $0.id == saved }),
-                       (prior[saved]?.options.flagged ?? false) != item.options.flagged {
-                        QualityMark.record(item)
+                    if let item = library.first(where: { $0.id == saved }) {
+                        QualityMark.record(item, previous: prior[saved]?.options.flagged ?? false)
                     }
                     selection = "library"
                     notice = "账号已保存，可在账号库中授权或绑定实例。"
@@ -876,12 +870,15 @@ final class Workspace: ObservableObject {
         if !automatic { batch.removeAll { $0.automatic && requested.contains($0.id) } }
         var scheduled = Set(batch.map(\.id)).union(jobs.keys)
         var additions: [QueuedTask] = []
-        for item in items where jobs[item.id] == nil && !scheduled.contains(item.id) && !launching.contains(item.id) {
-            if let linked = item.linkedID, scheduled.contains(linked) || launching.contains(linked) { continue }
-            if action == "account" && !item.hasLogin && accounts[item.id] == nil && !pendingLogins.contains(item.id) { continue }
+        for item in items {
+            let linkedBusy = item.linkedID.map { scheduled.contains($0) || launching.contains($0) } ?? false
+            let info = accounts[item.id]
+            guard SharedCore.acceptTask(action, duplicate: scheduled.contains(item.id),
+                reserved: launching.contains(item.id) || linkedBusy, archived: item.options.archived,
+                authorized: item.hasLogin || info != nil || pendingLogins.contains(item.id),
+                observed: info?.limits != nil) else { continue }
             var fields = parameters
-            if action != "account" {
-                guard !item.options.archived, let info = accounts[item.id], info.limits != nil else { continue }
+            if action != "account", let info {
                 fields.merge(info.identity) { _, current in current }
             }
             scheduled.insert(item.id)
@@ -923,10 +920,7 @@ final class Workspace: ObservableObject {
     private func drain() {
         // A slow test must not hold up quota checks (or vice versa). Skip
         // saturated lanes rather than leaving runnable work behind the head.
-        while let index = batch.firstIndex(where: { task in
-            let limit = ["account", "test"].contains(task.action) ? 3 : 1
-            return executing.values.filter { $0.action == task.action }.count < limit
-        }) {
+        while let index = SharedCore.nextTask(batch, running: executing) {
             let next = batch.remove(at: index)
             guard let item = records.first(where: { $0.id == next.id }),
                   next.action != "test" || next.accountID == item.libraryID,
@@ -1013,9 +1007,8 @@ final class Workspace: ObservableObject {
 
     private func checkLowQuota(_ item: Instance, info: Account) {
         guard let limits = info.limits else { return }
-        let remaining = min(limits.short ?? 100, limits.week ?? 100)
         let threshold = UserDefaults.standard.integer(forKey: "lowQuotaThreshold")
-        if threshold == 0 || remaining > Double(threshold) {
+        if !SharedCore.lowAlert(limits, threshold: threshold) {
             low.remove(item.id)
             return
         }

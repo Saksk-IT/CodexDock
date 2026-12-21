@@ -10,6 +10,24 @@ foreach ($file in Get-ChildItem -Path "$PSScriptRoot/*.ps1","$DockRoot/*.ps1") {
 $version = Get-DockVersion
 if (!(Test-Path -LiteralPath "docs/releases/$version.md")) { throw "缺少 $version 发布说明" }
 
+$desktop = '+++ b/src/macos/link.rs'
+$sample = '+            br#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-' + 'offline-dock-fixture"}"#,'
+Assert-DockAddedLines @($desktop, $sample)
+foreach ($lines in @(
+    @($desktop, $sample.Replace('offline', 'changed')),
+    @($desktop, "$sample // extra data"),
+    @($desktop, $sample, '+++ b/other.rs', $sample),
+    @($desktop, $sample, ('+sk-' + ('x' * 20)))
+)) {
+    try {
+        Assert-DockAddedLines $lines
+        throw 'Did not reject a modified or unrelated test token'
+    } catch {
+        if ($_.Exception.Message -notlike '*疑似凭据*') { throw }
+    }
+}
+Write-Host 'PASS exact offline desktop fixture and rejection of altered or unrelated tokens'
+
 Assert-DockBuildPaths ([Text.Encoding]::ASCII.GetBytes('MZ /build/cargo/registry'))
 foreach ($encoding in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
     $fixture = 'MZ ' + 'X:' + '\Users\Example\cargo\registry'

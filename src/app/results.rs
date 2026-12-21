@@ -58,7 +58,7 @@ impl App {
                 || !self
                     .test_batches
                     .iter()
-                    .any(|b| b.id == item.id && b.rows.iter().any(|r| r.outcome.is_none()))
+                    .any(|b| b.id == item.id && b.summary().active())
         });
         self.test_history = Some(TestHistory { items, offset: 0. });
         self.popup = Some(Popup::TestHistory);
@@ -147,7 +147,7 @@ impl App {
         let Some(i) = self
             .test_batches
             .iter()
-            .position(|batch| batch.rows.iter().all(|row| row.outcome.is_some()))
+            .position(|batch| !batch.summary().active())
         else {
             return false;
         };

@@ -1,21 +1,15 @@
-//! Per-kind process limits. Only operations sharing a writable CODEX_HOME
-//! exclude each other. Completion belongs to a ticket, never a list index.
+//! Translate Windows jobs and labels at the native boundary.
 use crate::{codex::Job, model::RefreshGroup};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use codexdock_core::scheduling::{self, Priority, Work};
+pub use scheduling::Kind;
+pub type Task = scheduling::Task<Job>;
+pub type Tasks = scheduling::Queue<Job>;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Kind {
-    Login,
-    Verify,
-    Local,
-    Redeem,
-    Wake,
-    Test,
-    Refresh,
+pub trait KindLabel {
+    fn title(self) -> &'static str;
 }
-
-impl Kind {
-    pub fn title(self) -> &'static str {
+impl KindLabel for Kind {
+    fn title(self) -> &'static str {
         match self {
             Self::Login => "授权",
             Self::Verify => "校验",
@@ -24,13 +18,6 @@ impl Kind {
             Self::Wake => "唤醒",
             Self::Test => "测试",
             Self::Refresh => "刷新",
-        }
-    }
-    fn limit(self) -> usize {
-        match self {
-            Self::Login | Self::Refresh | Self::Verify => 4,
-            Self::Wake | Self::Test => 2,
-            _ => 1,
         }
     }
 }
@@ -49,125 +36,16 @@ impl Job {
     }
 }
 
-#[derive(Clone)]
-pub struct Task {
-    pub ticket: u64,
-    pub id: String,
-    pub job: Job,
-    cancelled: bool,
-}
-
-#[derive(Default)]
-struct Lane {
-    ids: HashSet<String>,
-    pending: VecDeque<Task>,
-    running: Vec<Task>,
-}
-
-#[derive(Default)]
-pub struct Tasks {
-    next: u64,
-    lanes: BTreeMap<Kind, Lane>,
-}
-
-impl Tasks {
-    pub fn idle(&self) -> bool {
-        self.lanes
-            .values()
-            .all(|q| q.running.is_empty() && q.pending.is_empty())
+impl Work for Job {
+    fn kind(&self) -> Kind {
+        self.kind()
     }
-    pub fn contains(&self, kind: Kind, id: &str) -> bool {
-        self.lanes.get(&kind).is_some_and(|q| q.ids.contains(id))
-    }
-    pub fn busy(&self, id: &str) -> bool {
-        self.lanes
-            .values()
-            .any(|q| q.ids.contains(id) || q.running.iter().any(|t| t.cancelled && t.id == id))
-    }
-    pub fn counts(&self) -> impl Iterator<Item = (Kind, usize, usize)> + '_ {
-        self.lanes.iter().filter_map(|(&kind, lane)| {
-            let active = lane.running.iter().filter(|t| !t.cancelled).count();
-            (!lane.ids.is_empty()).then_some((kind, active, lane.pending.len()))
-        })
-    }
-    pub fn list(&self, kind: Kind) -> impl Iterator<Item = (&str, bool)> {
-        self.lanes.get(&kind).into_iter().flat_map(|lane| {
-            lane.running
-                .iter()
-                .filter(|t| !t.cancelled)
-                .map(|t| (t.id.as_str(), true))
-                .chain(lane.pending.iter().map(|t| (t.id.as_str(), false)))
-        })
-    }
-    pub fn push(&mut self, id: String, job: Job) -> Option<u64> {
-        let kind = job.kind();
-        if kind == Kind::Refresh && self.busy(&id) {
-            return None;
+    fn priority(&self) -> Priority {
+        match self {
+            Self::AutoRefresh(RefreshGroup::Running) => Priority::Live,
+            Self::AutoRefresh(RefreshGroup::Pool) => Priority::Pool,
+            _ => Priority::Manual,
         }
-        let lane = self.lanes.entry(kind).or_default();
-        if !lane.ids.insert(id.clone()) {
-            return None;
-        }
-        self.next += 1;
-        let task = Task {
-            ticket: self.next,
-            id,
-            job,
-            cancelled: false,
-        };
-        // Don't make a live instance wait behind a large automatic pool scan.
-        let pos = if matches!(task.job, Job::AutoRefresh(RefreshGroup::Running)) {
-            lane.pending
-                .iter()
-                .position(|t| matches!(t.job, Job::AutoRefresh(RefreshGroup::Pool)))
-        } else {
-            None
-        };
-        lane.pending.insert(pos.unwrap_or(lane.pending.len()), task);
-        Some(self.next)
-    }
-    pub fn start(&mut self) -> Option<Task> {
-        let (kind, pos) = self.lanes.iter().find_map(|(&kind, lane)| {
-            if lane.running.len() >= kind.limit() {
-                return None;
-            }
-            lane.pending
-                .iter()
-                .position(|t| {
-                    !self
-                        .lanes
-                        .values()
-                        .any(|l| l.running.iter().any(|r| r.id == t.id))
-                })
-                .map(|pos| (kind, pos))
-        })?;
-        let lane = self.lanes.get_mut(&kind)?;
-        let task = lane.pending.remove(pos)?;
-        lane.running.push(task.clone());
-        Some(task)
-    }
-    pub fn cancel_login(&mut self, id: &str) {
-        if let Some(lane) = self.lanes.get_mut(&Kind::Login) {
-            lane.pending.retain(|t| t.id != id);
-            lane.ids.remove(id);
-            // A retry must wait for this profile's old worker to exit.
-            for task in lane.running.iter_mut().filter(|t| t.id == id) {
-                task.cancelled = true;
-            }
-        }
-    }
-    pub fn finish(&mut self, ticket: u64) -> Option<Task> {
-        for lane in self.lanes.values_mut() {
-            if let Some(index) = lane.running.iter().position(|t| t.ticket == ticket) {
-                let task = lane.running.swap_remove(index);
-                if task.cancelled {
-                    return None;
-                }
-                lane.ids.remove(&task.id);
-                return Some(task);
-            }
-        }
-        None
     }
 }
 

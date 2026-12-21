@@ -138,7 +138,7 @@ fn normalize_optional_json_scalar(value: Option<&serde_json::Value>) -> Option<S
     }
 }
 
-pub(crate) fn parse_subscription_timestamp(raw: &str) -> Option<i64> {
+pub fn parse_subscription_timestamp(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

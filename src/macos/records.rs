@@ -4,9 +4,8 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 use crate::portable::{
-    self, apply_portable_account_metadata, decode_jwt_payload_value,
-    extract_codex_tokens_from_value, read_json_string, CodexPortableAccountMetadata,
-    PortableRecord,
+    self, decode_jwt_payload_value, extract_codex_tokens_from_value, read_json_string,
+    CodexPortableAccountMetadata, Document, EMAIL,
 };
 
 // Keep credentials out of Debug, the instances database and application logs.
@@ -31,17 +30,13 @@ pub(super) struct Entry {
 }
 
 pub(super) fn parse(raw: &str) -> Result<Vec<Entry>> {
-    let raw = raw.trim_start_matches('\u{feff}').trim();
-    let values = match serde_json::from_str(raw) {
-        Ok(Value::Array(list)) => list,
-        Ok(mut obj @ Value::Object(_)) if obj["accounts"].is_array() => {
-            obj["accounts"].as_array_mut().map(std::mem::take).unwrap()
-        }
-        Ok(obj @ Value::Object(_)) => vec![obj],
-        _ => portable::parse_line_delimited_json_values(raw)
-            .ok()
-            .flatten()
-            .context("请选择有效的账号 JSON 或 JSONL 文件")?,
+    let values = match portable::decode(raw.trim_end()) {
+        Some(Document::Rows(list)) => list,
+        Some(Document::Single(mut obj @ Value::Object(_))) => match obj.get_mut("accounts") {
+            Some(Value::Array(rows)) => std::mem::take(rows),
+            _ => vec![obj],
+        },
+        _ => anyhow::bail!("请选择有效的账号 JSON 或 JSONL 文件"),
     };
     ensure!(
         (1..=500).contains(&values.len()),
@@ -73,29 +68,7 @@ pub(super) fn contacts(text: &str) -> Result<Vec<Entry>> {
 }
 
 pub(super) fn email_address(raw: &str) -> Result<String> {
-    let email = raw.trim().to_lowercase();
-    ensure!(
-        email.chars().count() <= 64
-            && !email.contains("----")
-            && email.split_once('@').is_some_and(|(local, domain)| {
-                !local.is_empty()
-                    && !local.starts_with('.')
-                    && !local.ends_with('.')
-                    && !local.contains("..")
-                    && local
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || ".!#$%&'*+/=?^_~{}|-".contains(c))
-                    && domain.contains('.')
-                    && domain.split('.').all(|part| {
-                        !part.is_empty()
-                            && !part.starts_with('-')
-                            && !part.ends_with('-')
-                            && part.chars().all(|c| c.is_alphanumeric() || c == '-')
-                    })
-            }),
-        "请输入有效的邮箱地址，每行一个，最多 64 个字符。请勿包含密码或验证码。"
-    );
-    Ok(email)
+    codexdock_core::account::Format::SeparateFlag.email(raw)
 }
 
 fn private_string(row: &Value, keys: &[&str], max: usize, label: &str) -> Result<Option<String>> {
@@ -144,11 +117,9 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
     let name_explicit = ["account_name", "accountName", "name"]
         .iter()
         .any(|key| read_json_string(row, &[*key]).is_some());
-    let metadata = CodexPortableAccountMetadata::from_value(row);
-    let mut details = PortableRecord::default();
-    apply_portable_account_metadata(&mut details, &metadata);
+    let details = CodexPortableAccountMetadata::from_value(row);
     let mut entry = Entry {
-        group: metadata
+        group: details
             .group_name
             .unwrap_or_default()
             .chars()
@@ -162,14 +133,14 @@ pub(super) fn info(row: &Value) -> Result<Entry> {
         flagged: details
             .tags
             .as_ref()
-            .is_some_and(|tags| tags.iter().any(|t| t == "降智")),
+            .is_some_and(|tags| codexdock_core::account::flagged(tags)),
         tags: super::settings::normalize_tags(details.tags.unwrap_or_default())?,
         password,
         two_factor_secret,
         name_explicit,
         ..Entry::default()
     };
-    let supplied = read_json_string(row, &["email", "account_email", "accountEmail"]);
+    let supplied = read_json_string(row, EMAIL);
     if [
         "tokens",
         "access_token",

@@ -1,18 +1,18 @@
 //! A private native pipe belongs to the desktop for its entire lifetime.
 //! The manager connects on demand. Losing a manager never closes the CDP writer.
 use super::*;
-use crate::protected::Protected;
+use crate::{desktop_rpc::Transport, protected::Protected};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsHandle, FromRawHandle},
     },
-    sync::{mpsc, Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     thread,
 };
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -284,119 +284,6 @@ pub(crate) fn reconnect(unit: &Unit, root: &Path) {
         && attach(&home, desktop)
     {
         diagnostic!("desktop.reconnected", unit = unit.number, client = pid);
-    }
-}
-
-struct Transport {
-    send: mpsc::SyncSender<Vec<u8>>,
-    recv: mpsc::Receiver<Value>,
-    sequence: u64,
-}
-impl Transport {
-    fn new(reader: File, mut writer: File) -> Self {
-        let (send, requests) = mpsc::sync_channel::<Vec<u8>>(1);
-        let (replies, recv) = mpsc::sync_channel(4);
-        thread::spawn(move || {
-            while let Ok(bytes) = requests.recv() {
-                if writer.write_all(&bytes).is_err() {
-                    break;
-                }
-            }
-        });
-        thread::spawn(move || {
-            let mut reader = BufReader::new(reader);
-            loop {
-                let mut bytes = Vec::new();
-                if reader
-                    .by_ref()
-                    .take(8 * 1024 * 1024)
-                    .read_until(0, &mut bytes)
-                    .is_err()
-                    || bytes.pop() != Some(0)
-                {
-                    break;
-                }
-                let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-                    break;
-                };
-                if value["id"].is_u64() && replies.send(value).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            send,
-            recv,
-            sequence: 0,
-        }
-    }
-    fn command(&mut self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
-        self.sequence += 1;
-        let mut message = json!({"id":self.sequence,"method":method,"params":params});
-        if let Some(session) = session {
-            message["sessionId"] = json!(session);
-        }
-        let mut bytes = serde_json::to_vec(&message)?;
-        bytes.push(0);
-        self.send
-            .try_send(bytes)
-            .map_err(|_| anyhow::anyhow!("原生连接忙"))?;
-        let until = Instant::now() + Duration::from_secs(12);
-        loop {
-            let reply = self
-                .recv
-                .recv_timeout(until.saturating_duration_since(Instant::now()))?;
-            if reply["id"].as_u64() != Some(self.sequence) {
-                continue;
-            }
-            ensure!(reply["error"].is_null(), "桌面版不支持该原生请求");
-            return Ok(reply["result"].clone());
-        }
-    }
-    fn execute(&mut self, request: Value) -> Result<Value> {
-        let list = self.command("Target.getTargets", json!({}), None)?;
-        let target = list["targetInfos"]
-            .as_array()
-            .context("未找到原生窗口")?
-            .iter()
-            .filter(|t| {
-                t["type"] == "page"
-                    && t["url"]
-                        .as_str()
-                        .is_some_and(|s| s.split(['?', '#']).next() == Some("app://-/index.html"))
-            })
-            .find_map(|t| t["targetId"].as_str())
-            .context("原生会话窗口尚未就绪")?;
-        let attach = self.command(
-            "Target.attachToTarget",
-            json!({"targetId":target,"flatten":true}),
-            None,
-        )?;
-        let session = attach["sessionId"]
-            .as_str()
-            .context("无法连接原生会话窗口")?;
-        let expression = format!(
-            "({})({})",
-            include_str!("native.js"),
-            serde_json::to_string(&request)?
-        );
-        let reply = self.command(
-            "Runtime.evaluate",
-            json!({"expression":expression,"awaitPromise":true,"returnByValue":true,"silent":true}),
-            Some(session),
-        );
-        let _ = self.command(
-            "Target.detachFromTarget",
-            json!({"sessionId":session}),
-            None,
-        );
-        let result = reply?;
-        let value = &result["result"]["value"];
-        ensure!(
-            result["exceptionDetails"].is_null() && value.is_object(),
-            "原生会话服务不可用"
-        );
-        Ok(value.clone())
     }
 }
 

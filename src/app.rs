@@ -8,7 +8,7 @@ use crate::{
     paint::*,
     proxy::{Route, Target},
     store::Store,
-    tasks::{Kind, Task, Tasks},
+    tasks::{Kind, KindLabel, Task, Tasks},
     transfer,
     upstream::{InstanceLaunchMode, PELICAN},
 };
@@ -44,7 +44,7 @@ impl LibraryFilter {
         self.tag.is_empty() || a.contact.tags.contains(&self.tag)
     }
     pub fn matches_quality(&self, a: &Account) -> bool {
-        self.low_quality.is_none_or(|low| low == a.low_quality())
+        codexdock_core::catalog::matches_quality(a.low_quality(), self.low_quality)
     }
 }
 
@@ -263,10 +263,11 @@ impl App {
         let a = &mut self.data.accounts[k];
         let marked = !a.low_quality();
         let mut contact = a.contact.clone();
+        use codexdock_core::account::LOW_QUALITY_TAG;
         if marked {
-            contact.tags.push("降智".into());
+            contact.tags.push(LOW_QUALITY_TAG.into());
         } else {
-            contact.tags.retain(|s| s != "降智");
+            contact.tags.retain(|s| s != LOW_QUALITY_TAG);
         }
         a.edit_contact(contact);
         self.commit()?;
@@ -511,12 +512,8 @@ impl App {
             let hourly = Percent(account.remaining(false).map(|w| w.0));
             let weekly = Percent(account.remaining(true).map(|w| w.0));
             if low && running {
-                let hit = |w| {
-                    account.remaining(w).is_some_and(|(v, t)| {
-                        v <= f64::from(if w { rule.weekly } else { rule.hourly })
-                            && t.is_none_or(|t| t > now())
-                    })
-                };
+                let now = now() as f64;
+                let hit = |w| account.limits().hit(rule.thresholds(), w, Some(now));
                 let cause = match (hit(false), hit(true)) {
                     (true, true) => "两项均达到阈值",
                     (true, false) => "5 小时额度达到阈值",
@@ -792,15 +789,9 @@ impl App {
         if self.data.refresh <= 0 && running <= 0 {
             return false;
         }
-        let advance = |last: &mut i64, interval: i64| {
-            let due = interval > 0 && t - *last >= interval;
-            if due {
-                *last = t;
-            }
-            due
-        };
-        let pool_due = advance(&mut self.last_pool_sync, self.data.refresh);
-        let running_due = advance(&mut self.last_running_sync, running);
+        use codexdock_core::scheduling::advance;
+        let pool_due = advance(&mut self.last_pool_sync, self.data.refresh, t);
+        let running_due = advance(&mut self.last_running_sync, running, t);
         let mut queued = false;
         let mut countdown = false;
         for a in &self.data.accounts {
@@ -946,7 +937,17 @@ impl App {
         self.show_test_results() || changed
     }
     pub fn visible_accounts(&self) -> Vec<usize> {
+        use codexdock_core::catalog::{Row, Scope};
         let owner = self.data.identity_owners();
+        let scope = match (self.page, self.filter.group) {
+            (3, _) => Scope::Free,
+            (4, _) => Scope::All,
+            (_, 1) => Scope::Bound,
+            (_, 2) => Scope::Free,
+            (_, 3) => Scope::Pending,
+            (_, 5) => Scope::Expiring,
+            _ => Scope::All,
+        };
         self.data
             .accounts
             .iter()
@@ -954,16 +955,21 @@ impl App {
             .filter(|(_, a)| {
                 self.page != 1 || (self.filter.matches_tag(a) && self.filter.matches_quality(a))
             })
-            .filter(|(k, a)| match self.page {
-                3 => owner(*k).is_none() && a.active(),
-                4 => a.active(),
-                _ => match self.filter.group {
-                    1 => self.data.owner(*k).is_some(),
-                    2 => owner(*k).is_none() && a.active(),
-                    3 => !a.active(),
-                    5 => a.expiring(),
-                    _ => true,
-                },
+            .filter(|(k, a)| {
+                // A workspace can be unbound but share an identity with a bound one.
+                let bound = match scope {
+                    Scope::Bound => self.data.owner(*k).is_some(),
+                    Scope::Free => owner(*k).is_some(),
+                    _ => false,
+                };
+                (self.page != 4 || a.active())
+                    && scope.matches(Row {
+                        bound,
+                        ready: a.active(),
+                        pending: !a.active(),
+                        expiring: scope == Scope::Expiring && a.expiring(),
+                        ..Row::default()
+                    })
             })
             .map(|(k, _)| k)
             .collect()
@@ -1725,7 +1731,7 @@ impl App {
                 let r = self.data.scoped_rule(self.scope);
                 if k==3 {
                     ensure!(!r.prompt.trim().is_empty() && r.hourly<100 && r.weekly<100,"请先填写提示词并把阈值设为 100% 以下");
-                    self.batch_rule=r.clone();self.batch_rule.parallel=self.batch_rule.parallel.clamp(1,10);
+                    self.batch_rule=r.clone();self.batch_rule.parallel=codexdock_core::recovery::parallel(self.batch_rule.parallel);
                     self.batch_rule.multi=true;self.batch_rule.auto_resume=true;self.batch_rule.quota_alert=false;
                     self.sheet=0.;self.popup=Some(Popup::BatchSettings);
                     return Ok(())

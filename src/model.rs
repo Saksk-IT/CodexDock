@@ -1,6 +1,8 @@
 use crate::upstream::{CodexQuota, InstanceLaunchMode, InstanceProfile};
 use anyhow::{ensure, Context, Result};
 use chrono::{Local, NaiveDate};
+use codexdock_core::account::{self, Format::TaggedContact, MarkTime};
+use codexdock_core::quota::{self, Fit, Limits, Thresholds, WakeBlock};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -8,67 +10,10 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const DEFAULT_WAKE_PROMPT: &str = "ciallo";
-pub const DEFAULT_TEST_PROMPT: &str = "ciallo";
-pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
-pub const PELICAN_LABEL: &str = "鹈鹕测试";
+pub use codexdock_core::task::{
+    TestSettings, DEFAULT_TEST_MODEL, DEFAULT_TEST_PROMPT, DEFAULT_WAKE_PROMPT, PELICAN_LABEL,
+};
 const DEFAULT_RUNNING_REFRESH: i64 = 60;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestSettings {
-    pub model: String,
-    pub effort: String,
-}
-
-impl TestSettings {
-    pub fn default_effort(model: &str) -> &'static str {
-        if model == DEFAULT_TEST_MODEL {
-            "max"
-        } else {
-            "medium"
-        }
-    }
-
-    pub fn new(model: &str, effort: &str) -> Result<Self> {
-        let model = model.trim();
-        ensure!(!model.is_empty(), "请选择或输入模型");
-        ensure!(
-            model.len() <= 128
-                && !model.starts_with('-')
-                && !model.contains(|c: char| c.is_whitespace() || c.is_control()),
-            "请输入有效的模型名称（最多 128 字节，不能包含空格）"
-        );
-        ensure!(
-            crate::upstream::TEST_EFFORTS
-                .iter()
-                .any(|&(id, _)| id == effort),
-            "请选择思考强度"
-        );
-        Ok(Self {
-            model: model.into(),
-            effort: effort.into(),
-        })
-    }
-
-    pub fn summary(&self) -> String {
-        format!("{}  ·  {}", self.model, self.effort)
-    }
-}
-
-#[test]
-fn benchmark_selection_is_validated_before_scheduling() {
-    assert_eq!(TestSettings::default_effort(DEFAULT_TEST_MODEL), "max");
-    for &(id, _) in crate::upstream::TEST_EFFORTS {
-        assert_eq!(
-            TestSettings::new("  custom-id  ", id).unwrap().model,
-            "custom-id"
-        );
-    }
-    for invalid in ["", " -c", "bad model", "bad\nmodel", &"a".repeat(129)] {
-        assert!(TestSettings::new(invalid, "max").is_err());
-    }
-    assert!(TestSettings::new(DEFAULT_TEST_MODEL, "bogus").is_err());
-}
 
 pub fn now() -> i64 {
     Local::now().timestamp()
@@ -97,6 +42,18 @@ pub struct TestRow {
 }
 
 impl TestBatch {
+    pub fn summary(&self) -> codexdock_core::task::TestSummary {
+        let mut summary = codexdock_core::task::TestSummary::default();
+        for row in &self.rows {
+            if let Some(outcome) = &row.outcome {
+                summary.record(outcome.is_ok(), outcome.is_err(), false);
+            } else {
+                summary.pending += 1;
+            }
+        }
+        summary
+    }
+
     // Action 0 belongs to the prompt. Account positions can change while testing.
     pub fn account_index(&self, model: &Model, action: usize) -> Option<usize> {
         let row = self.rows.get(action.checked_sub(1)?)?;
@@ -158,11 +115,8 @@ pub struct RefreshRetry {
     pub at: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefreshGroup {
-    Pool,
-    Running,
-}
+pub use codexdock_core::scheduling::RefreshGroup;
+use codexdock_core::scheduling::{self, Retry};
 
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -180,44 +134,18 @@ pub struct Contact {
 }
 impl Contact {
     pub fn clean(&mut self) -> Result<()> {
-        self.email = self.email.trim().to_owned();
-        let (local, host) = self.email.split_once('@').context("请输入有效的账号邮箱")?;
-        ensure!(
-            !local.is_empty()
-                && !host.starts_with('.')
-                && !host.ends_with('.')
-                && host.contains('.')
-                && self.email.len() <= 254
-                && !self.email.contains("----")
-                && !host.contains('@')
-                && !self
-                    .email
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control()),
-            "请只输入账号邮箱，不要输入密码或验证码"
-        );
+        self.email = TaggedContact.email(&self.email)?;
         self.until = self.until.trim().replace('/', "-");
         ensure!(
             self.until.is_empty() || NaiveDate::parse_from_str(&self.until, "%Y-%m-%d").is_ok(),
             "有效期请使用 YYYY-MM-DD 或留空"
         );
-        self.tags = self
-            .tags
-            .iter()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        self.tags.retain(|tag| seen.insert(tag.clone()));
+        self.tags = TaggedContact.tags(&self.tags)?;
         Ok(())
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
-#[serde(default)]
-pub struct Workspace {
-    pub account_id: Option<String>,
-    pub organization_id: Option<String>,
-}
+pub use codexdock_core::catalog::Workspace;
+use codexdock_core::catalog::{Access as BindingAccess, Availability};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -241,7 +169,7 @@ pub struct Account {
     pub portable: Option<crate::protected::Protected>,
     pub quota: Option<CodexQuota>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub skydive: Option<crate::skydive_quota::Trial>,
+    pub skydive: Option<codexdock_core::skydive::Trial>,
     pub allowed: Option<bool>,
     pub updated: i64,
     pub issue: String,
@@ -278,14 +206,16 @@ impl Account {
         self.login_dir = Some(format!("accounts/{}", self.id));
     }
     pub fn low_quality(&self) -> bool {
-        self.contact.tags.iter().any(|s| s == "降智")
+        account::flagged(&self.contact.tags)
     }
     pub fn edit_contact(&mut self, contact: Contact) {
         let was_marked = self.low_quality();
         self.contact = contact;
         let marked = self.low_quality();
-        if marked != was_marked {
-            self.low_quality_at = marked.then(now);
+        match TaggedContact.mark_time(was_marked, marked, false) {
+            MarkTime::Keep => {}
+            MarkTime::Clear => self.low_quality_at = None,
+            MarkTime::Stamp => self.low_quality_at = Some(now()),
         }
     }
     /// Remaining percentage and reset time of one window. The 5-hour window
@@ -318,23 +248,20 @@ impl Account {
     pub fn refresh_due(&self, periodic: bool, t: i64) -> bool {
         // A regular quota check must never bypass an account's backoff.
         // Older versions saved the failure but had no retry deadline.
-        match self.access {
-            Access::Offline => self.retry.is_none_or(|r| t >= r.at),
-            _ => periodic,
-        }
+        let retry = match self.access {
+            Access::Offline => self
+                .retry
+                .map_or(Retry::LegacyFailure, |r| Retry::After(r.at as f64)),
+            _ => Retry::Periodic,
+        };
+        scheduling::due(periodic, retry, t as f64)
     }
     pub fn refresh_failed(&mut self, at: i64) {
-        let failures = self.retry.map_or(1, |r| r.failures.saturating_add(1));
-        let minutes = match failures {
-            1 => 1,
-            2 => 5,
-            3 => 15,
-            _ => 30,
-        };
+        let (failures, delay) = scheduling::failure(self.retry.map_or(0, |r| r.failures), u32::MAX);
         self.access = Access::Offline;
         self.retry = Some(RefreshRetry {
             failures,
-            at: at + minutes * 60,
+            at: at.saturating_add(i64::from(delay)),
         });
     }
     pub fn can_wake(&self) -> bool {
@@ -345,25 +272,28 @@ impl Account {
         if !self.active() {
             return Some(("账号未验证", None));
         }
-        if self.low_quality() {
-            return Some(("已标记降智", None));
-        }
-        if let Some((..=0, reset)) = self.limit(true) {
-            return Some(("周额度已用完", reset));
-        }
+        // The Windows wake UI historically uses the displayed, integer limits.
         let short = self.limit(false);
-        if let Some((..=0, reset)) = short {
-            return Some(("5 小时额度已用完", reset));
-        }
-        if self.allowed == Some(false) {
-            return Some(("普通请求不可用", None));
-        }
-        match short {
-            None => Some(("未获取到 5 小时额度", None)),
-            Some((left, reset)) if left != 100 => Some(("5 小时额度未满", reset)),
-            Some((_, Some(t))) if t > now() => Some(("5 小时重置时间未到", Some(t))),
-            _ => None,
-        }
+        let week = self.limit(true);
+        let reset = short.and_then(|(_, t)| t);
+        let limits = Limits {
+            short: short.map(|(v, _)| v as f64),
+            week: week.map(|(v, _)| v as f64),
+            short_reset: reset.map(|t| t as f64),
+            blocked: self.allowed == Some(false),
+            ..Default::default()
+        };
+        Some(
+            match limits.wake_blocker(self.low_quality(), now() as f64)? {
+                WakeBlock::Flagged => ("已标记降智", None),
+                WakeBlock::Weekly => ("周额度已用完", week.and_then(|(_, t)| t)),
+                WakeBlock::Short => ("5 小时额度已用完", reset),
+                WakeBlock::Blocked => ("普通请求不可用", None),
+                WakeBlock::Missing => ("未获取到 5 小时额度", None),
+                WakeBlock::NotFull => ("5 小时额度未满", reset),
+                WakeBlock::NotReset => ("5 小时重置时间未到", reset),
+            },
+        )
     }
     pub fn expiring(&self) -> bool {
         NaiveDate::parse_from_str(&self.contact.until, "%Y-%m-%d")
@@ -372,48 +302,34 @@ impl Account {
     // Decisions use each real window separately, before rounding or applying the
     // display convention that an exhausted week also empties the 5h bar.
     pub fn remaining(&self, weekly: bool) -> Option<(f64, Option<i64>)> {
-        let q = self.quota.as_ref()?;
-        let (present, value, reset) = if weekly {
-            (
-                q.weekly_window_present,
-                q.weekly_percentage,
-                q.weekly_reset_time,
-            )
-        } else {
-            (
-                q.hourly_window_present,
-                q.hourly_percentage,
-                q.hourly_reset_time,
-            )
-        };
-        let value = q.fractional_remaining[weekly as usize].unwrap_or(value as f64);
-        (present? && (0.0..=100.0).contains(&value)).then_some((value, reset))
+        self.quota.as_ref()?.remaining(weekly)
+    }
+    pub fn limits(&self) -> Limits {
+        Limits::from_quota(self.quota.as_ref(), self.allowed)
     }
     pub fn recommendation_order(&self, other: &Self) -> std::cmp::Ordering {
-        let values = |a: &Self| {
-            let remaining = |w| a.remaining(w).map(|v| v.0).unwrap_or(-1.);
-            (remaining(false), remaining(true))
-        };
-        let (h, w) = values(self);
-        let (h2, w2) = values(other);
-        h2.min(w2)
-            .total_cmp(&h.min(w))
-            .then_with(|| h2.total_cmp(&h))
-            .then_with(|| w2.total_cmp(&w))
+        self.limits().compare(other.limits())
+    }
+    fn availability(&self, assigned: bool) -> Availability {
+        Availability {
+            assigned,
+            authorized: self.active(),
+            flagged: self.low_quality(),
+            ..Default::default()
+        }
     }
     pub fn eligible(&self, rule: &Rule) -> bool {
-        self.active()
-            && !self.low_quality()
-            && self.allowed != Some(false)
-            && (0..=600).contains(&(now() - self.updated))
+        let status = self.availability(false);
+        status.access(true) == BindingAccess::Available
             && (self.contact.until.is_empty()
                 || self.contact.until >= Local::now().format("%Y-%m-%d").to_string())
-            && [false, true].into_iter().all(|w| {
-                self.remaining(w).is_some_and(|(v, t)| {
-                    v > f64::from(if w { rule.weekly } else { rule.hourly })
-                        && t.is_none_or(|x| x > now())
-                })
-            })
+            && self.limits().classify(
+                rule.thresholds(),
+                now() as f64,
+                self.updated as f64,
+                status.flagged,
+                false,
+            ) == Fit::Ready
     }
     pub fn total(&self, days: i64) -> Option<u64> {
         if self.daily.is_empty() {
@@ -452,12 +368,12 @@ impl Default for Rule {
             quota_alert: false,
             auto_resume: false,
             multi: false,
-            parallel: 5,
+            parallel: codexdock_core::recovery::DEFAULT_PARALLEL,
             serial_directory: false,
             allow_interrupt: false,
             excluded_projects: Vec::new(),
-            hourly: 5,
-            weekly: 10,
+            hourly: Thresholds::default().short as i32,
+            weekly: Thresholds::default().week as i32,
             prompt: "请核对上次已完成的工作和仍在运行的操作，从中断处继续。避免重复提交、发布、付款或发送消息。无法确认操作结果时先询问。".into(),
         }
     }
@@ -477,25 +393,24 @@ impl Rule {
             "已关闭"
         }
     }
+    pub fn thresholds(&self) -> Thresholds {
+        Thresholds {
+            short: self.hourly as f64,
+            week: self.weekly as f64,
+        }
+    }
     pub fn hit(&self, a: &Account) -> bool {
         (self.quota_alert || self.auto_resume)
             && a.active()
-            && [false, true].into_iter().any(|w| {
-                a.remaining(w)
-                    .is_some_and(|(v, _)| v <= f64::from(if w { self.weekly } else { self.hourly }))
-            })
+            && a.limits().low(self.thresholds(), None)
     }
     pub fn should_switch(&self, a: &Account) -> bool {
+        let at = now() as f64;
         self.auto_resume
-            && self.hit(a)
+            && a.active()
             && !self.prompt.trim().is_empty()
-            && (0..=600).contains(&now().saturating_sub(a.updated))
-            && [false, true].into_iter().any(|w| {
-                a.remaining(w).is_some_and(|(v, reset)| {
-                    v <= f64::from(if w { self.weekly } else { self.hourly })
-                        && reset.is_none_or(|t| t > now())
-                })
-            })
+            && quota::fresh(at, a.updated as f64, 0.)
+            && a.limits().low(self.thresholds(), Some(at))
     }
 }
 
@@ -866,11 +781,13 @@ impl Model {
         );
         let id = if let Some(k) = k {
             let account = self.accounts.get(k).context("找不到账号")?;
-            ensure!(account.active(), "请先完成账号验证");
-            ensure!(
-                self.identity_owner(k).is_none_or(|owner| owner == i),
-                "此账号已由其他实例独占"
-            );
+            let assigned =
+                account.active() && self.identity_owner(k).is_some_and(|owner| owner != i);
+            match account.availability(assigned).access(false) {
+                BindingAccess::Available => {}
+                BindingAccess::Assigned => anyhow::bail!("此账号已由其他实例独占"),
+                _ => anyhow::bail!("请先完成账号验证"),
+            }
             Some(account.id.clone())
         } else {
             None

@@ -5,6 +5,7 @@ use super::{
     transfer::binding,
 };
 use anyhow::{ensure, Context, Result};
+use codexdock_core::catalog::{Access, Availability};
 use std::{
     ffi::CString,
     fs::File,
@@ -152,17 +153,21 @@ fn change(store: &Store, id: Uuid, request: &serde_json::Value, check_only: bool
     let incoming = if let Some(key) = request.get("account") {
         let aid: Uuid = serde_json::from_value(key.clone())?;
         let row = store.account(aid)?;
-        ensure!(
-            row.owner.is_none() && !row.options.archived,
-            "账号已绑定或已归档，请先解绑或恢复"
-        );
-        if request["automatic"] == true {
-            ensure!(
-                !row.options.flagged
-                    && !unit.options.flagged
-                    && current.is_some_and(|a| !a.options.flagged),
-                "已标记降智，停止自动切换"
-            );
+        let automatic = request["automatic"] == true;
+        // Credential verification still requires the lease and stamp below.
+        let status = Availability {
+            archived: row.options.archived,
+            assigned: row.owner.is_some(),
+            busy: false,
+            authorized: true,
+            flagged: row.options.flagged
+                || unit.options.flagged
+                || current.is_none_or(|a| a.options.flagged),
+        };
+        match status.access(automatic) {
+            Access::Available => {}
+            Access::Flagged => anyhow::bail!("已标记降智，停止自动切换"),
+            _ => anyhow::bail!("账号已绑定或已归档，请先解绑或恢复"),
         }
         let dir = store.prepare_home(aid)?;
         locks.push(idle(&dir)?);

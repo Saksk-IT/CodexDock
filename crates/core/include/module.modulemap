@@ -1,0 +1,4 @@
+module CodexDockCore {
+    header "CodexDockCore.h"
+    export *
+}

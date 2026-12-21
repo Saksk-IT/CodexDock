@@ -37,10 +37,16 @@ contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Helpers,Resources} "$stage/CodexDock.iconset"
 
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/build/source"
+cargo build --locked --release --target "$target" -p codexdock-core --lib
 cargo build --locked --release --target "$target" --bin codexdock
 install -m 755 "$CARGO_TARGET_DIR/$target/release/codexdock" "$contents/Helpers/codexdock"
 xcrun swiftc -parse-as-library -O -warnings-as-errors -target "arm64-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
+    -I crates/core/include "$CARGO_TARGET_DIR/$target/release/libcodexdock_core.a" -Xlinker -dead_strip \
     -file-prefix-map "$PWD=/build/source" macos/*.swift -o "$contents/MacOS/CodexDock"
+
+# ld emits OSO records with the absolute path of static Rust archive members.
+# Strip debug records before signing. The package test still checks both executables.
+xcrun strip -S "$contents/MacOS/CodexDock"
 
 cp macos/Info.plist "$contents/"
 for key in CFBundleVersion CFBundleShortVersionString; do

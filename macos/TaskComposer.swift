@@ -7,7 +7,7 @@ struct TaskComposer: View {
     @State private var mode = 0
     @State private var model = ""
     @State private var effort = "medium"
-    @State private var prompt = "ciallo"
+    @State private var prompt = SharedCore.defaultPrompt
     @State private var confirming = false
 
     private var ready: [Instance] {
@@ -16,15 +16,14 @@ struct TaskComposer: View {
                   !workspace.batch.contains(where: { $0.id == item.id }),
                   let limits = workspace.accounts[item.id]?.limits else { return false }
             if mode != 2 { return true }
-            return !item.options.flagged && limits.short == 100 && limits.week != 0 && limits.allowed != false &&
-                (limits.shortReset ?? 0) <= Date().timeIntervalSince1970
+            return SharedCore.canWake(limits, flagged: item.options.flagged, now: Date().timeIntervalSince1970)
         }
     }
 
     private var valid: Bool {
         if ready.isEmpty { return false }
-        if mode != 1 && (prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.unicodeScalars.count > 4000) { return false }
-        return mode == 2 || (!model.isEmpty && !model.hasPrefix("-") && model.utf8.count <= 100)
+        if mode != 1 && (prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.unicodeScalars.count > SharedCore.promptLimit) { return false }
+        return mode == 2 || SharedCore.validModel(model)
     }
 
     var body: some View {

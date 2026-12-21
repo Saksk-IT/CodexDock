@@ -17,10 +17,7 @@ cargo run --locked --example publish -- verify-mac "$stage" "$from"
 cargo run --locked --example publish -- verify-mac "$package" "$to"
 (cd "$stage" && shasum -a 256 -c "$prior.sha256")
 ditto -x -k "$stage/$prior" "$stage"
-git show "v$from:macos/MacUpdate.swift" > "$stage/MacUpdate.swift"
-git show "v$from:macos/Updates.swift" | sed -n '/^struct Release: Decodable {/,/^}/p' >> "$stage/MacUpdate.swift"
-xcrun swiftc -parse-as-library -warnings-as-errors -target arm64-apple-macosx14.0 \
-    "$stage/MacUpdate.swift" tests/fixtures/macos-upgrade.swift -o "$stage/upgrade"
+bash scripts/compile-macos-updater.sh "v$from" "$stage"
 "$stage/upgrade" "$stage" "$package" "$from" "$to"
 mkdir "$stage/home"
 HOME="$stage/home" "$stage/CodexDock.app/Contents/MacOS/CodexDock" --smoke-test | grep -F 'CodexDock UI OK (0)'

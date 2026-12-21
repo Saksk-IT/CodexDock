@@ -44,23 +44,7 @@ const SHARED: &[&str] = &[
     "thread-sort-key",
 ];
 
-pub(super) fn history(home: &Path) -> Option<Connection> {
-    let (_, path) = fs::read_dir(home)
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let version = name
-                .to_str()?
-                .strip_prefix("state_")?
-                .strip_suffix(".sqlite")?
-                .parse::<u32>()
-                .ok()?;
-            Some((version, entry.path()))
-        })
-        .max_by_key(|(v, _)| *v)?;
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
-}
+pub(super) use crate::desktop_rpc::history;
 
 /// Pre-upgrade profiles have no reliable instance history. Only show offline
 /// candidates and let the user explicitly select which old workspace to use.

@@ -1,4 +1,4 @@
-use super::{apps::Desktop, profile, storage::write_private};
+use super::{apps::Desktop, link, profile, storage::write_private};
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::HashMap,
@@ -49,7 +49,7 @@ pub(super) fn exit_ip(addr: std::net::SocketAddr) -> Result<std::net::IpAddr> {
             "",
             "--proxy",
         ])
-        .arg(format!("http://{addr}"))
+        .arg(crate::nodes::http_url(addr))
         .arg("https://api.ipify.org")
         .output()?;
     ensure!(out.status.success(), "代理出口检测失败，请检查节点和网络");
@@ -66,23 +66,9 @@ fn route(cmd: &mut Command, proxy: &str, desktop: bool) -> Result<Option<String>
     let url = if proxy == "direct" {
         String::new()
     } else {
-        format!("http://{}", endpoint(proxy)?)
+        crate::nodes::http_url(endpoint(proxy)?)
     };
-    for key in [
-        "http_proxy",
-        "https_proxy",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        let value = match key {
-            "NO_PROXY" | "no_proxy" => "localhost,127.0.0.1,::1",
-            "ALL_PROXY" | "all_proxy" => "",
-            _ => url.as_str(),
-        };
+    for (key, value) in crate::nodes::environment(&url, crate::nodes::Environment::Posix) {
         if value.is_empty() {
             cmd.env_remove(key);
         } else {
@@ -184,36 +170,44 @@ fn assignment(key: &str, path: &Path) -> OsString {
 }
 
 fn desktop_command(
-    bundle: &Path,
+    app: &Desktop,
     home: &Path,
     work: &Path,
     project: bool,
     proxy: &str,
+    native: bool,
 ) -> Result<Command> {
     let data = home.join("desktop");
-    let mut cmd = command(Path::new("/usr/bin/open"), home, work);
-    // LaunchServices must deliver both environment variables to a NEW instance.
-    // An existing Chromium singleton otherwise consumes the workspace URL.
-    cmd.arg("-n")
-        .arg("--env")
-        .arg(assignment("CODEX_HOME=", home))
-        .arg("--env")
-        .arg(assignment("CODEX_ELECTRON_USER_DATA_PATH=", &data));
-    let routed = route(&mut cmd, proxy, true)?;
-    cmd.arg("-a").arg(bundle);
+    let mut cmd = if native {
+        let mut cmd = command(&app.executable, home, work);
+        cmd.env("CODEX_ELECTRON_USER_DATA_PATH", &data);
+        cmd
+    } else {
+        // LaunchServices must deliver both variables to a NEW instance.
+        let mut cmd = command(Path::new("/usr/bin/open"), home, work);
+        cmd.arg("-n")
+            .arg("--env")
+            .arg(assignment("CODEX_HOME=", home))
+            .arg("--env")
+            .arg(assignment("CODEX_ELECTRON_USER_DATA_PATH=", &data));
+        cmd
+    };
+    let routed = route(&mut cmd, proxy, !native)?;
+    if !native {
+        cmd.arg("-a").arg(&app.bundle);
+    }
     if project {
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("path", work.to_str().context("项目路径编码无效")?)
             .finish();
         cmd.arg(format!("codex://threads/new?{query}"));
     }
-    cmd.arg("--args").arg(assignment("--user-data-dir=", &data));
+    if !native {
+        cmd.arg("--args");
+    }
+    cmd.arg(assignment("--user-data-dir=", &data));
     if let Some(url) = routed {
-        if url.is_empty() {
-            cmd.arg("--no-proxy-server");
-        } else {
-            cmd.arg(format!("--proxy-server={url}"));
-        }
+        cmd.arg(crate::nodes::browser_route(&url));
     }
     Ok(cmd)
 }
@@ -253,28 +247,45 @@ pub(super) fn desktop(
     work: &Path,
     project: bool,
     proxy: &str,
+    native: bool,
 ) -> Result<()> {
     app.verify()?;
-    open_desktop(app, home, work, project, proxy)
+    open_desktop(app, home, work, project, proxy, native)
 }
 
-fn open_desktop(app: &Desktop, home: &Path, work: &Path, project: bool, proxy: &str) -> Result<()> {
+fn open_desktop(
+    app: &Desktop,
+    home: &Path,
+    work: &Path,
+    project: bool,
+    proxy: &str,
+    native: bool,
+) -> Result<()> {
     let data = home.join("desktop");
     ensure!(
         !running(app).contains_key(&data),
         "该实例已打开，请刷新工作台"
     );
-    let status = desktop_command(&app.bundle, home, work, project, proxy)?.status()?;
-    ensure!(
-        status.success(),
-        "LaunchServices 无法打开桌面版，请检查安装"
-    );
+    let mut cmd = desktop_command(app, home, work, project, proxy, native)?;
+    let link = if native {
+        Some(link::spawn(cmd, &env::current_exe()?)?)
+    } else {
+        let status = cmd.status()?;
+        ensure!(
+            status.success(),
+            "LaunchServices 无法打开桌面版，请检查安装"
+        );
+        None
+    };
     let until = Instant::now() + Duration::from_secs(15);
     let mut last = None;
     while Instant::now() < until {
         thread::sleep(Duration::from_millis(500));
         let current = running(app).get(&data).copied();
-        if current.is_some() && current == last {
+        if let Some((pid, started)) = current.filter(|_| current == last) {
+            if let Some(link) = link {
+                link.remember(home, pid, started)?;
+            }
             return Ok(());
         }
         last = current;
@@ -290,11 +301,15 @@ mod tests {
     fn launch_services_keeps_literal_paths_and_a_single_main_profile() {
         let home = Path::new("/tmp/工作 台/实例 A");
         let work = Path::new("/tmp/项目 #1?&");
-        let app = Path::new("/Applications/ChatGPT.app");
-        let cmd = desktop_command(app, home, work, true, "").unwrap();
+        let app = Desktop {
+            bundle: "/Applications/ChatGPT.app".into(),
+            executable: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT".into(),
+        };
+        let cmd = desktop_command(&app, home, work, true, "", false).unwrap();
         let args = cmd.get_args().collect::<Vec<_>>();
         assert_eq!(cmd.get_program(), "/usr/bin/open");
         assert_eq!(cmd.get_current_dir(), Some(work));
+        let url = "codex://threads/new?path=%2Ftmp%2F%E9%A1%B9%E7%9B%AE+%231%3F%26";
         assert_eq!(
             args,
             [
@@ -305,7 +320,7 @@ mod tests {
                 "CODEX_ELECTRON_USER_DATA_PATH=/tmp/工作 台/实例 A/desktop",
                 "-a",
                 "/Applications/ChatGPT.app",
-                "codex://threads/new?path=%2Ftmp%2F%E9%A1%B9%E7%9B%AE+%231%3F%26",
+                url,
                 "--args",
                 "--user-data-dir=/tmp/工作 台/实例 A/desktop"
             ]
@@ -326,6 +341,25 @@ mod tests {
         assert!(profile::main_directory(&argv).is_none());
         argv[2] = "--open-skydive".into();
         assert!(profile::main_directory(&argv).is_none());
+        let manual = desktop_command(&app, home, work, true, "", true).unwrap();
+        assert_eq!(manual.get_args().next(), Some(std::ffi::OsStr::new(url)));
+        let automatic = desktop_command(&app, home, work, false, "direct", true).unwrap();
+        assert_eq!(automatic.get_program(), app.executable);
+        assert_eq!(
+            automatic.get_args().collect::<Vec<_>>(),
+            [
+                "--user-data-dir=/tmp/工作 台/实例 A/desktop",
+                "--no-proxy-server"
+            ]
+        );
+        for (key, path) in [
+            ("CODEX_HOME", home.to_owned()),
+            ("CODEX_ELECTRON_USER_DATA_PATH", home.join("desktop")),
+        ] {
+            assert!(automatic
+                .get_envs()
+                .any(|(k, v)| k == key && v == Some(path.as_os_str())));
+        }
     }
 
     #[test]
@@ -359,8 +393,14 @@ mod tests {
         fs::create_dir(&project)?;
         for (i, home) in homes.iter().enumerate() {
             fs::create_dir_all(home.join("desktop"))?;
-            open_desktop(&app, home, &project, i == 1, "")?;
-            assert!(home.join("received").is_file());
+            open_desktop(&app, home, &project, i == 1, "", false)?;
+            // LaunchServices can report a stable PID before the fixture's AppKit
+            // delegate has handled the initial URL, especially during parallel builds.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !home.join("received").is_file() || (i == 1 && !home.join("project").is_file()) {
+                ensure!(Instant::now() < deadline, "测试客户端未完成启动或项目交接");
+                thread::sleep(Duration::from_millis(25));
+            }
         }
         assert!(!homes[0].join("project").exists());
         assert_eq!(
@@ -381,7 +421,7 @@ mod tests {
             assert_eq!(result["desktop"]["started"], started);
             assert_eq!(result["skydive"], serde_json::json!([]));
         }
-        assert!(open_desktop(&app, &homes[0], &tmp.0, false, "").is_err());
+        assert!(open_desktop(&app, &homes[0], &tmp.0, false, "", false).is_err());
         for home in homes {
             fs::write(home.join("done"), "")?;
         }

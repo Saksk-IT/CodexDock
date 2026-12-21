@@ -1,15 +1,14 @@
 use super::*;
 
 pub(super) fn order(rows: &[Row]) -> Vec<usize> {
-    let mut count = HashMap::new();
-    let mut keys = Vec::new();
-    for (index, row) in rows.iter().enumerate().filter(|(_, r)| r.stage == Queued) {
-        let n = count.entry(row.project_no).or_insert(0usize);
-        keys.push((*n, row.project_no, index));
-        *n += 1;
-    }
-    keys.sort_unstable();
-    keys.into_iter().map(|(_, _, i)| i).collect()
+    use codexdock_core::recovery::{self, TieBreak};
+    recovery::order(
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| row.stage == Queued)
+            .map(|(index, row)| (index, row.project_no)),
+        TieBreak::ProjectNumber,
+    )
 }
 pub(super) fn result(row: &Row, t: &Current) -> Stage {
     if !row.matches(t) {
@@ -34,17 +33,28 @@ pub(super) fn result(row: &Row, t: &Current) -> Stage {
             Unknown
         };
     }
-    match t.state.as_deref() {
-        // thread/read and thread/turns/list are separate native reads. An
-        // inactive thread with a stale inProgress turn needs another check.
-        Some("inProgress") if !t.active => Submitted,
-        Some("inProgress") if t.waiting => Waiting,
-        Some("inProgress") => Running,
-        Some("completed") => Done,
-        Some("interrupted" | "cancelled" | "canceled") => Interrupted,
-        Some("failed") if t.error.as_deref() == Some("usageLimitExceeded") => Depleted,
-        Some("failed") => Failed,
-        _ => Unknown,
+    // A delayed inProgress snapshot does not prove that the desktop has
+    // accepted the send. An explicit terminal result belongs to this turn.
+    use codexdock_core::recovery::{inspect, Turn};
+    let in_progress = t.state.as_deref() == Some("inProgress");
+    if in_progress && !t.active {
+        return Submitted;
+    }
+    match inspect(
+        in_progress,
+        t.waiting,
+        true,
+        t.state.as_deref(),
+        t.error.as_deref(),
+        false,
+    ) {
+        Turn::Waiting => Waiting,
+        Turn::Running => Running,
+        Turn::Completed => Done,
+        Turn::Interrupted | Turn::Cancelled => Interrupted,
+        Turn::Quota => Depleted,
+        Turn::Failed => Failed,
+        Turn::Missing | Turn::Unknown => Unknown,
     }
 }
 fn occupied(snapshot: &Snapshot, rows: &[Row]) -> HashMap<Uuid, PathBuf> {
@@ -70,22 +80,25 @@ pub(super) fn queue_wait(
     serial_directory: bool,
     limit: usize,
 ) -> Option<QueueWait> {
-    if serial_directory {
-        let mut same = busy.iter().filter(|(_, dir)| same_directory(dir, &row.dir));
-        if let Some((id, _)) = same.next() {
+    use codexdock_core::recovery::{blocker, Blocker};
+    let mut same = busy.iter().filter(|(_, dir)| same_directory(dir, &row.dir));
+    let first = if serial_directory { same.next() } else { None };
+    match blocker(busy.len(), limit, first.is_some())? {
+        Blocker::Limit => Some(QueueWait::Limit(limit)),
+        Blocker::Directory => {
             // Only name a specific session if it is the sole blocker here.
             if same.next().is_some() {
                 return Some(QueueWait::DirectoryBusy);
             }
-            return Some(match rows.iter().find(|r| r.id == *id) {
+            let (id, _) = first?;
+            Some(match rows.iter().find(|r| r.id == *id) {
                 Some(r) if r.stage == Waiting => QueueWait::NeedsInput(r.number),
                 Some(r) if r.stage == Unknown => QueueWait::Unconfirmed(r.number),
                 Some(r) => QueueWait::SameDirectory(r.number),
                 None => QueueWait::DirectoryBusy,
-            });
+            })
         }
     }
-    (busy.len() >= limit).then_some(QueueWait::Limit(limit))
 }
 
 fn summarize(rows: &[Row]) -> Summary {
@@ -122,7 +135,7 @@ impl Run {
         for row in &mut plan.rows {
             if matches!(row.stage, Quota | StoppedForSwitch) {
                 row.stage = Queued
-            } else if row.stage.owned() || row.stage == Sending {
+            } else if row.stage.delivery().on_close(OnClose::Keep) == OnClose::Recheck {
                 // A prior process might already have sent this request. Reconcile
                 // it by ID, but never acquire cancellation rights from history.
                 row.stage = Unknown;
@@ -187,7 +200,7 @@ impl Run {
         let mut stops = HashSet::new();
         let mut sent = HashMap::<Uuid, Instant>::new();
         let mut lost = 0;
-        let limit = self.rule.parallel.clamp(1, 10) as usize;
+        let limit = codexdock_core::recovery::parallel(self.rule.parallel) as usize;
         {
             // Even the first item may have to wait for an existing Codex task.
             let mut view = self.view.lock().unwrap();

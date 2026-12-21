@@ -39,23 +39,20 @@ impl Endpoint {
         Ok(Self(port.try_into()?))
     }
     pub fn url(self) -> String {
-        format!("http://127.0.0.1:{}", self.0)
+        crate::nodes::http_url(([127, 0, 0, 1], self.port()).into())
     }
     pub fn port(self) -> u16 {
         self.0.get()
     }
     pub fn environment(self, command: &mut std::process::Command) {
-        // Windows environment variable names are case insensitive.
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            command.env(key, self.url());
-        }
-        command
-            .env("NO_PROXY", "localhost,127.0.0.1,::1,[::1]")
-            .env("NODE_USE_ENV_PROXY", "1");
+        command.envs(crate::nodes::environment(
+            &self.url(),
+            crate::nodes::Environment::Windows,
+        ));
     }
     pub fn browser_args(self) -> [String; 3] {
         [
-            format!("--proxy-server={}", self.url()),
+            crate::nodes::browser_route(&self.url()),
             "--disable-quic".into(),
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         ]
@@ -123,7 +120,7 @@ pub struct Catalog {
     pub skipped: usize,
 }
 
-const MAX_FILE: u64 = 8 * 1024 * 1024;
+use crate::nodes::MAX_FILE;
 
 impl Catalog {
     pub fn load(path: &Path) -> Result<Self> {
@@ -137,27 +134,25 @@ impl Catalog {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
         let (nodes, skipped) = crate::nodes::parse(bytes)?;
         Ok(Self {
-            nodes: nodes.into_iter().map(Node::seal).collect::<Result<_>>()?,
+            nodes: nodes.into_iter().map(Route::seal).collect::<Result<_>>()?,
             skipped,
         })
     }
 }
 
-impl Node {
-    fn seal(self) -> Result<Route> {
+impl Route {
+    fn seal(node: Node) -> Result<Self> {
         let id = Uuid::new_v4();
         Ok(Route {
             id,
-            name: self.name,
-            kind: self.kind,
+            name: node.name,
+            kind: node.kind,
             follow_system: false,
-            sealed: Protected::seal(&format!("proxy/{id}"), &self.value)
+            sealed: Protected::seal(&format!("proxy/{id}"), &node.value)
                 .context("无法加密代理节点")?,
         })
     }
-}
 
-impl Route {
     fn node(&self) -> Result<Value> {
         let raw = self
             .sealed

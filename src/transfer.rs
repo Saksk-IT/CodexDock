@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
+use codexdock_core::catalog;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
@@ -18,9 +19,8 @@ use std::{
 use zeroize::Zeroizing;
 
 use crate::portable::{
-    self, apply_portable_account_metadata, decode_jwt_payload_value,
-    extract_codex_tokens_from_value, read_json_string, CodexPortableAccountMetadata, CodexTokens,
-    PortableRecord,
+    self, decode_jwt_payload_value, extract_codex_tokens_from_value, read_json_string,
+    CodexPortableAccountMetadata, CodexTokens, Document, EMAIL,
 };
 
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -153,7 +153,6 @@ fn read_session(value: &Value) -> Result<Option<(Session, Workspace)>> {
     )))
 }
 
-const EMAIL: &[&str] = &["email", "account_email", "accountEmail"];
 const NOTE: &[&str] = &["account_note", "accountNote", "note", "notes", "remark"];
 const UNTIL: &[&str] = &["subscription_active_until", "validUntil", "until"];
 const PLAN: &[&str] = &["plan_type", "planType", "plan"];
@@ -179,9 +178,7 @@ fn parse_row(mut value: Value) -> Result<Incoming> {
             && value["agent_identity"].is_null(),
         "只支持 Codex 个人或工作区账号"
     );
-    let metadata = CodexPortableAccountMetadata::from_value(&value);
-    let mut record = PortableRecord::default();
-    apply_portable_account_metadata(&mut record, &metadata);
+    let record = CodexPortableAccountMetadata::from_value(&value);
     let mut workspace = Workspace {
         account_id: get(&["account_id", "accountId"]),
         organization_id: get(&["organization_id", "organizationId"]),
@@ -223,7 +220,7 @@ fn parse_row(mut value: Value) -> Result<Incoming> {
         plan: plan.unwrap_or_default(),
         until: until.as_deref().and_then(date).unwrap_or_default(),
         structure: record.account_structure.unwrap_or_default(),
-        group: metadata.group_name.unwrap_or_default(),
+        group: record.group_name.unwrap_or_default(),
     };
     contact.clean()?;
     if fields.session.is_some() && value["type"] == "codex" && value.get("access_token").is_some() {
@@ -348,20 +345,16 @@ pub fn parse_text(raw: &str) -> Result<Vec<Incoming>> {
 
 pub fn parse_backup(raw: &str) -> Result<Vec<Incoming>> {
     ensure!(raw.len() as u64 <= MAX_BYTES, "备份文件超过 64 MB");
-    let text = raw.trim_start_matches('\u{feff}').trim_start();
     let invalid =
         || anyhow::anyhow!("无效的账号 JSON，请使用 Cockpit Tools 或 CodexDock 的导出文件");
-    let rows = match serde_json::from_str::<Value>(text) {
-        Ok(Value::Array(items)) => items,
-        Ok(obj) if obj.get("accounts").is_some() => {
+    let rows = match portable::decode(raw).ok_or_else(invalid)? {
+        Document::Rows(items) => items,
+        Document::Single(obj) if obj.get("accounts").is_some() => {
             let legacy: Legacy = serde_json::from_value(obj).map_err(|_| invalid())?;
             ensure!(legacy.version == 1, "不支持此备份版本");
             legacy.accounts.into_iter().map(|c| json!(c)).collect()
         }
-        Ok(other) => vec![other],
-        Err(_) => portable::parse_line_delimited_json_values(text)
-            .map_err(|_| invalid())?
-            .ok_or_else(invalid)?,
+        Document::Single(other) => vec![other],
     };
     ensure!(
         !rows.is_empty() && rows.len() <= 10_000,
@@ -392,34 +385,26 @@ fn find_existing(
     candidates: &[usize],
     expected: &Workspace,
 ) -> Option<usize> {
-    let mut no_org = None;
-    let mut legacy = None;
-    for &i in candidates {
-        let current = &accounts[i].workspace;
-        if current == expected {
-            return Some(i);
-        }
-        if expected.account_id.is_some()
-            && current.account_id == expected.account_id
-            && current.organization_id.is_none()
-        {
-            no_org.get_or_insert(i);
-        }
-        if current == &Workspace::default() {
-            legacy = Some(i);
-        }
-    }
-    if expected != &Workspace::default() {
-        no_org.or(legacy)
-    } else if candidates.len() == 1 {
-        candidates.first().copied()
-    } else {
-        None
-    }
+    catalog::resolve(
+        candidates.iter().filter_map(|&i| {
+            accounts[i]
+                .workspace
+                .evidence(expected)
+                .map(|kind| (i, kind))
+        }),
+        |_| true,
+    )
 }
 
 fn merge_contact(cur: &mut Contact, contact: Contact) -> bool {
-    let mut changed = false;
+    let mut changed = catalog::merge_labels(
+        &mut cur.group,
+        &mut cur.note,
+        &mut cur.tags,
+        &contact.group,
+        &contact.note,
+        &contact.tags,
+    );
     macro_rules! merge {
         ($($field:ident),+) => {$(
             if !contact.$field.is_empty() && cur.$field != contact.$field {
@@ -428,7 +413,7 @@ fn merge_contact(cur: &mut Contact, contact: Contact) -> bool {
             }
         )+};
     }
-    merge!(alias, tags, structure, note, group, plan, until);
+    merge!(alias, structure, plan, until);
     changed
 }
 

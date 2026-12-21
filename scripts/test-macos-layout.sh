@@ -17,7 +17,9 @@ mkdir -p "$contents/MacOS" "$host/test-home"
 [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$contents/Info.plist")" == "$version" ]]
 [[ -s "$contents/Resources/CodexDock.icns" ]]
 plutil -replace CFBundleIdentifier -string io.github.saksk-it.CodexDock.layout "$contents/Info.plist"
+cargo build --locked -p codexdock-core --lib --target aarch64-apple-darwin
 xcrun swiftc -parse-as-library -D LAYOUT_TEST -warnings-as-errors -target arm64-apple-macosx14.0 \
+    -I crates/core/include "${CARGO_TARGET_DIR:-$PWD/target}/aarch64-apple-darwin/debug/libcodexdock_core.a" -Xlinker -dead_strip \
     macos/*.swift tests/fixtures/macos-layout.swift -o "$contents/MacOS/CodexDock"
 codesign --force --sign - --timestamp=none "$app"
 client="$host/WindowTest.app"

@@ -7,14 +7,7 @@ struct IndexedSession: Identifiable {
     var id: String { instance.id + "/" + session.id }
 
     func matches(_ query: String, status: Int, hidden: Bool) -> Bool {
-        switch status {
-        case 1: guard session.status == "active", session.waiting == true else { return false }
-        case 2: guard session.status == "active", session.waiting != true else { return false }
-        case 3: guard session.status == "systemError" else { return false }
-        case 4: guard session.status == "idle" else { return false }
-        case 5: guard session.status == "notLoaded" else { return false }
-        default: break
-        }
+        guard session.matchesStatus(status) else { return false }
         if query.isEmpty || instance.name.localizedCaseInsensitiveContains(query) { return true }
         return !hidden && (session.title.localizedCaseInsensitiveContains(query) ||
             (session.cwd ?? "").localizedCaseInsensitiveContains(query))
@@ -92,7 +85,7 @@ struct SessionsOverview: View {
                     Text("未加载").tag(5)
                 }.labelsHidden().fixedSize()
             }
-            Text("每个实例最多读取最近 50 条。状态来自读取时的 CLI，桌面版的实时进度请在原窗口确认。")
+            Text("每个实例最多读取最近 \(SharedCore.pageSize) 条。状态来自读取时的 CLI，桌面版的实时进度请在原窗口确认。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !failures.isEmpty {
                 Text("有 \(failures.count) 个实例正在忙或无法读取，请稍后重试。")
@@ -137,7 +130,7 @@ struct SessionsOverview: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(entry.instance.name).font(.headline).lineLimit(1)
-                    Text(session.stateLabel).foregroundStyle(session.waiting == true ? Color.orange : Color.secondary)
+                    Text(session.stateLabel).foregroundStyle(session.isWaiting ? Color.orange : Color.secondary)
                 }
                 if !hidden {
                     Text(session.title).lineLimit(1).help(session.title)
@@ -164,7 +157,7 @@ struct SessionsOverview: View {
                 }
                 if !hidden {
                     Button("检查并恢复…") { resuming = entry }
-                        .disabled(request != nil || session.status == "active" || workspace.busy)
+                        .disabled(request != nil || session.isActive || workspace.busy)
                 }
             }.fixedSize()
         }.padding(.vertical, 5)

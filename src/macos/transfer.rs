@@ -3,6 +3,7 @@ use super::catalog::{identity_key, AccountRecord, Instance};
 use super::records::{self, identity, Entry};
 use super::storage::{check_file, write_private, Options, Store};
 use anyhow::{ensure, Context, Result};
+use codexdock_core::catalog::{self, Evidence};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -119,18 +120,14 @@ fn merge_metadata(account: &mut AccountRecord, entry: &Entry, name_available: bo
         }
     }
     let options = &mut account.profile.options;
-    if !entry.group.is_empty() && options.group != entry.group {
-        options.group = entry.group.clone();
-        changed = true;
-    }
-    if !entry.note.is_empty() && options.note != entry.note {
-        options.note = entry.note.clone();
-        changed = true;
-    }
-    if !entry.tags.is_empty() && options.tags != entry.tags {
-        options.tags = entry.tags.clone();
-        changed = true;
-    }
+    changed |= catalog::merge_labels(
+        &mut options.group,
+        &mut options.note,
+        &mut options.tags,
+        &entry.group,
+        &entry.note,
+        &entry.tags,
+    );
     if entry.flagged && !options.flagged {
         options.flagged = true;
         changed = true;
@@ -145,45 +142,37 @@ fn find_existing(
     access: Option<&str>,
     access_tokens: &HashMap<String, Uuid>,
 ) -> Option<usize> {
-    if let Some(pair) = pair {
-        let key = identity_key(pair);
-        if let Some(index) = store
-            .accounts
-            .iter()
-            .position(|a| a.key.as_deref() == Some(&key))
+    let key = pair.map(identity_key);
+    let session = access.and_then(|token| access_tokens.get(token));
+    let email = email.map(str::to_lowercase);
+    let candidates = store.accounts.iter().enumerate().filter_map(|(i, a)| {
+        let evidence = if key.is_some() && a.key == key {
+            Evidence::Exact
+        } else if Some(&a.id) == session {
+            Evidence::Session
+        } else if !a.options.archived
+            && a.email
+                .as_ref()
+                .zip(email.as_ref())
+                .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
         {
-            return Some(index);
-        }
-    }
-    if let Some(access) = access {
-        if let Some(id) = access_tokens.get(access) {
-            if let Some(index) = store.accounts.iter().position(|a| a.id == *id) {
-                return Some(index);
-            }
-        }
-    }
-    let email = email?.to_lowercase();
-    let candidates: Vec<_> = store
-        .accounts
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| {
-            a.email
-                .as_deref()
-                .is_some_and(|value| value.eq_ignore_ascii_case(&email))
-                && !a.options.archived
-                && (pair.is_none()
-                    || (a.key.is_none()
-                        && a.owner.is_none()
-                        && !store
-                            .own_home(a)
-                            .join("auth.json")
-                            .try_exists()
-                            .unwrap_or(true)))
-        })
-        .map(|(index, _)| index)
-        .collect();
-    (candidates.len() == 1).then(|| candidates[0])
+            Evidence::Email
+        } else {
+            return None;
+        };
+        Some((i, evidence))
+    });
+    catalog::resolve(candidates, |i| {
+        let a = &store.accounts[i];
+        pair.is_none()
+            || (a.key.is_none()
+                && a.owner.is_none()
+                && !store
+                    .own_home(a)
+                    .join("auth.json")
+                    .try_exists()
+                    .unwrap_or(true))
+    })
 }
 
 fn install(store: &mut Store, mut entries: Vec<Entry>) -> Result<Value> {

@@ -2,10 +2,11 @@ use crate::{
     app::{App, Operation, Popup},
     model::*,
     paint::*,
-    tasks::{Kind, Tasks},
+    tasks::{Kind, KindLabel, Tasks},
     upstream::InstanceLaunchMode,
 };
 use chrono::{Local, TimeZone};
+use codexdock_core::skydive;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Verification {
@@ -211,7 +212,7 @@ pub(crate) fn check(c: &mut Canvas, x: f32, y: f32, yes: bool, act: Action) {
     }
 }
 fn skydive_height(a: &Account) -> f32 {
-    if a.active() && a.contact.plan.eq_ignore_ascii_case("plus") {
+    if a.active() && skydive::for_plus(&a.contact.plan) {
         52.
     } else {
         0.
@@ -220,13 +221,12 @@ fn skydive_height(a: &Account) -> f32 {
 
 fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
     let Rect(x, y, w, _) = r;
-    let status = if at >= crate::skydive_quota::ENDS_AT {
-        Some("试用已结束")
-    } else if let Some(trial) = &a.skydive {
-        trial.reset_at.filter(|&t| t <= at).map(|_| "待刷新")
-    } else {
-        Some("暂不可用")
-    };
+    let status = skydive::status(
+        a.skydive.is_some(),
+        a.skydive.as_ref().and_then(|t| t.reset_at),
+        skydive::ENDS_AT,
+        at,
+    );
     c.fill(Rect(x, y, w, 1.), LINE, 0.);
     c.t(x, y + 2., 87., "Skydive 剩余", 12, INK, true);
     if let Some(status) = status {
@@ -236,17 +236,16 @@ fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
     let Some(trial) = &a.skydive else { return };
     let p = trial.remaining;
     let color = if p <= 10. { RED } else { TONES[0] };
-    let percent = if !trial.exhausted && p < 1. {
-        "<1%".to_owned()
-    } else {
+    let hints = skydive::hints(p, trial.exhausted, trial.will_reset);
+    let percent = if hints.percent.is_empty() {
         format!("{}%", (p * 100.).round() / 100.)
-    };
-    let estimate = if trial.exhausted {
-        "0 分钟".to_owned()
-    } else if p < 100. / 60. {
-        "不足 1 分钟".to_owned()
     } else {
+        hints.percent.to_owned()
+    };
+    let estimate = if hints.estimate.is_empty() {
         format!("约 {} 分钟", trial.minutes)
+    } else {
+        hints.estimate.to_owned()
     };
     c.t(x + 88., y + 2., 62., &percent, 14, color, true);
     c.right(x + w - 78., y + 2., 78., &estimate, 12, INK, false);
@@ -279,12 +278,7 @@ fn skydive_meter(c: &Canvas, r: Rect, a: &Account, at: i64) {
             false,
         );
     } else {
-        let text = match trial.will_reset {
-            Some(true) => "首次使用后 7 天重置",
-            Some(false) => "本期不再重置",
-            None => "重置时间未知",
-        };
-        c.t(x, y + 22., w, text, 11, SUB, false);
+        c.t(x, y + 22., w, hints.reset, 11, SUB, false);
     }
 }
 

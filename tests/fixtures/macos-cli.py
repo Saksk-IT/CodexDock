@@ -9,6 +9,9 @@ def project(thread):
     root = os.environ["FIXTURE_CWD"]
     return os.path.join(root, "project-2") if thread.endswith("3") else root
 
+if os.getenv("FIXTURE_REJECT_CLI"):
+    open(os.environ["FIXTURE_REJECT_CLI"],"w").close()
+    sys.exit(7)
 if os.getenv("FIXTURE_STAGED"):
     assert os.path.dirname(os.environ["CODEX_HOME"]) == os.environ["EXPECTED_HOME"]
     assert os.path.basename(os.environ["CODEX_HOME"]).startswith(".login-")
@@ -22,25 +25,7 @@ if sys.argv[1] == "resume":
     print("resume-ok")
     sys.exit(0)
 if sys.argv[1] == "exec":
-    if sys.argv[2] == "resume":
-        assert sys.argv[3] == "--json" and sys.argv[-1] == "-"
-        assert sys.argv[-2].startswith("10000000-0000-4000-8000-00000000000")
-        assert os.getcwd() == project(sys.argv[-2])
-        assert sys.stdin.read().strip() == "继续测试"
-        print(json.dumps({"type":"thread.started", "thread_id":sys.argv[-2]}))
-        print(json.dumps({"type":"turn.started"}), flush=True)
-        if os.getenv("FIXTURE_GATE"):
-            print(json.dumps({"type":"item.started","item":{"type":"request_user_input","text":"private-field"}}), flush=True)
-            print(json.dumps({"type":"item.completed","item":{"type":"request_user_input"}}), flush=True)
-            for _ in range(400):
-                if os.path.exists(os.environ["FIXTURE_GATE"]):
-                    break
-                time.sleep(.05)
-            else:
-                sys.exit(1)
-        print(json.dumps({"type":"item.completed", "text":"private-field"}))
-        print(json.dumps({"type":"turn.completed"}))
-        sys.exit(0)
+    assert sys.argv[2] != "resume", "desktop recovery must never use CLI"
     assert "--ephemeral" in sys.argv and "read-only" in sys.argv
     text = sys.stdin.read().strip()
     if "--model" in sys.argv:
@@ -80,7 +65,7 @@ for line in sys.stdin:
     }
     if os.getenv("FIXTURE_AUTO"):
         row = replies["thread/read"]["thread"]
-        row.update(modelProvider="openai",source="cli",ephemeral=False,
+        row.update(modelProvider="openai",source="vscode",originator="Codex Desktop",ephemeral=False,
                    path=os.path.join(os.environ["CODEX_HOME"],"sessions","rollout-"+row["id"]+".jsonl"))
         replies["thread/turns/list"]["data"] = [{"id":"first","status":"failed",
                                                "error":{"codexErrorInfo":"usageLimitExceeded"}}]
@@ -88,7 +73,7 @@ for line in sys.stdin:
         ids = ["10000000-0000-4000-8000-00000000000" + str(i) for i in range(2, 9)]
         now = int(time.time())
         def thread_row(tid):
-            active = tid.endswith(("4","5")) and not (tid.endswith("4") and os.getenv("FIXTURE_PAUSED"))
+            active = tid.endswith(("4","5"))
             return dict(id=tid, cwd=project(tid), name="测试 " + tid[-1], updatedAt=now,
                         status=dict(type="active" if active else "idle",
                                     activeFlags=["approval"] if tid.endswith("5") else []),
@@ -97,10 +82,6 @@ for line in sys.stdin:
                         path=os.path.join(os.environ["CODEX_HOME"],"sessions","rollout-"+tid+".jsonl"))
         params = request.get("params") or {}
         tid = params.get("threadId",ids[0])
-        if request["method"] == "turn/interrupt":
-            assert tid == ids[2] and params["turnId"] == "first"
-            os.environ["FIXTURE_PAUSED"] = str(now)
-        replies["turn/interrupt"] = {}
         replies["thread/list"] = (dict(data=[thread_row(t) for t in ids[2:]]) if params.get("cursor")
                                   else dict(data=[thread_row(t) for t in ids[:2]], nextCursor="second"))
         replies["thread/read"] = {"thread":thread_row(tid)}
@@ -108,8 +89,6 @@ for line in sys.stdin:
         turn["completedAt"] = now - (1000 if tid.endswith("7") else 0)
         if tid.endswith(("4","5")):
             turn["status"] = "inProgress"
-            if tid.endswith("4") and os.getenv("FIXTURE_PAUSED"):
-                turn.update(status="interrupted", completedAt=int(os.environ["FIXTURE_PAUSED"]))
         if tid.endswith("6"):
             turn["status"] = "completed"
     print(json.dumps({"method": "ignore-this-notification"}))

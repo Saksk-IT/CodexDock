@@ -8,12 +8,17 @@ enum RecoveryMode: String, Codable, CaseIterable {
 
 struct RecoveryPolicy: Codable, Equatable {
     var mode: RecoveryMode = .off
-    var parallel = 5
+    var parallel = SharedCore.defaultParallel
     var serialDirectory = false
+    // Kept for compatibility with saved policies. A running turn blocks switching.
     var allowInterrupt = false
     var automaticPool = false
     var excluded = Set<String>()
     var discover = false
+
+    func excludes(_ row: RecoveryTarget) -> Bool {
+        excluded.contains(row.cwd) || excluded.contains(row.project)
+    }
 }
 
 // New settings never touch Keychain. Old v1 settings are only read when
@@ -58,15 +63,35 @@ enum RecoveryVault {
     }
 }
 
+// A process ID alone can be reused after a client restart. Carry both
+// values from the verified snapshot through each job, including queued jobs.
+struct RecoveryDesktop: Encodable {
+    let pid: Int32
+    let started: UInt64
+
+    init(_ item: Instance) throws {
+        guard let pid = item.pid, let started = item.started, pid > 0, started > 0 else {
+            throw LaunchError(message: "无法核对原桌面进程，请从工作台启动该实例。")
+        }
+        self.pid = pid
+        self.started = started
+    }
+
+    func pin(_ fields: inout [String: Any]) {
+        fields["pid"] = pid
+        fields["started"] = started
+    }
+}
+
 struct RecoveryTarget: Codable, Identifiable {
     let id, cwd, project, turn, state: String
     let sent: Bool
     var title: String?
     var desktop: Bool?
+    var desktopContext: String?
     var ended, updated: Double?
-    var paused: Bool?
 
-    var canSend: Bool { state == "quota" && !sent }
+    var canSend: Bool { SharedCore.review(self, selected: true, excluded: false, cancelled: false) == .resume }
     var selection: [String: String] { ["id": id, "cwd": cwd] }
     var session: Session {
         Session(id: id, title: title ?? String(id.prefix(8)), cwd: cwd, status: nil, updated: updated)
@@ -87,17 +112,30 @@ struct RecoveryTarget: Codable, Identifiable {
 
     func matches(_ other: Self) -> Bool {
         id == other.id && turn == other.turn && project == other.project && cwd == other.cwd &&
-            (desktop != true || other.desktop == true)
+            desktopContext == other.desktopContext && (desktop != true || other.desktop == true)
     }
 
-    static func inspect(_ id: String, _ rows: [[String: String]], beforeQuit: Bool = false,
-                        since: UInt64? = nil) async throws -> [Self] {
-        try Task.checkCancellation()
+    static func inspect(_ id: String, _ rows: [[String: String]], desktop: RecoveryDesktop,
+                        since: UInt64? = nil, beforeQuit: Bool = false) async throws -> [Self] {
         var request: [String: Any] = ["items": rows, "beforeQuit": beforeQuit]
         request["since"] = since
+        desktop.pin(&request)
+        return try await read("watch-turn", id, request)
+    }
+
+    // Only for previewing a rule without a connected desktop. This result
+    // cannot be used to decide whether an open window can be closed.
+    static func preview(_ id: String, _ rows: [[String: String]], since: UInt64? = nil) async throws -> [Self] {
+        var request: [String: Any] = ["items": rows]
+        request["since"] = since
+        return try await read("preview-turn", id, request)
+    }
+
+    private static func read(_ verb: String, _ id: String, _ request: [String: Any]) async throws -> [Self] {
+        try Task.checkCancellation()
         let data = try JSONSerialization.data(withJSONObject: request)
         let result = try await Task.detached {
-            try JSONDecoder().decode([Self].self, from: Runtime.call(["watch-turn", id], input: data))
+            try JSONDecoder().decode([Self].self, from: Runtime.call([verb, id], input: data))
         }.value
         try Task.checkCancellation()
         return result
@@ -119,7 +157,7 @@ struct RecoveryPlan: Codable {
     var options: RecoveryPolicy {
         policy ?? RecoveryPolicy(mode: .multi, parallel: 1, serialDirectory: true)
     }
-    var limit: Int { options.mode == .multi ? min(10, max(1, options.parallel)) : 1 }
+    var limit: Int { options.mode == .multi ? SharedCore.parallel(options.parallel) : 1 }
     var thresholds: SwitchRule { SwitchRule(short: short, week: week) }
     private static func key(_ id: String) -> String { "recovery.v1." + id }
     private static func disabled(_ id: String) -> String { "recovery.off." + id }
@@ -150,49 +188,45 @@ struct RecoveryPlan: Codable {
     func permits(_ info: Account) -> Bool {
         let now = Date().timeIntervalSince1970
         guard let key = info.loginKey, info.binding != nil, info.warning == nil,
-              (-2...600).contains(now - info.updated),
-              ![info.limits?.shortReset, info.limits?.weekReset].compactMap({ $0 }).contains(where: { $0 <= now })
+              SharedCore.fresh(info.updated, now: now, skew: 2),
+              SharedCore.current(info.limits, now: now)
         else { return false }
         return options.automaticPool || logins.contains(key)
     }
 
     func depleted(_ info: Account) -> Bool {
         guard permits(info), let limits = info.limits else { return false }
-        return limits.allowed == false || limits.short.map { $0 <= Double(short) } == true ||
-            limits.week.map { $0 <= Double(week) } == true
+        return SharedCore.depleted(limits, rule: thresholds)
     }
 
     func score(_ info: Account, excluding original: Account) -> Double? {
-        guard permits(info), info.loginKey != original.loginKey,
-              let limits = info.limits, limits.allowed != false, let h = limits.short, let w = limits.week,
-              h > Double(short), w > Double(week), h <= 100, w <= 100 else { return nil }
-        return min(h, w)
+        guard permits(info), info.loginKey != original.loginKey, let limits = info.limits else { return nil }
+        return SharedCore.score(limits, rule: thresholds, now: Date().timeIntervalSince1970)
     }
 
-    func excludes(_ row: RecoveryTarget) -> Bool {
-        options.excluded.contains(row.cwd) || options.excluded.contains(row.project)
+    private func decision(_ row: RecoveryTarget, cancelled: Bool = false) -> SharedCore.RecoveryDecision {
+        let scope = options
+        let selected = scope.discover || targets.contains { $0.id == row.id && $0.cwd == row.cwd && $0.project == row.project }
+        return SharedCore.review(row, selected: scope.mode.sends && selected, excluded: scope.excludes(row),
+                                 cancelled: cancelled)
     }
 
     func pending(_ rows: [RecoveryTarget], skipping cancelled: Set<String> = []) -> [RecoveryTarget] {
-        guard options.mode.sends else { return [] }
-        let eligible = rows.filter { row in
-            guard row.canSend, !cancelled.contains(row.turn), !excludes(row) else { return false }
-            if options.discover { return row.desktop == true }
-            return targets.contains { $0.id == row.id && $0.cwd == row.cwd && $0.project == row.project }
-        }
+        let eligible = rows.filter { decision($0, cancelled: cancelled.contains($0.turn)) == .resume }
         return options.mode == .single ? Array(eligible.prefix(1)) : eligible
     }
 
-    func checkActivity(_ rows: [RecoveryTarget]) throws -> [RecoveryTarget] {
-        guard !rows.contains(where: { $0.state == "waiting" || $0.state == "unknown" }) else {
-            throw LaunchError(message: "有会话等待审批、输入或核对，保留桌面窗口。")
+    func checkActivity(_ rows: [RecoveryTarget]) throws {
+        var blocked = false
+        for row in rows {
+            switch decision(row) {
+            case .needsAttention:
+                throw LaunchError(message: "有会话等待审批、输入或核对，保留桌面窗口。")
+            case .running: blocked = true
+            case .skip, .resume: break
+            }
         }
-        let running = rows.filter { $0.state == "running" }
-        guard running.isEmpty || (options.discover && options.mode == .multi && options.allowInterrupt &&
-            running.allSatisfy({ !excludes($0) && !$0.sent && $0.desktop == true })) else {
-            throw LaunchError(message: "其他任务仍在运行，结束后再检查。")
-        }
-        return running
+        if blocked { throw LaunchError(message: "其他任务仍在运行，结束后再检查。") }
     }
 }
 
@@ -207,16 +241,14 @@ struct RecoveryQueue {
         limit = plan.limit
         serial = plan.options.serialDirectory
         var seen = Set<String>()
-        var counts = [String: Int]()
-        let numbered = targets.filter { seen.insert($0.id).inserted }.map { row in
-            defer { counts[row.project, default: 0] += 1 }
-            return (counts[row.project, default: 0], row)
-        }
-        rows = numbered.sorted { $0.0 < $1.0 }.map(\.1)
+        let unique = targets.filter { seen.insert($0.id).inserted }
+        rows = SharedCore.recoveryOrder(unique.map(\.project)).map { unique[$0] }
     }
     mutating func take() -> RecoveryTarget? {
-        guard active.count < limit,
-              let index = rows.firstIndex(where: { !serial || !active.values.contains($0.project) }) else { return nil }
+        guard SharedCore.canStart(busy: active.count, limit: limit, directoryBusy: false),
+              let index = rows.firstIndex(where: { row in
+            SharedCore.canStart(busy: active.count, limit: limit, directoryBusy: serial && active.values.contains(row.project))
+        }) else { return nil }
         let row = rows.remove(at: index)
         active[row.id] = row.project
         return row

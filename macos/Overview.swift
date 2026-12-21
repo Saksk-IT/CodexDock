@@ -85,12 +85,13 @@ struct QuotaPair: View {
 
 extension SkydiveQuota.Trial {
     var percentage: String {
-        !exhausted && remaining < 1 ? "<1%" : percent(remaining)
+        let hint = SharedCore.skydiveHints(self).percent
+        return hint.isEmpty ? percent(remaining) : hint
     }
 
     var estimate: String {
-        if exhausted { return "0 分钟" }
-        return remaining < 100 / 60.0 ? "不足 1 分钟" : "约 \(minutes) 分钟"
+        let hint = SharedCore.skydiveHints(self).estimate
+        return hint.isEmpty ? "约 \(minutes) 分钟" : hint
     }
 
     var resetText: String {
@@ -98,11 +99,7 @@ extension SkydiveQuota.Trial {
             let date = Date(timeIntervalSince1970: resetAt)
             return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) + " 重置"
         }
-        switch willReset {
-        case true: return "首次使用后 7 天重置"
-        case false: return "本期不再重置"
-        case nil: return "重置时间未知"
-        }
+        return SharedCore.skydiveHints(self).reset
     }
 }
 
@@ -111,25 +108,19 @@ private struct SkydiveMeter: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { tick in
-            let now = tick.date.timeIntervalSince1970
+            let message = SharedCore.skydiveStatus(quota, now: tick.date)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
                     Text("Skydive 剩余").font(.callout).fixedSize()
-                    if now >= quota.endsAt {
-                        status("试用已结束")
+                    if let message {
+                        status(message)
                     } else if let trial = quota.trial {
-                        if let reset = trial.resetAt, reset <= now {
-                            status("待刷新")
-                        } else {
-                            Text(trial.percentage).font(.callout.bold()).fixedSize()
-                            QuotaBar(value: trial.remaining)
-                            Text(trial.estimate).fixedSize()
-                        }
-                    } else {
-                        status("暂不可用")
+                        Text(trial.percentage).font(.callout.bold()).fixedSize()
+                        QuotaBar(value: trial.remaining)
+                        Text(trial.estimate).fixedSize()
                     }
                 }
-                if let trial = quota.trial, now < quota.endsAt, (trial.resetAt ?? .infinity) > now {
+                if message == nil, let trial = quota.trial {
                     HStack(spacing: 4) {
                         Text(trial.resetText)
                         Spacer(minLength: 0)
@@ -276,7 +267,7 @@ struct InstanceOverview: View {
 }
 
 extension Limits {
-    var low: Bool { (short ?? 100) <= 10 || (week ?? 100) <= 10 || allowed == false }
+    var low: Bool { SharedCore.depleted(self, rule: SwitchRule(short: 10, week: 10)) }
 }
 
 struct RecoveryHub: View {

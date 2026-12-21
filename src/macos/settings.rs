@@ -23,19 +23,7 @@ pub(super) fn endpoint(value: &str) -> Result<std::net::SocketAddr> {
             .context("代理节点未启动，请在工作台检查内核")?;
         return Ok(([127, 0, 0, 1], port).into());
     }
-    let addr = value.strip_prefix("http://").unwrap_or(value);
-    let addr = addr
-        .strip_prefix("localhost:")
-        .map(|port| format!("127.0.0.1:{port}"))
-        .unwrap_or_else(|| addr.to_string());
-    let socket: std::net::SocketAddr = addr
-        .parse()
-        .context("HTTP 代理请输入 IP:端口 或 localhost:端口，不支持密码和路径")?;
-    ensure!(
-        socket.port() != 0 && !socket.ip().is_unspecified(),
-        "代理地址或端口无效"
-    );
-    Ok(socket)
+    crate::nodes::http_address(value)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -52,21 +40,7 @@ pub(super) struct Options {
 }
 
 pub(super) fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>> {
-    let mut values = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in tags {
-        let tag = raw.trim();
-        if tag.is_empty() || tag == "降智" || !seen.insert(tag.to_lowercase()) {
-            continue;
-        }
-        ensure!(
-            tag.chars().count() <= 48 && !tag.chars().any(char::is_control),
-            "标签最多 48 个字符，不得包含控制字符"
-        );
-        ensure!(values.len() < 32, "每个实例最多 32 个标签");
-        values.push(tag.to_owned());
-    }
-    Ok(values)
+    codexdock_core::account::Format::SeparateFlag.tags(&tags)
 }
 
 impl Options {
@@ -137,7 +111,7 @@ impl Change {
             Action::SetGroup => next.group = value.into(),
             Action::AddTag | Action::RemoveTag => {
                 ensure!(
-                    !value.is_empty() && value != "降智",
+                    !value.is_empty() && value != codexdock_core::account::LOW_QUALITY_TAG,
                     "请填写普通标签，降智标记可单独设置"
                 );
                 if self.action == Action::AddTag {

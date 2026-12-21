@@ -1,6 +1,7 @@
 //! Bound each automatic send to one local failed turn. This module is also
 //! compiled by the Windows test target. Never interpret textual errors as quota.
 use anyhow::{ensure, Context, Result};
+use codexdock_core::quota::{Limits, Thresholds};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,18 +22,11 @@ pub(super) fn inspect(
         row["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) == Some(id),
         "会话已改变"
     );
-    let active = row["status"]["type"] == "active";
-    let waiting = row["status"]["activeFlags"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty());
-    ensure!(
-        active
-            || (matches!(
-                row["status"]["type"].as_str(),
-                Some("idle" | "notLoaded" | "systemError")
-            ) && !waiting),
-        "会话状态未知"
-    );
+    use codexdock_core::sessions::Snapshot;
+    let status = Snapshot::read(&row["status"]);
+    let active = status.active();
+    let waiting = Snapshot::flags(&row["status"]);
+    ensure!(active || (status.idle() && !waiting), "会话状态未知");
     ensure!(
         row["modelProvider"] == "openai"
             && row["ephemeral"] == false
@@ -47,7 +41,7 @@ pub(super) fn inspect(
             .iter()
             .all(|key| row[key].is_null())
             && (row["threadSource"].is_null() || row["threadSource"] == "user"),
-        "仅支持本地用户的 OpenAI 桌面或 CLI 会话"
+        "自动恢复仅支持本地桌面会话"
     );
     let path = Path::new(row["path"].as_str().context("缺少本地会话文件")?);
     let sessions = home.join("sessions");
@@ -69,14 +63,22 @@ pub(super) fn inspect(
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .context("缺少轮次")?;
-    let state = match turn["status"].as_str() {
-        _ if active && waiting => "waiting",
-        Some("inProgress") if active => "running",
+    use codexdock_core::recovery::{self, Turn};
+    let state = match recovery::inspect(
+        active,
+        waiting,
+        true,
+        turn["status"].as_str(),
+        turn["error"]["codexErrorInfo"].as_str(),
+        false,
+    ) {
+        Turn::Waiting => "waiting",
+        Turn::Running => "running",
+        Turn::Quota => "quota",
+        Turn::Completed => "completed",
+        Turn::Interrupted => "interrupted",
+        Turn::Failed | Turn::Cancelled => "stopped",
         _ if active => anyhow::bail!("活动轮次不明"),
-        Some("failed") if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" => "quota",
-        Some("completed") => "completed",
-        Some("interrupted") => "interrupted",
-        Some("failed" | "cancelled" | "canceled") => "stopped",
         _ => anyhow::bail!("轮次尚未结束或状态未知"),
     };
     let meta = fs::metadata(cwd)?;
@@ -99,23 +101,17 @@ pub(super) fn inspect(
     )
 }
 
-pub(super) fn same_turn(request: &Value, current: &Value) -> bool {
+fn same_turn(request: &Value, current: &Value) -> bool {
     ["id", "cwd", "project", "turn"]
         .iter()
         .all(|k| current[k].is_string() && current[k] == request[k])
-        && (request["desktop"] != true || current["desktop"] == true)
+        && request["desktop"] == true
+        && current["desktop"] == true
 }
 
 pub(super) fn verify(request: &Value, current: &Value) -> Result<()> {
     ensure!(
-        (current["state"] == "quota"
-            || (current["state"] == "interrupted"
-                && current["desktop"] == true
-                && current["paused"] == true
-                && current["ended"].is_i64()
-                && request["pausedAt"] == current["ended"]))
-            && current["sent"] == false
-            && same_turn(request, current),
+        current["state"] == "quota" && current["sent"] == false && same_turn(request, current),
         "会话已有进展、项目变化或本轮已发送，未重复续跑"
     );
     Ok(())
@@ -143,22 +139,30 @@ pub(super) fn mark(dir: &Path, stamp: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn enough(limits: &Value, request: &Value) -> bool {
-    limits["allowed"] != false
-        && ["shortReset", "weekReset"].iter().all(|key| {
-            limits[key].is_null()
-                || limits[key]
-                    .as_i64()
-                    .is_some_and(|at| at > chrono::Utc::now().timestamp())
-        })
-        && ["short", "week"].iter().all(|key| {
-            let Some(threshold) = request[key].as_f64().filter(|n| (0.0..=90.0).contains(n)) else {
-                return false;
-            };
-            limits[key]
-                .as_f64()
-                .is_some_and(|n| n > threshold && n <= 100.0)
-        })
+pub(super) fn limits(data: &Value) -> Limits {
+    Limits {
+        short: data["short"].as_f64(),
+        week: data["week"].as_f64(),
+        short_reset: data["shortReset"].as_f64(),
+        week_reset: data["weekReset"].as_f64(),
+        blocked: data["allowed"] == false,
+    }
+}
+
+pub(super) fn enough(data: &Value, request: &Value) -> bool {
+    let threshold = |key: &str| request[key].as_f64().filter(|n| (0.0..=90.0).contains(n));
+    let (Some(short), Some(week)) = (threshold("short"), threshold("week")) else {
+        return false;
+    };
+    ["shortReset", "weekReset"]
+        .iter()
+        .all(|key| data[key].is_null() || data[key].is_i64())
+        && limits(data)
+            .score(
+                Thresholds { short, week },
+                chrono::Utc::now().timestamp() as f64,
+            )
+            .is_some()
 }
 
 #[cfg(test)]
@@ -188,12 +192,17 @@ mod tests {
         fs::create_dir(home.join("sessions"))?;
         let path = home.join("sessions").join(format!("rollout-{id}.jsonl"));
         fs::write(&path, [])?;
-        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"cli","ephemeral":false,"preview":"private-message"});
+        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"vscode","originator":"Codex Desktop","ephemeral":false,"preview":"private-message"});
         let failed =
             json!({"id":"t1","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
         let good = inspect(id, &row, &failed, &home, &home)?;
         assert!(good["title"].is_null() && !good.to_string().contains("private-message"));
         verify(&good, &good)?;
+        let mut cli = row.clone();
+        cli["source"] = json!("cli");
+        let cli = inspect(id, &cli, &failed, &home, &home)?;
+        assert!(verify(&cli, &cli).is_err());
+        assert!(verify(&good, &cli).is_err());
         for patch in [
             json!({"status":{"type":"active"}}),
             json!({"parentThreadId":"other"}),

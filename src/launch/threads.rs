@@ -87,35 +87,21 @@ fn navigate(client: &impl Native, account: &Account, id: Uuid) -> Result<()> {
     Ok(())
 }
 
-// Ordered by urgency. A historical inProgress turn alone is never proof
-// that its original process is still doing work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Status {
-    Waiting,
-    Failed,
-    Running,
-    Unknown,
-    Done,
-    Stopped,
-}
+pub(crate) use codexdock_core::sessions::Status;
 impl Current {
+    pub(super) fn turn_state(&self, confirmed_empty: bool) -> codexdock_core::recovery::Turn {
+        codexdock_core::recovery::inspect(
+            self.active,
+            self.waiting,
+            self.turn.is_some(),
+            self.state.as_deref(),
+            self.error.as_deref(),
+            confirmed_empty,
+        )
+    }
+
     fn status(&self) -> Status {
-        use Status::*;
-        if self.active {
-            return if self.waiting {
-                Waiting
-            } else if self.turn.is_some() && self.state.as_deref() == Some("inProgress") {
-                Running
-            } else {
-                Unknown
-            };
-        }
-        match self.state.as_deref() {
-            Some("completed") => Done,
-            Some("interrupted" | "cancelled" | "canceled") => Stopped,
-            Some("failed") => Failed,
-            _ => Unknown,
-        }
+        self.turn_state(false).into()
     }
 }
 

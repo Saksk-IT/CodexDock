@@ -91,14 +91,15 @@ struct OverviewMetric: View {
 struct BatchProgress: View {
     let batch: RecoveryBatch
     var body: some View {
-        let entries = batch.entries
+        let counts = batch.totals
         Distribution(parts: [
-            .init("完成", batch.completed, .green),
-            .init("处理中", entries.filter { $0.phase.active && $0.phase != .waiting }.count, .accentColor),
-            .init("等待交互", entries.filter { $0.phase == .waiting }.count, .purple),
-            .init("待核对", entries.filter { $0.phase == .uncertain }.count, .orange),
-            .init("排队", entries.filter { $0.phase == .queued }.count, .secondary.opacity(0.4)),
-            .init("取消", entries.filter { $0.phase == .cancelled }.count, .secondary)
+            .init("完成", Int(counts.done), .green),
+            .init("处理中", Int(counts.sending + counts.submitted + counts.running), .accentColor),
+            .init("等待交互", Int(counts.waiting), .purple),
+            .init("失败或中断", Int(counts.failed), .red),
+            .init("待核对", Int(counts.unknown), .orange),
+            .init("排队", Int(counts.queued), .secondary.opacity(0.4)),
+            .init("取消", Int(counts.stopped), .secondary)
         ]).help(batch.summary)
     }
 }

@@ -34,14 +34,9 @@ struct RefreshPlan {
     }
 
     func due(_ item: Instance, now: Date = Date()) -> Bool {
-        let seconds = interval(item)
-        guard seconds > 0, !item.options.archived else { return false }
-        if let skipped = postponed[item.id], now.timeIntervalSince(skipped) < seconds { return false }
-        if let failure = failures[item.id] {
-            guard let retry = failure.retry else { return false }
-            if preferences.bool(forKey: "retryQuota") { return retry <= now }
-        }
-        return now.timeIntervalSince(completed[item.id] ?? .distantPast) >= seconds
+        !item.options.archived && SharedCore.refreshDue(interval: interval(item), completed: completed[item.id],
+            postponed: postponed[item.id], failure: failures[item.id],
+            automaticRetry: preferences.bool(forKey: "retryQuota"), now: now)
     }
 
     mutating func postpone(_ id: String, now: Date = Date()) {
@@ -52,10 +47,9 @@ struct RefreshPlan {
         postponed[id] = nil
         completed[id] = now
         if failed {
-            let delays = [60.0, 300, 900, 1800]
-            let previous = max(0, min(failures[id]?.count ?? 0, delays.count - 1))
-            let retry = loginRequired ? nil : now.addingTimeInterval(delays[previous])
-            failures[id] = Failure(count: previous + 1, retry: retry)
+            let count = SharedCore.nextFailure(failures[id]?.count ?? 0)
+            let retry = loginRequired ? nil : now.addingTimeInterval(SharedCore.retryDelay(count))
+            failures[id] = Failure(count: count, retry: retry)
         } else {
             guard failures.removeValue(forKey: id) != nil else { return }
         }

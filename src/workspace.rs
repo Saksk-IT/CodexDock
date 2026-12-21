@@ -836,7 +836,7 @@ pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks)
     }
     c.fill(Rect(end - 57., foot + 11.5, 1., 16.), LINE, 0.);
     c.right(end - 54., foot + 6.5, 54., "本机数据", 12, SUB, false);
-    use crate::tasks::Kind;
+    use crate::tasks::{Kind, KindLabel};
     let counts: Vec<_> = tasks.counts().collect();
     let mut right = interval_x - 13.;
     let width = ((right - l - 361.) / counts.len().max(1) as f32 - 6.).min(116.);

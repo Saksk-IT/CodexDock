@@ -1,4 +1,5 @@
 import CryptoKit
+import CodexDockCore
 import Darwin
 import Foundation
 
@@ -20,19 +21,18 @@ struct MacUpdate {
     }
 
     init(version: String, current: String, zip: Data, checksum: Data, signature: Data, key: Data) throws {
-        guard Release.valid(version), Release.valid(current),
-              version.compare(current, options: .numeric) == .orderedDescending,
-              zip.starts(with: [80, 75, 3, 4]), zip.count <= 60 * 1024 * 1024,
+        guard Release.newer(version, than: current),
+              zip.starts(with: [80, 75, 3, 4]), zip.count <= Release.maxBytes,
               signature.count == 64 else {
             throw LaunchError(message: "更新包大小、版本或签名格式无效。")
         }
         let hash = SHA256.hash(data: zip).map { String(format: "%02x", $0) }.joined()
-        let name = "CodexDock-macos-arm64-\(version).zip"
+        let name = "\(Release.target)-\(version).zip"
         guard String(data: checksum, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) == hash + "  " + name
         else { throw LaunchError(message: "更新包 SHA-256 校验未通过。") }
-        let message = "CodexDock-macos-arm64\n\(version)\n\(zip.count)\n\(hash)\n"
         let verifier = try Curve25519.Signing.PublicKey(rawRepresentation: key)
-        guard verifier.isValidSignature(signature, for: Data(message.utf8)) else {
+        guard let message = Release.message(version, size: zip.count, hash: hash),
+              verifier.isValidSignature(signature, for: message) else {
             throw LaunchError(message: "更新包发布签名无效，已停止安装。")
         }
         self.version = version
@@ -109,7 +109,7 @@ struct MacUpdate {
     }
 
     func replace(_ app: URL, current: String) throws -> URL {
-        guard Release.valid(current), version.compare(current, options: .numeric) == .orderedDescending else {
+        guard Release.newer(version, than: current) else {
             throw LaunchError(message: "已安装相同或更新版本，已停止替换。")
         }
         let fm = FileManager.default

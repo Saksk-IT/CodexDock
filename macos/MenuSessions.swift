@@ -11,8 +11,8 @@ struct SessionCounts {
         self.pid = pid
         self.date = date
         var ids = Set<String>()
-        let live = page.threads.filter { $0.status == "active" && ids.insert($0.id).inserted }
-        waiting = live.filter { $0.waiting == true }.count
+        let live = page.threads.filter { $0.isActive && ids.insert($0.id).inserted }
+        waiting = live.filter { $0.isWaiting }.count
         running = live.count - waiting
     }
 

@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod cli_transport;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -30,9 +31,13 @@ mod app;
 mod auth;
 #[cfg(windows)]
 mod codex;
-mod credits;
+#[cfg(windows)]
+use codexdock_core::credits;
+use codexdock_core::{nodes, portable};
 #[cfg(windows)]
 mod desktop;
+#[path = "launch/desktop_rpc.rs"]
+mod desktop_rpc;
 #[cfg(windows)]
 mod forms;
 #[cfg(windows)]
@@ -41,10 +46,8 @@ mod frame;
 mod launch;
 #[cfg(windows)]
 mod model;
-mod nodes;
 #[cfg(windows)]
 mod paint;
-mod portable;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
