@@ -2,7 +2,7 @@
 
 CodexDock 是一款本地多实例工作台，支持 Windows x64 和 [Apple Silicon Mac](docs/macOS.md)。你可以为不同项目分别启动 Codex 桌面版或 CLI，集中管理账号、查看额度，在切换账号后继续原来的会话。Mac 版还可以从独立实例启动 ChatGPT。
 
-[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/latest) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.10) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.16) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.15) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
@@ -10,7 +10,7 @@ CodexDock 是一款本地多实例工作台，支持 Windows x64 和 [Apple Sili
 
 无需启动 Skydive，就能查询 Plus 账号的试用额度，包括 **剩余百分比、预计可用分钟数和重置时间**。在 **实例总览** 或 **账号库** 点击 **刷新额度**，结果会显示在 5 小时和本周额度下方。开启自动刷新后，三项额度会一起更新。
 
-从 [Mac 0.5.15](docs/releases/0.5.15.md) 起，也可以从侧栏选中实例，打开 **账号与额度** 查看当前账号的 Skydive 余额。图中账号还剩 **82%**，按[本次试用规则](https://help.openai.com/en/articles/20001753-skydive-holiday-promo)提供的每周 60 分钟估算，还可使用约 **49 分钟**。
+从 [Mac 0.5.16](docs/releases/0.5.16.md) 起，也可以从侧栏选中实例，打开 **账号与额度** 查看当前账号的 Skydive 余额。图中账号还剩 **82%**，按[本次试用规则](https://help.openai.com/en/articles/20001753-skydive-holiday-promo)提供的每周 60 分钟估算，还可使用约 **49 分钟**。
 
 [![Mac 实例详情，分别显示 5 小时、本周和 Skydive 剩余额度，以及最近用量](docs/images/macos-quota.png)](docs/images/macos-quota.png)
 
@@ -34,7 +34,7 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 
 手动换号前请保存工作。确认后若退出超时，工作台会强制关闭该实例的桌面版和关联的 Skydive。**账号与额度 → 授权** 支持内置登录页和系统浏览器。可在「本机资料」复制密码和动态验证码。资料以明文保存在当前 Mac 用户的应用数据目录，只有手动迁移旧资料时才会请求钥匙串。
 
-请从[发布页](https://github.com/Saksk-IT/CodexDock/releases/latest)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
+请从[Mac 发布页](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.16)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
 
 ## Windows 特色功能
 
@@ -47,7 +47,7 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 
 ## Windows 首次运行
 
-1. 在 [Windows 正式版](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.10) 的 **Assets** 中下载 `CodexDock-windows-x86_64-版本号.exe`，放进本机可写目录，双击启动。
+1. 在 [Windows 正式版](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.15) 的 **Assets** 中下载 `CodexDock-windows-x86_64-版本号.exe`，放进本机可写目录，双击启动。
 2. 在「账号库」中添加自己的账号。在「工作台」点击「新建实例」，绑定账号后选择「启动实例」。
 3. 先确认实例可以正常工作，再按需开启任务栏监控、自动恢复或代理。关闭主窗口会收起到托盘，退出时请选择「彻底退出」。
 
@@ -59,6 +59,7 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 | --- | --- |
 | 并行开发 | 给不同项目创建独立实例，分别保留运行环境、账号与登录状态 |
 | 查看用量 | 在工作台或任务栏查看五小时和每周额度、消耗趋势及会话状态 |
+| Skydive 试用额度 | 在账号库或实例总览查看 Plus 账号的剩余百分比、预计分钟数和重置时间，点击该行的刷新图标即可更新 |
 | 管理账号 | 批量导入、验证和测试，按降智标记或标签筛选，按 5 小时额度重置倒计时排序，回看历史回复 |
 | 处理任务中断 | 先开启提醒，再按需启用单会话或跨项目恢复，查看等待原因与恢复日志 |
 | 选择网络 | 按账号或实例分配代理，按需安装独立的 Mihomo 内核 |

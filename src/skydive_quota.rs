@@ -9,6 +9,9 @@ use std::{fs, io::Read, path::Path, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
+mod windows_proxy;
+
 const URL: &str = "https://chatgpt.com/backend-api/wham/usage?source=skydive";
 const MAX_BYTES: u64 = 512 * 1024;
 
@@ -114,6 +117,18 @@ fn fetch(token: &str, account: &str, proxy: Option<&str>) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+fn read_profile(
+    home: &Path,
+    query: &Query,
+    request: impl FnOnce(&str, &str) -> Option<Value>,
+    now: impl FnOnce() -> i64,
+) -> Option<Trial> {
+    let bytes = login_bytes(home)?;
+    let token = access_token(&bytes, query)?;
+    let response = request(token, query.account())?;
+    query.parse(&response, now())
+}
+
 pub(crate) async fn read(
     home: &Path,
     plan: &str,
@@ -123,15 +138,24 @@ pub(crate) async fn read(
 ) -> Option<Trial> {
     let query = Query::new(plan, user, account, Utc::now().timestamp())?;
     let home = home.to_owned();
-    let job = tokio::task::spawn_blocking(move || {
-        let bytes = login_bytes(&home)?;
-        let token = access_token(&bytes, &query)?;
-        let response = fetch(token, query.account(), proxy.as_deref())?;
-        query.parse(&response, Utc::now().timestamp())
-    });
-    tokio::time::timeout(Duration::from_secs(7), job)
+    let job = async move {
+        // Include system proxy discovery in the same deadline. A slow lookup
+        // must not start a new request after the account job has finished.
+        #[cfg(windows)]
+        let proxy = windows_proxy::resolve(proxy).await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            read_profile(
+                &home,
+                &query,
+                |token, account| fetch(token, account, proxy.as_deref()),
+                || Utc::now().timestamp(),
+            )
+        })
         .await
         .ok()?
+    };
+    tokio::time::timeout(Duration::from_secs(7), job)
+        .await
         .ok()?
 }
 

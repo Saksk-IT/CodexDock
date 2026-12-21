@@ -60,7 +60,24 @@ function Get-DockLocalTag([string]$Version) {
     Invoke-DockGit tag -l "v$Version"
 }
 
-function New-DockVersion([string]$Requested,[switch]$MacOnly) {
+function Test-DockWindowsOnly([string]$Commit) {
+    $body = @(Invoke-DockGit log -1 --format=%B $Commit)
+    if ($body -cnotcontains '[windows-only]') { return $false }
+    if ($body -cnotcontains '[skip ci]') { throw '仅发布 Windows 的提交缺少跳过 CI 的标记' }
+    return $true
+}
+
+function Get-DockMacUpgradeBase([string]$Version) {
+    # A Windows-only tag has a Windows index but no Mac updater to test from.
+    while (Test-DockWindowsOnly "v$Version") {
+        $prior = (Invoke-DockGit show "v$Version^:Cargo.toml" | Select-String '^version = "(\d+\.\d+\.\d+)"$').Matches.Groups[1].Value
+        if (!$prior -or [version]$prior -ge [version]$Version) { throw '无法确定 Mac 上一版' }
+        $Version = $prior
+    }
+    return $Version
+}
+
+function New-DockVersion([string]$Requested,[switch]$MacOnly,[switch]$WindowsOnly) {
     $old = Get-DockVersion
     $current = [version]$old
     # A previous attempt may have stopped after preparing a version but before signing.
@@ -95,6 +112,8 @@ function New-DockVersion([string]$Requested,[switch]$MacOnly) {
         Assert-DockPublic $notes
     } elseif ($MacOnly) {
         throw "请先在 $path 写明本次仅发布 Mac 安装包"
+    } elseif ($WindowsOnly) {
+        throw "请先在 $path 写明本次仅发布 Windows 安装包"
     } else {
         $range = if (Get-DockLocalTag $old) { "v$old..HEAD" } else { 'HEAD' }
         $lines = @(Invoke-DockGit log --no-merges --format=%s -40 $range |
@@ -113,6 +132,7 @@ function New-DockVersion([string]$Requested,[switch]$MacOnly) {
     Assert-DockPatch @('--cached')
     $extra = @()
     if ($MacOnly) { $extra = @('-m','[skip ci]') }
+    if ($WindowsOnly) { $extra = @('-m','[windows-only]','-m','[skip ci]') }
     Invoke-DockGit -c user.name=Codex -c user.email=codex@localhost commit -m "chore: prepare v$Requested" @extra -- @newFiles | Out-Host
 }
 
@@ -135,6 +155,10 @@ function Read-DockReceipt([string]$Directory, [switch]$MacOnly) {
     $toml = Invoke-DockGit show "$($record.commit):Cargo.toml"
     if ($toml -cnotcontains ('version = "'+$record.version+'"')) { throw '发布记录与源码版本不同' }
     if ([bool]$record.macOnly -ne [bool]$MacOnly) { throw '请核对发布记录与 -MacOnly 参数' }
+    if ([bool]$record.windowsOnly -ne (Test-DockWindowsOnly $record.commit) -or
+        ($record.windowsOnly -and ($MacOnly -or $record.dualPlatform -or $record.macSigned -or $record.macDigests))) {
+        throw 'Windows 发布范围与版本提交或存档不符'
+    }
     if ($MacOnly) {
         if (!$record.built -or !$record.macDigests -or ($record.local -and !$record.macSigned) -or
             (Invoke-DockGit log -1 --format=%B $record.commit) -cnotcontains '[skip ci]') {
@@ -171,6 +195,7 @@ function Assert-DockBinary($Binary, [string]$Version) {
 function New-DockPackage {
     $sha = Invoke-DockGit rev-parse HEAD
     Assert-DockMain $sha
+    $onlyWindows = Test-DockWindowsOnly $sha
     $version = Get-DockVersion
     $directory = Join-Path (Get-DockReleaseRoot) "versions/$version"
     if (Test-Path -LiteralPath "$directory/release.json") { throw "已有 v$version 的记录，请用 -Retry" }
@@ -186,7 +211,8 @@ function New-DockPackage {
     Assert-DockMain $sha
     Invoke-DockCargo run --locked --example publish '--' publish $directory $sha
     $record = [pscustomobject]@{ version=$version; commit=$sha; previous=$prior; local=$false
-        pushed=$false; published=$false; verified=$false; upgraded=$false; dualPlatform=$true; macDigests=$null; macSigned=$true }
+        pushed=$false; published=$false; verified=$false; upgraded=$false; windowsOnly=$onlyWindows
+        dualPlatform=(!$onlyWindows); macDigests=$null; macSigned=(!$onlyWindows) }
     Test-DockPackage $directory $version $sha
     $exe = Get-DockAssets $directory $version | Where-Object Name -like '*.exe'
     if ($exe.Digest -ne "sha256:$((Get-FileHash -LiteralPath $binary.FullName).Hash)") { throw '已签名产物与构建不一致' }

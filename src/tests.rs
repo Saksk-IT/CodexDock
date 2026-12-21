@@ -666,6 +666,7 @@ fn native_window_and_controls() {
             }
         }
         a.verify_proxies(snapshot);
+        a.verify_skydive(snapshot);
         snapshot(&mut a, "work");
         a.act(("options", 0));
         snapshot(&mut a, "instance-options");

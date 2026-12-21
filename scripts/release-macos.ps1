@@ -8,6 +8,7 @@ function New-DockMacPackage([string]$Requested) {
         New-DockVersion $Requested -MacOnly
         $v = Get-DockVersion
         $sha = Invoke-DockGit rev-parse HEAD
+        if (Test-DockWindowsOnly $sha) { throw '已准备的版本仅限 Windows 发布' }
         if ((Invoke-DockGit log -1 --format=%B $sha) -cnotcontains '[skip ci]') {
             throw '请在待发布的最后一次提交中单独写一行 [skip ci]，以免触发远程构建'
         }

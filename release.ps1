@@ -4,10 +4,12 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [switch]$LocalOnly,
     [switch]$MacOnly,
+    [switch]$WindowsOnly,
     [switch]$Retry,
     [string]$Package
 )
 . "$PSScriptRoot/scripts/release-common.ps1"
+if ($MacOnly -and $WindowsOnly) { throw '-MacOnly 和 -WindowsOnly 不能同时使用' }
 if ($Package) {
     if (!$Retry -or $Version) { throw '请用 -Retry -Package <签名包目录> 单独指定已签名版本' }
     $Package = (Resolve-Path -LiteralPath $Package).Path
@@ -36,6 +38,7 @@ try {
             $Package = Join-Path (Get-DockReleaseRoot) "versions/$Version"
         }
         $record = Read-DockReceipt $Package
+        if ($WindowsOnly -and !$record.windowsOnly) { throw '发布记录与 -WindowsOnly 不符' }
         if ($Version -and $record.version -cne $Version) { throw '请求版本与存档不符' }
         if (!$record.local) { Publish-DockLocal $Package $record }
         Write-Host "复用已签名的 v$($record.version)  $($record.commit)"
@@ -49,7 +52,10 @@ try {
             $temporary = 'codex/release-' + [guid]::NewGuid().ToString('N').Substring(0,8)
             Invoke-DockGit switch -c $temporary
         }
-        $mainRoot = Merge-DockMain -Prepare { New-DockVersion $Version }
+        $mainRoot = Merge-DockMain -Prepare {
+            New-DockVersion $Version -WindowsOnly:$WindowsOnly
+            if ((Test-DockWindowsOnly HEAD) -ne [bool]$WindowsOnly) { throw '请核对已准备版本的 -WindowsOnly 参数' }
+        }
         if ($temporary) { Invoke-DockGit branch -d -- $temporary | Out-Host }
         Set-Location -LiteralPath $mainRoot
         . "$mainRoot/scripts/release-common.ps1"
