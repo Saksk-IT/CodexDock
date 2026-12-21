@@ -148,6 +148,8 @@ cargo test --locked --target aarch64-apple-darwin
 bash scripts/build-macos.sh
 ```
 
+构建脚本会先编译 [Rust 共享核心](../crates/core/src/lib.rs)，再把本机静态库链接到 SwiftUI 程序，Rust 辅助程序直接依赖同一个库。界面测试也使用同一份头文件和当前工作区编译出的库。调整桥接接口后需同时重建安装包和测试程序。
+
 脚本从 `Cargo.toml` 读取版本，在 `dist/` 生成同版本的 DMG、ZIP 和各自的 SHA-256 校验文件。它会运行[解压后验收](../scripts/test-macos.sh)，核对两个 Mach-O 的架构和签名，在临时目录中用模拟客户端检查双实例、授权、会话、批量导入和导出权限。脚本还会只读挂载 DMG，对比两份应用中的可执行文件，并从磁盘映像启动自检。Rust 测试使用本地临时应用验证 LaunchServices 双实例分发。全程无须真实账号。
 
 默认构建生成可直接上传 GitHub Release 的 ad hoc 签名包。GitHub 上传无需 Developer ID 或公证。若要提供经 Apple 公证的版本，在持有 Developer ID Application 证书的 Mac 上设置 `MACOS_SIGN_IDENTITY` 和已配置的钥匙串公证配置名 `MACOS_NOTARY_PROFILE`，运行 `bash scripts/build-macos.sh --distribution`。脚本启用强化运行时和安全时间戳，验收后提交 Apple 公证、装订票据并运行 Gatekeeper 检查。指定该模式后任一步失败都会中止。上传流程见[版本发布](版本发布.md)。
