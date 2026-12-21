@@ -125,6 +125,13 @@ struct AccountView: View {
                         QuotaMeter(label: "本周剩余", value: account?.limits?.week, reset: account?.limits?.weekReset)
                     }
                     if let info = account {
+                        if let skydive = info.skydive {
+                            Divider()
+                            SkydiveMeter(quota: skydive)
+                                #if LAYOUT_TEST
+                                .background(SidebarProbe(key: "account-skydive"))
+                                #endif
+                        }
                         HStack {
                             Text("更新于 \(Date(timeIntervalSince1970: info.updated).formatted())")
                             Spacer()

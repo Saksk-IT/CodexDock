@@ -12,7 +12,8 @@ struct SidebarProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> TransparentView { TransparentView(frame: .zero) }
     func updateNSView(_ view: TransparentView, context: Context) {
         if key == "activities" { LayoutTest.activitiesRow = view }
-        if key == "window-title" { LayoutTest.toolbarTitle = view }
+        if key == "account-skydive" { LayoutTest.accountSkydive = view }
+        if key == "toolbar-progress" { LayoutTest.toolbarProgress = view }
         if key == "archived-menu" { LayoutTest.archivedMenu = view }
         if key == "remove-cancel" { LayoutTest.removeCancel = view }
         if key == "remove-confirm" { LayoutTest.removeConfirm = view }
@@ -44,7 +45,8 @@ enum LayoutTest {
     }
     static var frames = [String: CGRect]()
     static weak var activitiesRow: NSView?
-    static weak var toolbarTitle: NSView?
+    static weak var accountSkydive: NSView?
+    static weak var toolbarProgress: NSView?
     static weak var archivedMenu: NSView?
     static weak var removeCancel: NSView?
     static weak var removeConfirm: NSView?
@@ -705,6 +707,8 @@ enum LayoutTest {
         let file = URL(fileURLWithPath: item.home).appendingPathComponent("fixture-only")
         let marker = Data(UUID().uuidString.utf8)
         try marker.write(to: file)
+        // An inactive SwiftUI host can expose only the sheet's AX group.
+        if !NSApp.isActive { try await reopenWorkspace() }
         for action in ["remove-cancel","remove-confirm"] {
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
@@ -946,10 +950,8 @@ enum LayoutTest {
                 }
                 try await Task.sleep(for: .milliseconds(300))
                 guard var view = window.contentView, let divider = frames["divider"],
-                      let title = toolbarTitle, title.window === window,
-                      title.convert(title.bounds, to: nil).minX > divider.maxX,
-                      title.bounds.width > 48, window.titleVisibility == .hidden else {
-                    throw LaunchError(message: "窗口标题跨栏或仍有系统标题 \(width) \(page)")
+                      window.toolbar?.isVisible == true, window.titleVisibility == .hidden else {
+                    throw LaunchError(message: "工具栏未显示或仍有系统标题 \(width) \(page)")
                 }
                 while let parent = view.superview { view = parent }
                 try capture(view, page: "\(page)-\(width)")
@@ -970,6 +972,13 @@ enum LayoutTest {
                           abs(refresh.midY - create.midY) <= 1, abs(refresh.height - create.height) <= 2,
                           refresh.maxX + 5 <= create.minX, abs(create.maxX - CGFloat(width) + 24) <= 2
                     else { throw LaunchError(message: "实例总览按钮未对齐 \(width) \(frames)") }
+                }
+                if page == "account" {
+                    guard let meter = accountSkydive, meter.window === window, meter.bounds.height > 20,
+                          meter.bounds.width > 230, meter.convert(meter.bounds, to: nil).minX > divider.maxX,
+                          meter.convert(meter.bounds, to: nil).maxX < CGFloat(width) else {
+                        throw LaunchError(message: "账号与额度页未完整显示 Skydive 余额和重置时间 \(width)")
+                    }
                 }
                 if page == "paths" { try verifyPaths() }
             }
@@ -996,6 +1005,18 @@ enum LayoutTest {
         try fm.copyItem(at: root.appendingPathComponent("macos-recovery.py"), to: helper)
         if mode == .single { try Data().write(to: home.appendingPathComponent("single-mode")) }
         workspace.state = try Runtime.read()
+        let suite = "io.github.saksk-it.CodexDock.refresh." + UUID().uuidString
+        guard let prefs = UserDefaults(suiteName: suite), let unit = workspace.active.first else {
+            throw LaunchError(message: "无法初始化刷新测试")
+        }
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(300, forKey: "liveSeconds")
+        workspace.refresh = RefreshPlan(preferences: prefs)
+        let now = Date().timeIntervalSince1970
+        let trial = SkydiveQuota.Trial(remaining: 82, exhausted: false, minutes: 49, resetAt: now + 3600, willReset: true)
+        workspace.setInfo(Account(email: "original@example.invalid", plan: "plus", workspace: nil, updated: now,
+            limits: nil, warning: nil, message: nil, reply: nil, loginKey: "original", userId: "original",
+            skydive: SkydiveQuota(endsAt: now + 86400, trial: trial)), for: unit)
         let rows = ["one", "two"].map { key in
             let path = home.appendingPathComponent(key).path
             return RecoveryTarget(id: key, cwd: path, project: path, turn: "turn-" + key, state: "quota", sent: false, desktop: true)
@@ -1015,6 +1036,11 @@ enum LayoutTest {
               !exists("verified-idle"), !exists("original-closed"), !exists("swapped"), !exists("start-desktop") else {
             throw LaunchError(message: "其他项目运行时未保留原窗口")
         }
+        guard workspace.accounts["unit"]?.skydive?.trial?.remaining == 82,
+              workspace.accounts["original"]?.skydive?.trial?.remaining == 82, workspace.refresh.due(unit) else {
+            throw LaunchError(message: "桌面检查覆盖了 Skydive 余额或推迟了完整刷新")
+        }
+        prefs.set(0, forKey: "liveSeconds")
         try fm.removeItem(at: busy)
         workspace.scheduleRecovery("unit")
         for _ in 0..<220 {
@@ -1050,6 +1076,8 @@ enum LayoutTest {
             try await Task.sleep(for: .milliseconds(100))
         }
         let stored = try RecoveryBatch.read("unit")
+        guard workspace.accounts["unit"]?.loginKey == "spare", workspace.accounts["unit"]?.skydive?.trial == nil
+        else { throw LaunchError(message: "换号后仍显示原账号的 Skydive 余额") }
         guard let batch = stored.first, batch.completed == expectedCount, batch.entries.count == expectedCount,
               batch.switched, batch.result != nil,
               batch.entries.allSatisfy({ $0.steps?.map(\.phase) == [.checking, .sent, .accepted, .running, .done] }),
@@ -1193,7 +1221,52 @@ enum LayoutTest {
         try await panel(BindingSheet(workspace: workspace, unit: live), page: "switch-flagged", size: size)
     }
 
-    static func run(_ workspace: Workspace) async {
+    // Closing the scene cancels its SwiftUI tasks. Run the test once at app scope.
+    private static var started = false
+    static func start(_ workspace: Workspace, openWindow: OpenWindowAction) {
+        guard !started else { return }
+        started = true
+        Task { await run(workspace, openWindow: openWindow) }
+    }
+
+    static func reopenWorkspace() async throws {
+        let app = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
+        guard app.processIdentifier == getpid() else { throw LaunchError(message: "重复启动了工作台进程") }
+    }
+
+    static func verifyBackground(_ workspace: Workspace, openWindow: OpenWindowAction) async throws {
+        let home = try testHome()
+        let helper = home.appendingPathComponent("simulate-recovery.py")
+        let menu = UserDefaults.standard.bool(forKey: "showMenuBar")
+        try await Task.sleep(for: .milliseconds(350))
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width >= 800 }),
+              NSApp.delegate?.applicationShouldTerminateAfterLastWindowClosed?(NSApp) == false else {
+            throw LaunchError(message: "关闭最后一个窗口会退出应用")
+        }
+        window.performClose(nil)
+        try FileManager.default.copyItem(at: home.deletingLastPathComponent().appendingPathComponent("macos-recovery.py"), to: helper)
+        defer { try? FileManager.default.removeItem(at: helper) }
+        for _ in 0..<100 where workspace.accounts["spare"] == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard !window.isVisible, workspace.accounts["spare"]?.limits?.week == 100 else {
+            throw LaunchError(message: "关闭工作台后未继续定时刷新额度")
+        }
+        if menu {
+            openWindow(id: "workspace")
+            NSApp.activate()
+        } else {
+            try await reopenWorkspace()
+        }
+        try await Task.sleep(for: .milliseconds(550))
+        guard NSApp.windows.filter({ $0.isVisible && $0.frame.width >= 800 }).count == 1,
+              workspace.accounts["spare"]?.loginKey == "spare" else {
+            throw LaunchError(message: "重新打开工作台后窗口或账号状态异常")
+        }
+        print("PASS background quota refresh and reopen, menu bar \(menu)")
+    }
+
+    static func run(_ workspace: Workspace, openWindow: OpenWindowAction) async {
         do {
             guard !Updates.version.isEmpty,
                   let url = Bundle.main.url(forResource: "CodexDock", withExtension: "icns"),
@@ -1201,6 +1274,11 @@ enum LayoutTest {
                 throw LaunchError(message: "无法读取安装包版本或图标")
             }
             NSApp.applicationIconImage = icon
+            if CommandLine.arguments.contains("--test-background") {
+                try await verifyBackground(workspace, openWindow: openWindow)
+                NSApp.terminate(nil)
+                return
+            }
             if CommandLine.arguments.contains("--test-recovery") {
                 try await verifyDesktopBeforeSending(CommandLine.arguments.contains("--single") ? .single : .multi)
                 exit(0)
@@ -1324,6 +1402,10 @@ enum LayoutTest {
             }
             while let parent = content.superview { content = parent }
             try capture(content, page: "restart")
+            guard let spinner = toolbarProgress, spinner.window === window, spinner.bounds.width >= 24,
+                  spinner.convert(spinner.bounds, to: nil).minX > window.frame.width - 180 else {
+                throw LaunchError(message: "进度指示器未靠右或左侧空间不足")
+            }
             workspace.busy = false
             workspace.desktopProgress[a.id] = nil
             for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),

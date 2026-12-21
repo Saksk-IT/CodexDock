@@ -32,4 +32,12 @@ plutil -insert CFBundlePackageType -string APPL "$plist"
 xcrun swiftc -warnings-as-errors -target arm64-apple-macosx14.0 tests/fixtures/macos-window.swift -o "$client/Contents/MacOS/WindowTest"
 codesign --force --sign - --timestamp=none "$client"
 cp tests/fixtures/macos-recovery.py "$host/"
+if [[ $# == 0 || "${1:-}" == --test-background ]]; then
+    for menu in YES NO; do
+        "$contents/MacOS/CodexDock" -showMenuBar "$menu" -poolSeconds 30 -liveSeconds 0 \
+            --test-background YES | tee "$host/background.log"
+        grep -q '^PASS background' "$host/background.log"
+    done
+    if [[ $# != 0 ]]; then exit 0; fi
+fi
 CODEXDOCK_TEST_PACKAGE="$PWD/$archive" "$contents/MacOS/CodexDock" "$@"

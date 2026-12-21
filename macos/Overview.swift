@@ -103,7 +103,7 @@ extension SkydiveQuota.Trial {
     }
 }
 
-private struct SkydiveMeter: View {
+struct SkydiveMeter: View {
     let quota: SkydiveQuota
 
     var body: some View {

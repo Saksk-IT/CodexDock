@@ -437,8 +437,13 @@ final class Workspace: ObservableObject {
     private var cancelled = Set<String>()
 
     init() {
-        #if !LAYOUT_TEST
-        timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+        #if LAYOUT_TEST
+        guard CommandLine.arguments.contains("--test-background") else { return }
+        let interval = 1.0
+        #else
+        let interval = 30.0
+        #endif
+        timer = Timer.publish(every: interval, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
                 for id in self.recoveryTasks.keys { self.showRecoveryProgress(id) }
@@ -448,7 +453,6 @@ final class Workspace: ObservableObject {
                 self.run()
                 if !(self.refresh.enabled || self.menuTracking) { Updates.shared.check(automatic: true) }
             }
-        #endif
     }
 
     private var controls: [String: JobControl] = [:]

@@ -146,6 +146,12 @@ impl Client {
     }
 }
 
+pub(super) fn attach_skydive(account: &mut Value, trial: Option<skydive::Trial>) {
+    if account["plan"].as_str().is_some_and(skydive::for_plus) {
+        account["skydive"] = json!({"endsAt":skydive::ENDS_AT, "trial":trial});
+    }
+}
+
 pub(super) fn format_limits(raw: &Value) -> Result<Value> {
     let Report {
         quota: q,
@@ -381,9 +387,7 @@ pub(super) fn run(
                 true,
             )
             .await;
-        if skydive::for_plus(plan) {
-            result["skydive"] = json!({"endsAt":skydive::ENDS_AT, "trial":trial});
-        }
+        attach_skydive(&mut result, trial);
         if let Some(usage) = usage {
             let daily: Vec<Value> = rpc::daily(&usage)
                 .into_iter()
