@@ -410,6 +410,15 @@ async fn resume(
                 started = true;
                 report("accepted")?;
             }
+            Some("item.started")
+                if started
+                    && matches!(
+                        msg["item"]["type"].as_str(),
+                        Some("request_user_input" | "approval_request")
+                    ) =>
+            {
+                report("waiting")?
+            }
             Some("turn.started" | "item.started" | "item.completed") if started => {
                 report("running")?
             }

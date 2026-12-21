@@ -89,13 +89,12 @@ pub(super) fn inspect(
     let key = format!("{:?}", meta.created()?);
     let stamp = format!("{:x}", Sha256::digest(format!("{id}:{turn_id}")));
     let sent = home.join(".dock-recovery").join(&stamp).try_exists()?;
-    let title = row["name"]
-        .as_str()
-        .or_else(|| row["preview"].as_str())
-        .unwrap_or("未命名会话");
+    // A preview can contain the first user message. Recovery history is
+    // separate from the opt-in reply archive, so keep only an explicit name.
+    let title = row["name"].as_str().filter(|s| !s.trim().is_empty());
     Ok(
         json!({"id":id,"cwd":cwd,"project":key,"turn":stamp,"state":state,"sent":sent,
-        "desktop": row["source"]=="vscode", "title":title.chars().take(140).collect::<String>(),
+        "desktop": row["source"]=="vscode", "title":title.map(|s| s.chars().take(140).collect::<String>()),
         "ended":turn["completedAt"].as_i64(), "updated":row["updatedAt"].as_i64()}),
     )
 }
@@ -146,6 +145,12 @@ pub(super) fn mark(dir: &Path, stamp: &str) -> Result<()> {
 
 pub(super) fn enough(limits: &Value, request: &Value) -> bool {
     limits["allowed"] != false
+        && ["shortReset", "weekReset"].iter().all(|key| {
+            limits[key].is_null()
+                || limits[key]
+                    .as_i64()
+                    .is_some_and(|at| at > chrono::Utc::now().timestamp())
+        })
         && ["short", "week"].iter().all(|key| {
             let Some(threshold) = request[key].as_f64().filter(|n| (0.0..=90.0).contains(n)) else {
                 return false;
@@ -167,6 +172,7 @@ mod tests {
             json!({"short":5,"week":90}),
             json!({"short":80,"week":10}),
             json!({"short":45,"week":88,"allowed":false}),
+            json!({"short":45,"week":88,"shortReset":1}),
         ] {
             assert!(!enough(&value, &req));
         }
@@ -182,10 +188,11 @@ mod tests {
         fs::create_dir(home.join("sessions"))?;
         let path = home.join("sessions").join(format!("rollout-{id}.jsonl"));
         fs::write(&path, [])?;
-        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"cli","ephemeral":false});
+        let row = json!({"id":id,"path":path,"cwd":home,"status":{"type":"notLoaded"},"modelProvider":"openai","source":"cli","ephemeral":false,"preview":"private-message"});
         let failed =
             json!({"id":"t1","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
         let good = inspect(id, &row, &failed, &home, &home)?;
+        assert!(good["title"].is_null() && !good.to_string().contains("private-message"));
         verify(&good, &good)?;
         for patch in [
             json!({"status":{"type":"active"}}),

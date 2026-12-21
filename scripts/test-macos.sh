@@ -364,7 +364,7 @@ with start(rows[2],"pause-turn",allowInterrupt=True) as running:
     assert running.wait(timeout=8) == 0 and json.loads(running.stdout.read())["state"] == "interrupted"
 with start(rows[0]) as one, start(rows[1]) as two:
     for job in [one,two]:
-        for phase in ["sent","accepted","running"]:
+        for phase in ["sent","accepted","running","waiting","running"]:
             assert select.select([job.stdout],[],[],6)[0]
             assert json.loads(job.stdout.readline()) == {"phase":phase}
     assert query("threads",{})["threads"] and query("turns",{"id":rows[0]["id"]})["turns"]

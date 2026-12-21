@@ -30,6 +30,8 @@ if sys.argv[1] == "exec":
         print(json.dumps({"type":"thread.started", "thread_id":sys.argv[-2]}))
         print(json.dumps({"type":"turn.started"}), flush=True)
         if os.getenv("FIXTURE_GATE"):
+            print(json.dumps({"type":"item.started","item":{"type":"request_user_input","text":"private-field"}}), flush=True)
+            print(json.dumps({"type":"item.completed","item":{"type":"request_user_input"}}), flush=True)
             for _ in range(400):
                 if os.path.exists(os.environ["FIXTURE_GATE"]):
                     break
