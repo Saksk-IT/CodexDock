@@ -31,3 +31,4 @@ void cd_recovery_order(uintptr_t *projects, uintptr_t count);
 const char *cd_default_prompt(void);
 uintptr_t cd_prompt_limit(void);
 bool cd_model_allowed(const uint8_t *utf8, uintptr_t length);
+bool cd_record_mark(bool previous, bool flagged, bool explicit_mark);

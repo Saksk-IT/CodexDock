@@ -5,8 +5,10 @@ import SwiftUI
 enum QualityMark {
     static func key(_ id: String) -> String { "quality.mark." + id }
 
-    static func record(_ account: Instance, now: Date = Date(), preferences: UserDefaults = .standard) {
-        guard account.isAccount == true else { return }
+    // A missing previous state means the user pressed a rating button explicitly.
+    static func record(_ account: Instance, previous: Bool? = nil, now: Date = Date(), preferences: UserDefaults = .standard) {
+        guard account.isAccount == true,
+              SharedCore.recordMark(previous: previous, flagged: account.options.flagged) else { return }
         preferences.set(["flagged": account.options.flagged, "date": now], forKey: key(account.id))
     }
 

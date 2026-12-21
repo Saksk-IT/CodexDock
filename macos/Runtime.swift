@@ -611,9 +611,8 @@ final class Workspace: ObservableObject {
                 }
                 if arguments.first == "save-account" {
                     let saved = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let item = library.first(where: { $0.id == saved }),
-                       (prior[saved]?.options.flagged ?? false) != item.options.flagged {
-                        QualityMark.record(item)
+                    if let item = library.first(where: { $0.id == saved }) {
+                        QualityMark.record(item, previous: prior[saved]?.options.flagged ?? false)
                     }
                     selection = "library"
                     notice = "账号已保存，可在账号库中授权或绑定实例。"

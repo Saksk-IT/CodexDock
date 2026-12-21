@@ -1,6 +1,11 @@
 //! Extracted from jlcodes99/cockpit-tools d62beb4, CC BY-NC-SA 4.0.
 //! models/codex.rs, codex_account_storage_locks.rs, codex_account_index.rs and codex_account_import.rs.
 //! Visibility and the destination record type are adapted for CodexDock.
+
+use serde_json::Value;
+
+pub const EMAIL: &[&str] = &["email", "account_email", "accountEmail"];
+
 fn normalize_optional_ref(value: Option<&str>) -> Option<String> {
     value.and_then(|raw| {
         let trimmed = raw.trim();
@@ -38,11 +43,11 @@ fn read_json_string_array(value: &serde_json::Value, keys: &[&str]) -> Option<Ve
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct CodexPortableAccountMetadata {
     #[serde(default)]
-    tags: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
     #[serde(default)]
-    account_name: Option<String>,
+    pub account_name: Option<String>,
     #[serde(default)]
-    account_structure: Option<String>,
+    pub account_structure: Option<String>,
     #[serde(default)]
     pub group_name: Option<String>,
 }
@@ -68,32 +73,23 @@ impl CodexPortableAccountMetadata {
     }
 }
 
-#[derive(Default)]
-pub struct PortableRecord {
-    pub tags: Option<Vec<String>>,
-    pub account_name: Option<String>,
-    pub account_structure: Option<String>,
+/// Keep a single object intact. The adapter must still check its own
+/// envelope version and record limit before accepting any accounts.
+pub enum Document {
+    Rows(Vec<Value>),
+    Single(Value),
 }
 
-/// 把导出文件里的标签/账号名/账号结构写回账号，返回是否发生变更。
-pub fn apply_portable_account_metadata(
-    account: &mut PortableRecord,
-    metadata: &CodexPortableAccountMetadata,
-) -> bool {
-    let mut changed = false;
-    if let Some(tags) = metadata.tags.as_ref() {
-        account.tags = Some(tags.clone());
-        changed = true;
+pub fn decode(raw: &str) -> Option<Document> {
+    let text = raw.trim_start_matches('\u{feff}').trim_start();
+    match serde_json::from_str(text) {
+        Ok(Value::Array(items)) => Some(Document::Rows(items)),
+        Ok(value) => Some(Document::Single(value)),
+        Err(_) => parse_line_delimited_json_values(text)
+            .ok()
+            .flatten()
+            .map(Document::Rows),
     }
-    if let Some(account_name) = metadata.account_name.as_ref() {
-        account.account_name = Some(account_name.clone());
-        changed = true;
-    }
-    if let Some(account_structure) = metadata.account_structure.as_ref() {
-        account.account_structure = Some(account_structure.clone());
-        changed = true;
-    }
-    changed
 }
 
 pub fn parse_line_delimited_json_values(
@@ -219,4 +215,29 @@ pub fn extract_codex_tokens_from_value(
     }
 
     None
+}
+
+#[test]
+fn decodes_arrays_objects_and_jsonl_without_flattening_versioned_backups() {
+    let rows = [
+        "{\"email\":\"a@example.invalid\"}",
+        "{\"accountEmail\":\"b@example.invalid\"}",
+    ];
+    for source in [format!("[{}]", rows.join(",")), rows.join("\r\n\r\n")] {
+        let Some(Document::Rows(list)) = decode(&format!("\u{feff} {source} ")) else {
+            panic!()
+        };
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            read_json_string(&list[1], EMAIL).as_deref(),
+            Some("b@example.invalid")
+        );
+    }
+    let Some(Document::Single(obj)) = decode(r#"{"version":9,"accounts":[]}"#) else {
+        panic!()
+    };
+    assert_eq!(obj["version"], 9);
+    for suffix in ["false", "{", "[]"] {
+        assert!(decode(&format!("{}\n{suffix}", rows[0])).is_none());
+    }
 }

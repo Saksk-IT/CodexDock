@@ -59,6 +59,10 @@ enum SharedCore {
         cd_can_wake(observation(limits), flagged, now)
     }
 
+    static func recordMark(previous: Bool?, flagged: Bool) -> Bool {
+        cd_record_mark(previous ?? flagged, flagged, previous == nil)
+    }
+
     static let defaultPrompt = String(cString: cd_default_prompt())
     static let promptLimit = Int(cd_prompt_limit())
 

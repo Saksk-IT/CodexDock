@@ -263,10 +263,11 @@ impl App {
         let a = &mut self.data.accounts[k];
         let marked = !a.low_quality();
         let mut contact = a.contact.clone();
+        use codexdock_core::account::LOW_QUALITY_TAG;
         if marked {
-            contact.tags.push("降智".into());
+            contact.tags.push(LOW_QUALITY_TAG.into());
         } else {
-            contact.tags.retain(|s| s != "降智");
+            contact.tags.retain(|s| s != LOW_QUALITY_TAG);
         }
         a.edit_contact(contact);
         self.commit()?;

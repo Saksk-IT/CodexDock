@@ -128,3 +128,9 @@ pub unsafe extern "C" fn cd_model_allowed(utf8: *const u8, length: usize) -> boo
     let bytes = unsafe { std::slice::from_raw_parts(utf8, length) };
     std::str::from_utf8(bytes).is_ok_and(crate::task::restricted_model)
 }
+
+#[no_mangle]
+pub extern "C" fn cd_record_mark(previous: bool, flagged: bool, explicit: bool) -> bool {
+    use crate::account::{Format, MarkTime};
+    Format::SeparateFlag.mark_time(previous, flagged, explicit) == MarkTime::Stamp
+}

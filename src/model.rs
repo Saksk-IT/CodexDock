@@ -1,6 +1,7 @@
 use crate::upstream::{CodexQuota, InstanceLaunchMode, InstanceProfile};
 use anyhow::{ensure, Context, Result};
 use chrono::{Local, NaiveDate};
+use codexdock_core::account::{self, Format::TaggedContact, MarkTime};
 use codexdock_core::quota::{self, Fit, Limits, Thresholds, WakeBlock};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -124,35 +125,13 @@ pub struct Contact {
 }
 impl Contact {
     pub fn clean(&mut self) -> Result<()> {
-        self.email = self.email.trim().to_owned();
-        let (local, host) = self.email.split_once('@').context("请输入有效的账号邮箱")?;
-        ensure!(
-            !local.is_empty()
-                && !host.starts_with('.')
-                && !host.ends_with('.')
-                && host.contains('.')
-                && self.email.len() <= 254
-                && !self.email.contains("----")
-                && !host.contains('@')
-                && !self
-                    .email
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control()),
-            "请只输入账号邮箱，不要输入密码或验证码"
-        );
+        self.email = TaggedContact.email(&self.email)?;
         self.until = self.until.trim().replace('/', "-");
         ensure!(
             self.until.is_empty() || NaiveDate::parse_from_str(&self.until, "%Y-%m-%d").is_ok(),
             "有效期请使用 YYYY-MM-DD 或留空"
         );
-        self.tags = self
-            .tags
-            .iter()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        self.tags.retain(|tag| seen.insert(tag.clone()));
+        self.tags = TaggedContact.tags(&self.tags)?;
         Ok(())
     }
 }
@@ -220,14 +199,16 @@ impl Account {
         self.login_dir = Some(format!("accounts/{}", self.id));
     }
     pub fn low_quality(&self) -> bool {
-        self.contact.tags.iter().any(|s| s == "降智")
+        account::flagged(&self.contact.tags)
     }
     pub fn edit_contact(&mut self, contact: Contact) {
         let was_marked = self.low_quality();
         self.contact = contact;
         let marked = self.low_quality();
-        if marked != was_marked {
-            self.low_quality_at = marked.then(now);
+        match TaggedContact.mark_time(was_marked, marked, false) {
+            MarkTime::Keep => {}
+            MarkTime::Clear => self.low_quality_at = None,
+            MarkTime::Stamp => self.low_quality_at = Some(now()),
         }
     }
     /// Remaining percentage and reset time of one window. The 5-hour window

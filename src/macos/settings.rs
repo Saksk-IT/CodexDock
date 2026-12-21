@@ -52,21 +52,7 @@ pub(super) struct Options {
 }
 
 pub(super) fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>> {
-    let mut values = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in tags {
-        let tag = raw.trim();
-        if tag.is_empty() || tag == "降智" || !seen.insert(tag.to_lowercase()) {
-            continue;
-        }
-        ensure!(
-            tag.chars().count() <= 48 && !tag.chars().any(char::is_control),
-            "标签最多 48 个字符，不得包含控制字符"
-        );
-        ensure!(values.len() < 32, "每个实例最多 32 个标签");
-        values.push(tag.to_owned());
-    }
-    Ok(values)
+    codexdock_core::account::Format::SeparateFlag.tags(&tags)
 }
 
 impl Options {
@@ -137,7 +123,7 @@ impl Change {
             Action::SetGroup => next.group = value.into(),
             Action::AddTag | Action::RemoveTag => {
                 ensure!(
-                    !value.is_empty() && value != "降智",
+                    !value.is_empty() && value != codexdock_core::account::LOW_QUALITY_TAG,
                     "请填写普通标签，降智标记可单独设置"
                 );
                 if self.action == Action::AddTag {

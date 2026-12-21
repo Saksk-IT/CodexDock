@@ -205,6 +205,7 @@ enum LayoutTest {
         let owner = state!.library[0], spare = state!.library[1]
         QualityMark.record(owner, now: oldMark, preferences: prefs)
         QualityMark.record(owner, now: clock, preferences: prefs)
+        QualityMark.record(owner, previous: owner.options.flagged, now: clock.addingTimeInterval(120), preferences: prefs)
         let event = Activity(name: spare.name, title: "账号测智", message: "完成", accountID: owner.id)
         guard QualityMark.date(owner, preferences: prefs) == clock, QualityMark.date(spare, preferences: prefs) == nil,
               QualityMark.label(clock, now: clock).hasPrefix("今天 "),
