@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
+use codexdock_core::catalog;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
@@ -384,34 +385,26 @@ fn find_existing(
     candidates: &[usize],
     expected: &Workspace,
 ) -> Option<usize> {
-    let mut no_org = None;
-    let mut legacy = None;
-    for &i in candidates {
-        let current = &accounts[i].workspace;
-        if current == expected {
-            return Some(i);
-        }
-        if expected.account_id.is_some()
-            && current.account_id == expected.account_id
-            && current.organization_id.is_none()
-        {
-            no_org.get_or_insert(i);
-        }
-        if current == &Workspace::default() {
-            legacy = Some(i);
-        }
-    }
-    if expected != &Workspace::default() {
-        no_org.or(legacy)
-    } else if candidates.len() == 1 {
-        candidates.first().copied()
-    } else {
-        None
-    }
+    catalog::resolve(
+        candidates.iter().filter_map(|&i| {
+            accounts[i]
+                .workspace
+                .evidence(expected)
+                .map(|kind| (i, kind))
+        }),
+        |_| true,
+    )
 }
 
 fn merge_contact(cur: &mut Contact, contact: Contact) -> bool {
-    let mut changed = false;
+    let mut changed = catalog::merge_labels(
+        &mut cur.group,
+        &mut cur.note,
+        &mut cur.tags,
+        &contact.group,
+        &contact.note,
+        &contact.tags,
+    );
     macro_rules! merge {
         ($($field:ident),+) => {$(
             if !contact.$field.is_empty() && cur.$field != contact.$field {
@@ -420,7 +413,7 @@ fn merge_contact(cur: &mut Contact, contact: Contact) -> bool {
             }
         )+};
     }
-    merge!(alias, tags, structure, note, group, plan, until);
+    merge!(alias, structure, plan, until);
     changed
 }
 

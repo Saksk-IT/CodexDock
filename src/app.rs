@@ -44,7 +44,7 @@ impl LibraryFilter {
         self.tag.is_empty() || a.contact.tags.contains(&self.tag)
     }
     pub fn matches_quality(&self, a: &Account) -> bool {
-        self.low_quality.is_none_or(|low| low == a.low_quality())
+        codexdock_core::catalog::matches_quality(a.low_quality(), self.low_quality)
     }
 }
 
@@ -937,7 +937,17 @@ impl App {
         self.show_test_results() || changed
     }
     pub fn visible_accounts(&self) -> Vec<usize> {
+        use codexdock_core::catalog::{Row, Scope};
         let owner = self.data.identity_owners();
+        let scope = match (self.page, self.filter.group) {
+            (3, _) => Scope::Free,
+            (4, _) => Scope::All,
+            (_, 1) => Scope::Bound,
+            (_, 2) => Scope::Free,
+            (_, 3) => Scope::Pending,
+            (_, 5) => Scope::Expiring,
+            _ => Scope::All,
+        };
         self.data
             .accounts
             .iter()
@@ -945,16 +955,21 @@ impl App {
             .filter(|(_, a)| {
                 self.page != 1 || (self.filter.matches_tag(a) && self.filter.matches_quality(a))
             })
-            .filter(|(k, a)| match self.page {
-                3 => owner(*k).is_none() && a.active(),
-                4 => a.active(),
-                _ => match self.filter.group {
-                    1 => self.data.owner(*k).is_some(),
-                    2 => owner(*k).is_none() && a.active(),
-                    3 => !a.active(),
-                    5 => a.expiring(),
-                    _ => true,
-                },
+            .filter(|(k, a)| {
+                // A workspace can be unbound but share an identity with a bound one.
+                let bound = match scope {
+                    Scope::Bound => self.data.owner(*k).is_some(),
+                    Scope::Free => owner(*k).is_some(),
+                    _ => false,
+                };
+                (self.page != 4 || a.active())
+                    && scope.matches(Row {
+                        bound,
+                        ready: a.active(),
+                        pending: !a.active(),
+                        expiring: scope == Scope::Expiring && a.expiring(),
+                        ..Row::default()
+                    })
             })
             .map(|(k, _)| k)
             .collect()

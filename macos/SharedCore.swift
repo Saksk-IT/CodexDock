@@ -50,6 +50,10 @@ enum SharedCore {
         cd_depleted(observation(limits), thresholds(rule))
     }
 
+    static func lowAlert(_ limits: Limits, threshold: Int) -> Bool {
+        cd_low_alert(observation(limits), Double(threshold))
+    }
+
     static func score(_ limits: Limits, rule: SwitchRule, now: Double) -> Double? {
         let score = cd_score(observation(limits), thresholds(rule), now)
         return score.isFinite ? score : nil

@@ -1071,6 +1071,19 @@ enum LayoutTest {
         let reset = candidate("reset", "等待刷新", 99, 99, reset: -1)
         let threshold = candidate("threshold", "周额度偏低", 100, 10)
         let unauthorized = candidate("missing", "未登录", 100, 100, login: false)
+        guard let low = workspace.accounts[threshold.id]?.limits,
+              SharedCore.lowAlert(low, threshold: 10), !SharedCore.lowAlert(low, threshold: 0),
+              SharedCore.bindingIssue(flagged, busy: false) == nil,
+              !SharedCore.recoveryAvailable(flagged, relatedFlag: false, busy: false),
+              !SharedCore.recoveryAvailable(first, relatedFlag: true, busy: false),
+              SharedCore.recoveryAvailable(first, relatedFlag: false, busy: false),
+              !SharedCore.recoveryAvailable(snapshot.library[1], relatedFlag: false, busy: false),
+              LibraryScope(status: 3).matches(threshold, info: workspace.accounts[threshold.id], failed: false),
+              LibraryScope(quality: 1, status: 2).matches(flagged, info: workspace.accounts[flagged.id], failed: false),
+              !LibraryScope(quality: 2).matches(flagged, info: nil, failed: false),
+              LibraryScope(status: 5).matches(unauthorized, info: nil, failed: false)
+        else { throw LaunchError(message: "账号绑定、自动选择或筛选不一致") }
+        print("PASS shared catalog selection, low quota threshold and automatic binding guards")
         workspace.state?.library = [linked, spare, flagged, next, old, spent, reset, threshold, first, unauthorized]
         let rows = workspace.choices(for: live, rule: SwitchRule(), now: Date())
         let fit = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.fit) })

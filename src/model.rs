@@ -132,12 +132,8 @@ impl Contact {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
-#[serde(default)]
-pub struct Workspace {
-    pub account_id: Option<String>,
-    pub organization_id: Option<String>,
-}
+pub use codexdock_core::catalog::Workspace;
+use codexdock_core::catalog::{Access as BindingAccess, Availability};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -300,15 +296,24 @@ impl Account {
     pub fn recommendation_order(&self, other: &Self) -> std::cmp::Ordering {
         self.limits().compare(other.limits())
     }
+    fn availability(&self, assigned: bool) -> Availability {
+        Availability {
+            assigned,
+            authorized: self.active(),
+            flagged: self.low_quality(),
+            ..Default::default()
+        }
+    }
     pub fn eligible(&self, rule: &Rule) -> bool {
-        self.active()
+        let status = self.availability(false);
+        status.access(true) == BindingAccess::Available
             && (self.contact.until.is_empty()
                 || self.contact.until >= Local::now().format("%Y-%m-%d").to_string())
             && self.limits().classify(
                 rule.thresholds(),
                 now() as f64,
                 self.updated as f64,
-                self.low_quality(),
+                status.flagged,
                 false,
             ) == Fit::Ready
     }
@@ -762,11 +767,13 @@ impl Model {
         );
         let id = if let Some(k) = k {
             let account = self.accounts.get(k).context("找不到账号")?;
-            ensure!(account.active(), "请先完成账号验证");
-            ensure!(
-                self.identity_owner(k).is_none_or(|owner| owner == i),
-                "此账号已由其他实例独占"
-            );
+            let assigned =
+                account.active() && self.identity_owner(k).is_some_and(|owner| owner != i);
+            match account.availability(assigned).access(false) {
+                BindingAccess::Available => {}
+                BindingAccess::Assigned => anyhow::bail!("此账号已由其他实例独占"),
+                _ => anyhow::bail!("请先完成账号验证"),
+            }
             Some(account.id.clone())
         } else {
             None

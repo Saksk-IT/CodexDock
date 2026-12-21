@@ -80,21 +80,9 @@ struct LibraryScope: Equatable {
 
     func matches(_ item: Instance, info: Account?, failed: Bool) -> Bool {
         let options = item.options
-        if options.archived != (status == 4) { return false }
         if let group, group != options.group { return false }
         if let tag, !options.tags.contains(tag) { return false }
-        if quality == 1 && !options.flagged || quality == 2 && options.flagged { return false }
-        switch status {
-        case 1: return item.pid != nil
-        case 2: return item.pid == nil && item.ownerId == nil && info?.limits != nil
-        case 3: return info?.limits?.low == true
-        case 5: return !item.hasLogin && info == nil
-        case 6: return failed
-        case 7: return options.favorite
-        case 8: return item.ownerId != nil
-        case 9: return item.ownerId == nil
-        default: return true
-        }
+        return SharedCore.matches(item, info: info, failed: failed, scope: self)
     }
 }
 

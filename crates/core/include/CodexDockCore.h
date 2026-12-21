@@ -41,3 +41,6 @@ typedef struct { uintptr_t offset, length; bool html, found; } CDDrawingRange;
 CDDrawingRange cd_drawing(const uint8_t *utf8, uintptr_t length);
 
 #include "Scheduling.h"
+
+bool cd_low_alert(CDLimits, double percent);
+#include "Workflows.h"

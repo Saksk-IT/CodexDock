@@ -24,10 +24,7 @@ struct SwitchChoice: Identifiable {
 
     private static func classify(_ item: Instance, _ info: Account?, _ busy: Bool, _ issue: Bool,
                                  _ rule: SwitchRule, _ now: Double) -> (Fit, String) {
-        if item.options.archived { return (.unavailable, "已归档") }
-        if item.ownerId != nil { return (.unavailable, "已绑定") }
-        if busy { return (.unavailable, "任务中") }
-        guard item.isAccount == true, item.hasLogin, item.binding != nil else { return (.unavailable, "待授权") }
+        if let issue = SharedCore.bindingIssue(item, busy: busy) { return (.unavailable, issue) }
         return SharedCore.classify(info, rule: rule, now: now, flagged: item.options.flagged,
                                    warning: issue || info?.warning != nil)
     }

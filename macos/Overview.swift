@@ -196,7 +196,7 @@ struct InstanceOverview: View {
 }
 
 extension Limits {
-    var low: Bool { (short ?? 100) <= 10 || (week ?? 100) <= 10 || allowed == false }
+    var low: Bool { SharedCore.depleted(self, rule: SwitchRule(short: 10, week: 10)) }
 }
 
 struct RecoveryHub: View {

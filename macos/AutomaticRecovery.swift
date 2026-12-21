@@ -46,8 +46,8 @@ extension Workspace {
     }
 
     private func availableForRecovery(_ item: Instance) -> Bool {
-        !item.options.archived && !item.options.flagged && related(item)?.options.flagged != true &&
-        item.hasLogin && !occupied(item) && loginWindows[item.id] == nil
+        SharedCore.recoveryAvailable(item, relatedFlag: related(item)?.options.flagged == true,
+                                     busy: occupied(item) || loginWindows[item.id] != nil)
     }
 
     private func readForRecovery(_ id: String) async throws -> Account {
@@ -68,7 +68,7 @@ extension Workspace {
         for choice in ordered {
             let other = choice.item
             guard (plan.options.automaticPool || plan.backups.contains(other.id)),
-                  other.pid == nil, other.ownerId == nil, other.binding != nil, availableForRecovery(other) else { continue }
+                  other.pid == nil, other.binding != nil, availableForRecovery(other) else { continue }
             try Task.checkCancellation()
             jobs[other.id] = "检查备用账号"
             defer { jobs[other.id] = nil }

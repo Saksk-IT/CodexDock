@@ -977,9 +977,8 @@ final class Workspace: ObservableObject {
 
     private func checkLowQuota(_ item: Instance, info: Account) {
         guard let limits = info.limits else { return }
-        let remaining = min(limits.short ?? 100, limits.week ?? 100)
         let threshold = UserDefaults.standard.integer(forKey: "lowQuotaThreshold")
-        if threshold == 0 || remaining > Double(threshold) {
+        if !SharedCore.lowAlert(limits, threshold: threshold) {
             low.remove(item.id)
             return
         }

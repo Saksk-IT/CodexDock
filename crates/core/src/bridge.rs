@@ -202,3 +202,5 @@ pub extern "C" fn cd_record_mark(previous: bool, flagged: bool, explicit: bool) 
 }
 
 mod scheduling;
+
+mod workflows;
