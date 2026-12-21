@@ -6,6 +6,7 @@ use anyhow::{bail, ensure, Context, Result};
 use codexdock_core::{
     quota::{Report, WakeBlock},
     recovery::{self, Progress},
+    rpc::{self, Redemption, Request, ResponsePolicy},
     task,
 };
 use serde_json::{json, Value};
@@ -35,17 +36,15 @@ impl Client {
             _child: child,
             seq: 0,
         };
-        client.call("initialize", json!({
-            "clientInfo":{"name":"codexdock","title":"CodexDock","version":env!("CARGO_PKG_VERSION")},
-            "capabilities":{"experimentalApi":true,"requestAttestation":false}
-        })).await?;
-        client.send(json!({"method":"initialized"})).await?;
+        client
+            .call(Request::initialize(env!("CARGO_PKG_VERSION")))
+            .await?;
+        client.send(rpc::initialized()).await?;
         Ok(client)
     }
 
     async fn send(&mut self, msg: Value) -> Result<()> {
-        let mut buf = serde_json::to_vec(&msg)?;
-        buf.push(b'\n');
+        let buf = rpc::line(&msg)?;
         self.input.write_all(&buf).await?;
         Ok(())
     }
@@ -70,9 +69,7 @@ impl Client {
 
     async fn login(&mut self) -> Result<()> {
         use std::io::Write;
-        let started = self
-            .call("account/login/start", json!({"type":"chatgpt"}))
-            .await?;
+        let started = self.call(Request::login()).await?;
         let key = started["loginId"].as_str().context("登录会话创建失败")?;
         Uuid::parse_str(key).context("无效授权会话")?;
         let url = started["authUrl"].as_str().context("未收到授权地址")?;
@@ -96,32 +93,29 @@ impl Client {
         }
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.seq += 1;
-        self.send(json!({"id":self.seq,"method":method,"params":params}))
-            .await?;
+    async fn call(&mut self, request: Request) -> Result<Value> {
+        let method = request.method;
+        let message = request.message(&mut self.seq);
+        self.send(message).await?;
         loop {
-            let mut msg = self.receive().await?;
-            if msg["id"] != self.seq || msg.get("method").is_some() {
-                continue;
+            let msg = self.receive().await?;
+            if let Some(result) = rpc::response(msg, self.seq, ResponsePolicy::RequireResult) {
+                return result.map_err(|_| {
+                    anyhow::anyhow!("Codex 请求失败（{method}），请检查登录、代理和 CLI 版本")
+                });
             }
-            ensure!(
-                msg.get("error").is_none() && msg.get("result").is_some(),
-                "Codex 请求失败（{method}），请检查登录、代理和 CLI 版本"
-            );
-            return Ok(msg["result"].take());
         }
     }
 
     async fn sessions(&mut self, cursor: Option<&str>) -> Result<Value> {
         let result = self
-            .call(
+            .call(Request::new(
                 "thread/list",
                 json!({
                     "limit":50,"archived":false,"cursor":cursor,"sortKey":"updated_at",
                     "sourceKinds":["cli","vscode","appServer"],"modelProviders":[]
                 }),
-            )
+            ))
             .await?;
         let threads: Vec<_> = result["data"]
             .as_array()
@@ -135,7 +129,10 @@ impl Client {
 
     async fn thread(&mut self, id: Uuid) -> Result<Value> {
         let data = self
-            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .call(Request::new(
+                "thread/read",
+                json!({"threadId":id,"includeTurns":false}),
+            ))
             .await?;
         let row = &data["thread"];
         ensure!(
@@ -146,9 +143,9 @@ impl Client {
     }
 
     async fn turns(&mut self, id: Uuid, cursor: Option<&str>) -> Result<Value> {
-        let response = self.call("thread/turns/list",json!({
+        let response = self.call(Request::new("thread/turns/list",json!({
             "threadId":id,"itemsView":"full","limit":8,"sortDirection":"desc","cursor":cursor
-        })).await?;
+        }))).await?;
         let mut rows = vec![];
         for turn in response["data"].as_array().context("未收到会话轮次")? {
             let mut messages = vec![];
@@ -182,14 +179,12 @@ impl Client {
     }
 
     async fn limits(&mut self) -> Result<Value> {
-        let limits = self.call("account/rateLimits/read", Value::Null).await?;
+        let limits = self.call(Request::limits()).await?;
         format_limits(&limits)
     }
 
     async fn account(&mut self) -> Result<Value> {
-        let who = self
-            .call("account/read", json!({"refreshToken":false}))
-            .await?;
+        let who = self.call(Request::account(false)).await?;
         let account = &who["account"];
         ensure!(
             account["type"] == "chatgpt",
@@ -530,18 +525,13 @@ pub(super) fn run(
             }
             if action == "redeem" {
                 let key = Uuid::parse_str(input["key"].as_str().context("缺少操作编号")?)?;
-                let used = client
-                    .call(
-                        "account/rateLimitResetCredit/consume",
-                        json!({"idempotencyKey":key}),
-                    )
-                    .await?;
-                account["message"] = json!(match used["outcome"].as_str() {
-                    Some("reset") => "已使用重置卡",
-                    Some("nothingToReset") => "当前无需重置",
-                    Some("noCredit") => "没有可用重置卡",
-                    Some("alreadyRedeemed") => "此次重置已处理",
-                    _ => bail!("未确认重置结果，请先刷新后核对"),
+                let used = client.call(Request::redeem(&key.to_string())).await?;
+                account["message"] = json!(match rpc::redemption(&used) {
+                    Some(Redemption::Reset) => "已使用重置卡",
+                    Some(Redemption::NothingToReset) => "当前无需重置",
+                    Some(Redemption::NoCredit) => "没有可用重置卡",
+                    Some(Redemption::AlreadyRedeemed) => "此次重置已处理",
+                    None => bail!("未确认重置结果，请先刷新后核对"),
                 });
             }
             Ok(account)
@@ -571,14 +561,13 @@ pub(super) fn run(
                 }
             }
         }
-        if let Ok(Ok(usage)) = timeout(
-            Duration::from_secs(7),
-            client.call("account/usage/read", json!({})),
-        )
-        .await
+        if let Ok(Ok(usage)) = timeout(Duration::from_secs(7), client.call(Request::usage())).await
         {
-            let daily: Vec<Value> = usage["dailyUsageBuckets"].as_array().into_iter().flatten()
-                .filter_map(|d| Some(json!({"date":d["startDate"].as_str()?.get(..10)?,"tokens":d["tokens"].as_u64()?}))).collect();
+            let daily: Vec<Value> = rpc::daily(&usage)
+                .into_iter()
+                .flatten()
+                .map(|(date, tokens)| json!({"date":date,"tokens":tokens}))
+                .collect();
             result["daily"] = json!(daily);
         }
         if let Ok(Some(proof)) = super::transfer::binding(home) {

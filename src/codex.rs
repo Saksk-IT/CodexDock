@@ -6,9 +6,12 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use codexdock_core::{
     quota::Report,
     recovery::{self, Progress},
+    rpc::{self, Redemption, Request, ResponsePolicy},
     task,
 };
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -138,14 +141,14 @@ impl Client {
             lines,
             seq: 0,
         };
-        c.call("initialize",json!({"clientInfo":{"name":"codexdock","title":"CodexDock","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requestAttestation":false}})).await?;
-        c.send(json!({"method":"initialized"})).await?;
+        c.call(Request::initialize(env!("CARGO_PKG_VERSION")))
+            .await?;
+        c.send(rpc::initialized()).await?;
         Ok(c)
     }
     async fn send(&mut self, request: Value) -> Result<()> {
         let writer = self.child.stdin.as_mut().context("Codex 连接已关闭")?;
-        let mut encoded = serde_json::to_vec(&request)?;
-        encoded.push(10);
+        let encoded = rpc::line(&request)?;
         writer.write_all(&encoded).await?;
         writer.flush().await?;
         Ok(())
@@ -154,24 +157,24 @@ impl Client {
         let line = self.lines.next_line().await?.context("Codex 已关闭连接")?;
         serde_json::from_str(&line).context("Codex 本地协议格式不兼容")
     }
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.seq += 1;
-        self.send(json!({"method":method,"id":self.seq,"params":params}))
-            .await?;
+    async fn call(&mut self, request: Request) -> Result<Value> {
+        let method = request.method;
+        let message = request.message(&mut self.seq);
+        self.send(message).await?;
         timeout(Duration::from_secs(22), async {
             loop {
-                let response = self.recv().await?;
-                if response["id"] != self.seq {
-                    continue;
+                let message = self.recv().await?;
+                if let Some(result) =
+                    rpc::response(message, self.seq, ResponsePolicy::AllowMissingResult)
+                {
+                    return result.map_err(|err| {
+                        request_error(
+                            method,
+                            err["message"].as_str().unwrap_or_default(),
+                            self.proxy.is_some(),
+                        )
+                    });
                 }
-                if let Some(err) = response.get("error") {
-                    return Err(request_error(
-                        method,
-                        err["message"].as_str().unwrap_or_default(),
-                        self.proxy.is_some(),
-                    ));
-                }
-                return Ok(response["result"].clone());
             }
         })
         .await
@@ -281,9 +284,7 @@ async fn sync(
     let local = matches!(job, Job::Local);
     let refresh =
         !matches!(job, Job::Login | Job::Local) && crate::transfer::refresh_due(&account, root)?;
-    let response = cli
-        .call("account/read", json!({"refreshToken":refresh}))
-        .await?;
+    let response = cli.call(Request::account(refresh)).await?;
     let user = &response["account"];
     if user.is_null() {
         bail!("尚未登录，请在浏览器中授权")
@@ -346,22 +347,17 @@ async fn sync(
     let mut note = "已刷新账号".to_owned();
     let mut reply = None;
     if let Job::Redeem(key) = job {
-        let r = cli
-            .call(
-                "account/rateLimitResetCredit/consume",
-                json!({"idempotencyKey":key}),
-            )
-            .await?;
-        note = match r["outcome"].as_str() {
-            Some("reset") => "已使用重置卡",
-            Some("nothingToReset") => "当前无需重置",
-            Some("noCredit") => "无可用重置卡",
-            Some("alreadyRedeemed") => "此次重置已处理",
-            _ => bail!("未确认重置结果，请刷新后再检查"),
+        let r = cli.call(Request::redeem(key)).await?;
+        note = match rpc::redemption(&r) {
+            Some(Redemption::Reset) => "已使用重置卡",
+            Some(Redemption::NothingToReset) => "当前无需重置",
+            Some(Redemption::NoCredit) => "无可用重置卡",
+            Some(Redemption::AlreadyRedeemed) => "此次重置已处理",
+            None => bail!("未确认重置结果，请刷新后再检查"),
         }
         .into();
     }
-    let limits = cli.call("account/rateLimits/read", Value::Null).await?;
+    let limits = cli.call(Request::limits()).await?;
     merge_limits(&mut account, &limits)?;
     if let Job::Message {
         label,
@@ -400,26 +396,15 @@ async fn sync(
         .await?;
         reply = Some((label.clone(), output));
         note = format!("{label}已完成");
-        if let Ok(r) = cli.call("account/rateLimits/read", Value::Null).await {
+        if let Ok(r) = cli.call(Request::limits()).await {
             let _ = merge_limits(&mut account, &r);
         }
     }
     if !matches!(job, Job::Verify) {
-        if let Ok(Ok(v)) = timeout(
-            Duration::from_secs(7),
-            cli.call("account/usage/read", json!({})),
-        )
-        .await
-        {
-            if let Some(rows) = v["dailyUsageBuckets"].as_array() {
+        if let Ok(Ok(v)) = timeout(Duration::from_secs(7), cli.call(Request::usage())).await {
+            if let Some(rows) = rpc::daily(&v) {
                 account.daily = rows
-                    .iter()
-                    .filter_map(|r| {
-                        Some((
-                            r["startDate"].as_str()?.get(..10)?.to_owned(),
-                            r["tokens"].as_u64()?,
-                        ))
-                    })
+                    .map(|(date, tokens)| (date.to_owned(), tokens))
                     .collect();
             }
         }
@@ -715,12 +700,12 @@ mod tests {
         let check =
             std::net::TcpListener::bind(("127.0.0.1", 1455)).expect("OAuth port is occupied");
         drop(check);
-        let result = client
-            .call("account/login/start", json!({"type":"chatgpt"}))
-            .await
-            .unwrap();
+        let result = client.call(Request::login()).await.unwrap();
         let _ = client
-            .call("account/login/cancel", json!({"loginId":result["loginId"]}))
+            .call(Request::new(
+                "account/login/cancel",
+                json!({"loginId":result["loginId"]}),
+            ))
             .await;
         let _ = client.child.kill().await;
         auth::verify_cli_link(result["authUrl"].as_str().unwrap());
@@ -786,7 +771,7 @@ mod tests {
         let mut client = Client::open(&cli().unwrap(), &root.0, lease.endpoint())
             .await
             .unwrap();
-        let request = client.call("account/rateLimits/read", Value::Null);
+        let request = client.call(Request::limits());
         let seen = async {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -812,10 +797,7 @@ mod tests {
     async fn isolated_cli() {
         let tmp = env::temp_dir().join(crate::model::new_id());
         let mut c = Client::open(&cli().unwrap(), &tmp, None).await.unwrap();
-        let r = c
-            .call("account/read", json!({"refreshToken":false}))
-            .await
-            .unwrap();
+        let r = c.call(Request::account(false)).await.unwrap();
         assert!(r["account"].is_null());
         let _ = c.child.kill().await;
         let _ = std::fs::remove_dir_all(tmp);

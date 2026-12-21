@@ -6,6 +6,7 @@ pub mod nodes;
 pub mod portable;
 pub mod quota;
 pub mod recovery;
+pub mod rpc;
 pub mod task;
 pub mod upstream;
 

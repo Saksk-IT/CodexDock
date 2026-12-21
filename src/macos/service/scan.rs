@@ -1,6 +1,6 @@
 //! Automatic recovery reads only local thread metadata and the last turn.
 //! Only a positively acknowledged pause in this batch can resume a stopped turn.
-use super::{login_key, Client};
+use super::{login_key, Client, Request};
 use crate::macos::{automatic, recovery, storage, switch, transfer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -30,13 +30,16 @@ impl Client {
         home: &Path,
     ) -> Result<(Value, Value)> {
         let data = self
-            .call("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .call(Request::new(
+                "thread/read",
+                json!({"threadId":id,"includeTurns":false}),
+            ))
             .await?;
         let latest = self
-            .call(
+            .call(Request::new(
                 "thread/turns/list",
                 json!({"threadId":id,"itemsView":"notLoaded","limit":1,"sortDirection":"desc"}),
-            )
+            ))
             .await?;
         let turn = &latest["data"][0];
         let mut row = automatic::inspect(id, &data["thread"], turn, cwd, home)?;
@@ -154,8 +157,11 @@ impl Client {
             "任务或登录状态已变化，保留原窗口"
         );
         let start = chrono::Utc::now().timestamp();
-        self.call("turn/interrupt", json!({"threadId":id,"turnId":turn}))
-            .await?;
+        self.call(Request::new(
+            "turn/interrupt",
+            json!({"threadId":id,"turnId":turn}),
+        ))
+        .await?;
         for _ in 0..12 {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let (row, _) = self.watch(id, cwd, home).await?;
