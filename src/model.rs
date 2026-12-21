@@ -42,6 +42,18 @@ pub struct TestRow {
 }
 
 impl TestBatch {
+    pub fn summary(&self) -> codexdock_core::task::TestSummary {
+        let mut summary = codexdock_core::task::TestSummary::default();
+        for row in &self.rows {
+            if let Some(outcome) = &row.outcome {
+                summary.record(outcome.is_ok(), outcome.is_err(), false);
+            } else {
+                summary.pending += 1;
+            }
+        }
+        summary
+    }
+
     // Action 0 belongs to the prompt. Account positions can change while testing.
     pub fn account_index(&self, model: &Model, action: usize) -> Option<usize> {
         let row = self.rows.get(action.checked_sub(1)?)?;

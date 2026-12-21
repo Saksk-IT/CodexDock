@@ -215,3 +215,41 @@ fn platform_reply_bounds_do_not_truncate_silently_at_the_pipe_limit() {
     assert!(Output::Bounded.finish(true, b"").is_err());
     assert!(Output::Bounded.finish(false, b"partial").is_err());
 }
+
+/// Reports are built from the original run's rows, never from today's
+/// library order. Old archives can retain a row without a saved reply.
+/// Keep flags independent (e.g. an old failed row can still have text).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct TestSummary {
+    pub pending: usize,
+    pub replies: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+}
+
+impl TestSummary {
+    pub fn record(&mut self, reply: bool, failed: bool, cancelled: bool) {
+        self.replies += usize::from(reply);
+        self.failed += usize::from(failed);
+        self.cancelled += usize::from(cancelled);
+    }
+
+    pub fn active(self) -> bool {
+        self.pending != 0
+    }
+}
+
+#[test]
+fn result_totals_keep_partial_and_cancelled_rows_distinct() {
+    let mut stats = TestSummary {
+        pending: 1,
+        ..Default::default()
+    };
+    stats.record(false, false, false);
+    stats.record(false, false, true);
+    stats.record(false, true, false);
+    stats.record(true, false, false);
+    assert!(stats.active());
+    assert_eq!((stats.replies, stats.failed, stats.cancelled), (1, 1, 1));
+}

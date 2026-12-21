@@ -159,3 +159,16 @@ pub extern "C" fn cd_close_step(step: u32, interrupted_after_switch: bool) -> Cl
         recheck: close == OnClose::Recheck,
     }
 }
+
+use crate::task::TestSummary;
+
+#[no_mangle]
+pub extern "C" fn cd_record_result(
+    mut summary: TestSummary,
+    reply: bool,
+    failed: bool,
+    cancelled: bool,
+) -> TestSummary {
+    summary.record(reply, failed, cancelled);
+    summary
+}

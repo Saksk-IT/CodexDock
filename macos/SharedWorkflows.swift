@@ -104,3 +104,14 @@ extension RecoveryBatch {
         entries.reduce(CDBatchProgress()) { cd_count_step($0, $1.phase.delivery) }
     }
 }
+
+extension SharedCore {
+    static func testSummary(_ events: [Activity], pending: Int) -> CDTestSummary {
+        var totals = CDTestSummary()
+        totals.pending = UInt(pending)
+        for event in events {
+            totals = cd_record_result(totals, event.reply != nil, event.failed, event.wasCancelled == true)
+        }
+        return totals
+    }
+}

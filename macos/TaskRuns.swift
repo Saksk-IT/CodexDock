@@ -43,28 +43,38 @@ struct RefreshSummary: View {
 
 struct TestRun: Identifiable {
     let id: UUID
-    var events: [Activity] = []
-    var pending: [QueuedTask] = []
+    let events: [Activity]
+    let pending: [QueuedTask]
+    let failed, cancelled, replies: Int
+    let active: Bool
     var total: Int { events.first?.total ?? pending.first?.total ?? events.count }
-    var failed: Int { events.filter(\.failed).count }
-    var cancelled: Int { events.filter { $0.wasCancelled == true }.count }
-    var replies: Int { events.filter { $0.reply != nil }.count }
-    var active: Bool { !pending.isEmpty }
+
+    init(id: UUID, events: [Activity], pending: [QueuedTask] = []) {
+        self.id = id
+        self.events = events
+        self.pending = pending
+        let summary = SharedCore.testSummary(events, pending: pending.count)
+        failed = Int(summary.failed)
+        cancelled = Int(summary.cancelled)
+        replies = Int(summary.replies)
+        active = summary.pending > 0
+    }
 
     static func collect(_ events: [Activity], pending: [QueuedTask]) -> [Self] {
         var ids: [UUID] = []
-        var runs: [UUID: Self] = [:]
+        var running: [UUID: [QueuedTask]] = [:]
+        var finished: [UUID: [Activity]] = [:]
         for task in pending where task.action == "test" {
-            if runs[task.runID] == nil { ids.append(task.runID) }
-            runs[task.runID, default: Self(id: task.runID)].pending.append(task)
+            if running[task.runID] == nil { ids.append(task.runID) }
+            running[task.runID, default: []].append(task)
         }
         for event in events where event.isTest {
             // Pre-batch archives have no shared identifier. Never infer a run by time.
             let id = event.runID ?? event.id
-            if runs[id] == nil { ids.append(id) }
-            runs[id, default: Self(id: id)].events.append(event)
+            if running[id] == nil && finished[id] == nil { ids.append(id) }
+            finished[id, default: []].append(event)
         }
-        return ids.compactMap { runs[$0] }
+        return ids.map { Self(id: $0, events: finished[$0] ?? [], pending: running[$0] ?? []) }
     }
 }
 

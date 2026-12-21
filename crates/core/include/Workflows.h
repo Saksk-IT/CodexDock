@@ -45,3 +45,6 @@ typedef struct {
 CDBatchProgress cd_count_step(CDBatchProgress, CDDelivery);
 typedef struct { bool active, cancel, recheck; } CDClosing;
 CDClosing cd_close_step(CDDelivery, bool interrupted_after_switch);
+
+typedef struct { uintptr_t pending, replies, failed, cancelled; } CDTestSummary;
+CDTestSummary cd_record_result(CDTestSummary, bool reply, bool failed, bool cancelled);

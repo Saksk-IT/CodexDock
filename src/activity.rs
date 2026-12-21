@@ -560,11 +560,7 @@ pub(super) fn test_results(
     *offset = offset.min(end);
     c.clip(body);
     let mut top = body.1 + 1. - *offset;
-    let succeeded = batch
-        .rows
-        .iter()
-        .filter(|row| matches!(row.outcome, Some(Ok(_))))
-        .count();
+    let succeeded = batch.summary().replies;
     if let Some(k) = selected {
         let row = &batch.rows[k - 1];
         c.outline(Rect(left, top, inner, h - fixed), LINE, 10.);
