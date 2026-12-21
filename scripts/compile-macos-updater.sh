@@ -7,7 +7,7 @@ ref=$(git rev-parse --verify --end-of-options "$1^{commit}")
 stage=$2
 [[ "$stage" = /* && -d "$stage" ]]
 git show "$ref:macos/MacUpdate.swift" > "$stage/MacUpdate.swift"
-git show "$ref:macos/Updates.swift" | sed -n '/^struct Release: Decodable {/,/^}/p' >> "$stage/MacUpdate.swift"
+git show "$ref:macos/Updates.swift" | sed -n '/^struct Release: [[:alpha:]]* {/,/^}/p' >> "$stage/MacUpdate.swift"
 
 set -- -parse-as-library -warnings-as-errors -target arm64-apple-macosx14.0
 if grep -q '^import CodexDockCore$' "$stage/MacUpdate.swift"; then

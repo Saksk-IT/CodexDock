@@ -9,14 +9,14 @@ fn fixture(dir: &Path, version: &str) -> (String, Manifest, Vec<u8>) {
     let signing = SigningKey::from_bytes(&[11; 32]);
     let data = b"MZ-Test payload".to_vec();
     let mut m = Manifest {
-        target: manifest::TARGET.into(),
+        target: Windows.target().into(),
         version: version.into(),
         size: data.len() as u64,
         sha256: format!("{:x}", Sha256::digest(&data)),
         signature: String::new(),
     };
     m.signature = STANDARD.encode(signing.sign(m.message().as_bytes()).to_bytes());
-    fs::write(dir.join(m.file_name()), &data).unwrap();
+    fs::write(dir.join(Windows.file_name(&m.version)), &data).unwrap();
     fs::write(dir.join("latest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
     (STANDARD.encode(signing.verifying_key().as_bytes()), m, data)
 }
@@ -72,7 +72,7 @@ fn accepts_only_signed_increasing_versions_and_keeps_backup() {
     let appdata = t.0.join("data");
     fs::write(&exe, b"previous").unwrap();
     assert!(install(&exe, &appdata, &release, &key, "0.10.0").is_err());
-    let published = dir.join(format!("{}-0.9.0.exe", manifest::TARGET));
+    let published = dir.join(format!("{}-0.9.0.exe", Windows.target()));
     fs::write(&published, b"published").unwrap();
     assert!(install(&published, &appdata, &release, &key, "0.9.0").is_err());
     assert_eq!(fs::read(&published).unwrap(), b"published");
@@ -142,7 +142,7 @@ fn github_release_upgrades_a_copy_and_keeps_the_original() {
         panic!("GitHub has no upgrade for v{version}");
     };
     assert_eq!(release.manifest.version, VERSION);
-    let file = format!("{}-{version}.exe", manifest::TARGET);
+    let file = format!("{}-{version}.exe", Windows.target());
     let source = std::env::var_os("CODEXDOCK_TEST_FROM_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| root.join("releases"));
@@ -166,7 +166,7 @@ fn github_release_upgrades_a_copy_and_keeps_the_original() {
     assert!(!sandbox.0.join(legacy).exists());
     release
         .manifest
-        .verify_exe(&fs::read(exe).unwrap())
+        .verify_file(Windows, &fs::read(exe).unwrap())
         .unwrap();
     let settings = Settings::default();
     let mut updater = Updater {
@@ -191,12 +191,12 @@ fn rejects_wrong_signature_corruption_and_oversized_manifest() {
     let probe = |k| offline(&t.0, k, "0.3.0");
     assert!(probe(KEY).is_err());
     bytes[3] ^= 1;
-    fs::write(t.0.join(m.file_name()), &bytes).unwrap();
+    fs::write(t.0.join(Windows.file_name(&m.version)), &bytes).unwrap();
     assert!(probe(&key).is_err());
     m.version = "2.0.0".into();
-    assert!(m.verify(&key).is_err());
+    assert!(m.verify(Windows, &key).is_err());
     m.version = "../payload".into();
-    assert!(m.verify(&key).is_err());
+    assert!(m.verify(Windows, &key).is_err());
     fs::write(t.0.join("latest.json"), vec![0; 16 * 1024 + 1]).unwrap();
     assert!(probe(&key).is_err());
 }
@@ -209,7 +209,7 @@ fn only_the_verified_tag_supplies_the_executable() {
     let mut download = |url: &str, limit, _: &mut dyn FnMut(u64)| {
         urls.push(url.to_owned());
         if url.ends_with(".json") {
-            assert_eq!(limit, manifest::MAX_MANIFEST);
+            assert_eq!(limit, MAX_MANIFEST);
             return Ok(serde_json::to_vec(&manifest).unwrap());
         }
         assert_eq!(limit, manifest.size);

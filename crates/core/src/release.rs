@@ -1,6 +1,9 @@
 //! Stable update policy and the exact bytes signed by the offline publisher.
-//! Native adapters retain their transport, signature verification and replacement.
+//! Native adapters retain their transport and application replacement.
 use semver::Version;
+
+mod manifest;
+pub use manifest::{Manifest, MAX_MANIFEST};
 
 #[derive(Clone, Copy)]
 pub enum Package {
@@ -14,6 +17,22 @@ impl Package {
             Self::Windows => "CodexDock-windows-x86_64",
             Self::Mac => "CodexDock-macos-arm64",
         }
+    }
+
+    // Both files are carried on Latest. Their signed versions advance independently.
+    pub const fn feed_name(self) -> &'static str {
+        match self {
+            Self::Windows => "latest.json",
+            Self::Mac => "latest-macos-arm64.json",
+        }
+    }
+
+    pub fn file_name(self, version: &str) -> String {
+        let ext = match self {
+            Self::Windows => "exe",
+            Self::Mac => "zip",
+        };
+        format!("{}-{version}.{ext}", self.target())
     }
 
     pub const fn max_bytes(self) -> u64 {

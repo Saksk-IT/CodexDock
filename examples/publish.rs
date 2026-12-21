@@ -1,8 +1,6 @@
 //! Offline release signer. The desktop binary contains only the public key.
 #[path = "publish/backup.rs"]
 mod backup;
-#[path = "../src/update/manifest.rs"]
-mod manifest;
 #[cfg(windows)]
 #[path = "../src/protected.rs"]
 mod protected;
@@ -10,12 +8,13 @@ mod protected;
 use anyhow::Context;
 use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use codexdock_core::release::{self, Package::Mac};
+use codexdock_core::release::{
+    self, Manifest,
+    Package::{Mac, Windows},
+    MAX_MANIFEST,
+};
 use ed25519_dalek::{Signature, VerifyingKey};
 use ed25519_dalek::{Signer, SigningKey};
-#[cfg(windows)]
-use manifest::TARGET;
-use manifest::{Manifest, MAX_MANIFEST};
 #[cfg(windows)]
 use protected::Protected;
 use sha2::{Digest, Sha256};
@@ -26,6 +25,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
+
+#[cfg(windows)]
+const TARGET: &str = Windows.target();
 
 const PUBLIC: &str = "assets/update.pub";
 
@@ -112,17 +114,19 @@ fn verify(
     commit: Option<&str>,
     public: &str,
 ) -> Result<(Manifest, Vec<u8>)> {
-    let m: Manifest =
-        serde_json::from_slice(&read_file(&directory.join("latest.json"), MAX_MANIFEST)?)?;
-    m.verify(public)?;
+    let (m, _) = Manifest::read(
+        Windows,
+        &read_file(&directory.join(Windows.feed_name()), MAX_MANIFEST)?,
+        public,
+    )?;
     ensure!(m.version == version, "清单版本不匹配");
     if let Some(sha) = commit {
         let key = VerifyingKey::try_from(STANDARD.decode(public.trim())?.as_slice())?;
         let sig = Signature::from_slice(&read_file(&directory.join("source.sig"), 64)?)?;
         key.verify_strict(&source_message(&m, sha)?, &sig)?;
     }
-    let exe = read_file(&directory.join(m.file_name()), m.size)?;
-    m.verify_exe(&exe)?;
+    let exe = read_file(&directory.join(Windows.file_name(&m.version)), m.size)?;
+    m.verify_file(Windows, &exe)?;
     println!(
         "Ed25519 / SHA-256 OK  v{}  {} bytes  {}",
         m.version, m.size, m.sha256
@@ -132,23 +136,23 @@ fn verify(
 
 #[cfg(windows)]
 fn deploy(directory: &Path, m: &Manifest, exe: &[u8], public: &str) -> Result<()> {
-    let version = m.verify(public)?;
-    m.verify_exe(exe)?;
+    let version = m.verify(Windows, public)?;
+    m.verify_file(Windows, exe)?;
     fs::create_dir_all(directory)?;
     let latest = directory.join("latest.json");
     if latest.try_exists()? {
         let old: Manifest = serde_json::from_slice(&read_file(&latest, MAX_MANIFEST)?)?;
-        let published = old.verify(public)?;
+        let published = old.verify(Windows, public)?;
         ensure!(
             version > published || (version == published && m.sha256 == old.sha256),
             "此版本已发布，请先增加 Cargo.toml 版本号"
         );
     }
-    let dest = directory.join(m.file_name());
+    let dest = directory.join(Windows.file_name(&m.version));
     if !dest.try_exists()? {
         atomic(&dest, exe)?;
     }
-    m.verify_exe(&read_file(&dest, m.size)?)?;
+    m.verify_file(Windows, &read_file(&dest, m.size)?)?;
     // Publish the pointer last, only once the binary is readable in this folder.
     let json = serde_json::to_vec_pretty(m)?;
     atomic(&latest, &json)?;
@@ -224,6 +228,40 @@ fn mac_zip_binds_target_version_and_contents() -> Result<()> {
     Ok(())
 }
 
+// The ZIP signature already covers all four fields. Publishing its base64
+// representation needs no extra access to the signing key.
+fn mac_index(dir: &Path, version: &str, create: bool) -> Result<()> {
+    ensure!(release::mac_version(version).is_some(), "无效 Mac 版本");
+    let public = fs::read_to_string(PUBLIC)?;
+    let path = dir.join(Mac.feed_name());
+    if create {
+        let name = Mac.file_name(version);
+        let zip = read_file(&dir.join(&name), Mac.max_bytes())?;
+        let sig = read_file(&dir.join(format!("{name}.sig")), 64)?;
+        let feed = Manifest {
+            target: Mac.target().into(),
+            version: version.into(),
+            size: zip.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&zip)),
+            signature: STANDARD.encode(&sig),
+        };
+        feed.verify(Mac, &public)?;
+        feed.verify_file(Mac, &zip)?;
+        let json = serde_json::to_vec_pretty(&feed)?;
+        if !path.try_exists()? {
+            save_new(&path, &json)?;
+        }
+        ensure!(
+            read_file(&path, MAX_MANIFEST)? == json,
+            "已有其他 Mac 更新清单"
+        );
+    }
+    let (feed, _) = Manifest::read(Mac, &read_file(&path, MAX_MANIFEST)?, &public)?;
+    ensure!(feed.version == version, "Mac 更新清单版本不匹配");
+    println!("Mac index Ed25519 OK  v{version}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let action = args
@@ -241,6 +279,13 @@ fn main() -> Result<()> {
             .context("无法定位用户目录")?
             .join("CodexDock.dockkey");
         return mac_signature(&dir, &rest[0], Some(&backup));
+    }
+    if matches!(action.as_str(), "mac-index" | "verify-mac-index") && rest.len() == 1 {
+        return mac_index(
+            &folder.context("缺少 Mac 清单目录")?,
+            &rest[0],
+            action == "mac-index",
+        );
     }
     if action == "verify-mac" && rest.len() == 1 {
         let dir = folder.ok_or_else(|| anyhow::anyhow!("缺少 Mac 目录"))?;
@@ -296,7 +341,7 @@ fn local_feed_advances_only_after_the_binary_verifies() -> Result<()> {
     deploy(&local, &a, b"MZ-old", &public)?;
     let latest = local.join("latest.json");
     let prior = fs::read(&latest)?;
-    let staged = local.join(b.file_name());
+    let staged = local.join(Windows.file_name(&b.version));
     fs::write(&staged, b"MZ-bad")?;
     assert!(deploy(&local, &b, b"MZ-new", &public).is_err());
     assert_eq!(fs::read(&latest)?, prior);
@@ -305,7 +350,10 @@ fn local_feed_advances_only_after_the_binary_verifies() -> Result<()> {
     deploy(&local, &b, b"MZ-new", &public)?;
     assert!(deploy(&local, &a, b"MZ-old", &public).is_err());
     assert_eq!(fs::read(&latest)?, serde_json::to_vec_pretty(&b)?);
-    assert_eq!(fs::read(&staged)?, fs::read(local.join(b.file_name()))?);
+    assert_eq!(
+        fs::read(&staged)?,
+        fs::read(local.join(Windows.file_name(&b.version)))?
+    );
     fs::remove_dir_all(temp)?;
     Ok(())
 }

@@ -323,13 +323,37 @@ enum LayoutTest {
         print("Verified signed Apple Silicon replacement, startup and restoration")
     }
 
-    static func verifyUpdater() throws {
+    static func verifyUpdater() async throws {
         let key = Curve25519.Signing.PrivateKey()
         let signer = key.publicKey.rawRepresentation
         let bytes = Data([80, 75, 3, 4, 12, 10, 54])
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let message = Data("CodexDock-macos-arm64\n1.2.3\n7\n\(hash)\n".utf8)
         let signature = try key.signature(for: message)
+        func index(_ target: String, _ version: String, _ sig: Data) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "target": target, "version": version, "size": bytes.count,
+                "sha256": hash, "signature": sig.base64EncodedString()
+            ] as [String: Any])
+        }
+        let valid = try index(Release.target, "1.2.3", signature)
+        let winMessage = Data("CodexDock-windows-x86_64\n2.0.0\n7\n\(hash)\n".utf8)
+        let windows = try index("CodexDock-windows-x86_64", "2.0.0", key.signature(for: winMessage))
+        var requests = [String]()
+        let discovered = try await ReleaseReader.latest(key: signer) { path in
+            requests.append(path)
+            if path.hasPrefix("https://api.github.com/") { throw URLError(.badServerResponse) }
+            if path.hasSuffix("/latest.json") { return windows }
+            return valid
+        }
+        guard requests == ["https://github.com/Saksk-IT/CodexDock/releases/latest/download/latest-macos-arm64.json"],
+              discovered.version == "1.2.3", discovered.signature == signature,
+              (try? Release.verified(windows, key: signer)) == nil,
+              (try? Release.verified(index(Release.target, "1.2.4", signature), key: signer)) == nil,
+              (try? Release.verified(valid, key: Data(repeating: 0, count: 32))) == nil else {
+            throw LaunchError(message: "Mac 版本发现依赖其他平台，或接受了无效清单")
+        }
+        print("PASS Mac signed feed with unavailable API and unrelated Windows release")
         func accepts(_ target: String = "1.2.3", _ current: String = "1.2.2", zip: Data? = nil,
                      sig: Data? = nil, publicKey: Data? = nil) -> Bool {
             let checksum = Data("\(hash)  CodexDock-macos-arm64-\(target).zip\n".utf8)
@@ -1383,7 +1407,7 @@ enum LayoutTest {
             workspace.setInfo(active, for: a)
             try verifyRegression(workspace, a, b)
             try await verifyQueue(sample("a", limits))
-            try verifyUpdater()
+            try await verifyUpdater()
             workspace.selection = a.id
             try await Task.sleep(for: .milliseconds(650))
             guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {

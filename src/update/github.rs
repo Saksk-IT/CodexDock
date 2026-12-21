@@ -1,13 +1,13 @@
 //! Fixed public endpoints. No GitHub login, account data or instance proxy.
-use super::manifest::Manifest;
 use anyhow::{ensure, Context, Result};
+use codexdock_core::release::{Manifest, Package::Windows};
 use std::{io::Read, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 pub const RELEASES: &str = "https://github.com/Saksk-IT/CodexDock/releases";
 
 pub fn latest_url() -> String {
-    format!("{RELEASES}/latest/download/latest.json")
+    format!("{RELEASES}/latest/download/{}", Windows.feed_name())
 }
 
 // Called only after verifying the stable version. A newer release becoming
@@ -16,7 +16,7 @@ pub fn exe_url(manifest: &Manifest) -> String {
     format!(
         "{RELEASES}/download/v{}/{}",
         manifest.version,
-        manifest.file_name()
+        Windows.file_name(&manifest.version)
     )
 }
 

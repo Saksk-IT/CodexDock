@@ -53,7 +53,11 @@ CDStaticText cd_mac_target(void);
 uint64_t cd_mac_max_bytes(void);
 bool cd_mac_version(const uint8_t *raw, uintptr_t length);
 bool cd_mac_newer(const uint8_t *next, uintptr_t next_len, const uint8_t *current, uintptr_t current_len);
-bool cd_valid_digest(const uint8_t *raw, uintptr_t length);
+CDStaticText cd_mac_feed_name(void);
+uintptr_t cd_manifest_limit(void);
+typedef struct { uint8_t version[29], signature[64]; uintptr_t length; } CDMacRelease;
+// Zero length for an untrusted feed. The public key is base64 from the installed bundle.
+CDMacRelease cd_mac_release(const uint8_t *json, uintptr_t length, const uint8_t *key, uintptr_t key_len);
 typedef struct { uint8_t bytes[144]; uintptr_t length; } CDMessage;
 CDMessage cd_mac_message(const uint8_t *version, uintptr_t version_len, uint64_t size,
                          const uint8_t *digest, uintptr_t digest_len);

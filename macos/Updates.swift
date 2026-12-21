@@ -2,13 +2,9 @@ import Foundation
 import CodexDockCore
 import SwiftUI
 
-struct Release: Decodable {
-    struct Asset: Decodable { let name: String }
-    let tag_name: String
-    let prerelease, draft: Bool
-    let assets: [Asset]
-
-    var version: String { tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name }
+struct Release: Equatable {
+    let version: String
+    let signature: Data
 
     static let maxBytes = Int(cd_mac_max_bytes())
     static let target: String = {
@@ -43,88 +39,76 @@ struct Release: Decodable {
         }
     }
 
-    var supportsMac: Bool {
-        guard !prerelease && !draft, Self.valid(version) else { return false }
-        let names = Set(assets.map(\.name))
-        return ["dmg", "zip"].contains { suffix in
-            let archive = "\(Self.target)-\(version).\(suffix)"
-            return names.contains(archive) && names.contains(archive + ".sha256")
+    static func verified(_ data: Data, key: Data) throws -> Release {
+        var encoded = key.base64EncodedString()
+        let release = data.withUnsafeBytes { json in
+            encoded.withUTF8 {
+                cd_mac_release(json.bindMemory(to: UInt8.self).baseAddress, UInt(json.count), $0.baseAddress, UInt($0.count))
+            }
         }
-    }
-
-    static func latest(_ data: Data) throws -> Release? {
-        if let release = try? JSONDecoder().decode(Release.self, from: data) {
-            return release.supportsMac ? release : nil
+        guard release.length > 0 else {
+            throw LaunchError(message: "Mac 更新清单格式或发布签名无效，已停止更新。")
         }
-        return try JSONDecoder().decode([Release].self, from: data).filter(\.supportsMac).max {
-            Self.newer($1.version, than: $0.version)
+        let version = withUnsafeBytes(of: release.version) {
+            String(decoding: $0.prefix(Int(release.length)), as: UTF8.self)
         }
-    }
-
-    static func validDigest(_ data: Data, version: String) -> Bool {
-        guard valid(version), let line = String(data: data, encoding: .utf8) else { return false }
-        let fields = line.split(whereSeparator: \.isWhitespace)
-        guard fields.count == 2, fields[1] == "\(target)-\(version).dmg" else { return false }
-        var hex = String(fields[0])
-        return hex.withUTF8 { cd_valid_digest($0.baseAddress, UInt($0.count)) }
+        return Release(version: version, signature: withUnsafeBytes(of: release.signature) { Data($0) })
     }
 }
 
-private enum ReleaseReader {
-    struct Index: Decodable { let version: String }
+enum ReleaseReader {
     static let web = "https://github.com/Saksk-IT/CodexDock/releases"
-    static let api = "https://api.github.com/repos/Saksk-IT/CodexDock/releases"
+    static let feed: String = {
+        let name = cd_mac_feed_name()
+        return web + "/latest/download/" + String(decoding: UnsafeBufferPointer(start: name.bytes, count: Int(name.length)), as: UTF8.self)
+    }()
 
-    static func read(_ path: String, head: Bool = false) async throws -> Data {
-        guard let url = URL(string: path) else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.setValue("CodexDock-macOS", forHTTPHeaderField: "User-Agent")
-        if head { request.httpMethod = "HEAD" }
-        let (data, response) = try await URLSession.shared.data(for: request)
+    private static func trusted(_ response: URLResponse) -> Bool {
         guard let http = response as? HTTPURLResponse, http.url?.scheme == "https",
-              let host = http.url?.host, http.statusCode == 200,
-              ["api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(host)
-        else { throw URLError(.badServerResponse) }
+              let host = http.url?.host, http.statusCode == 200 else { return false }
+        return ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(host)
+    }
+
+    private static func read(_ path: String) async throws -> Data {
+        guard let url = URL(string: path) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("CodexDock-macOS", forHTTPHeaderField: "User-Agent")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard trusted(response) else { throw URLError(.badServerResponse) }
+        let limit = Int(cd_manifest_limit())
+        guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
         return data
     }
 
-    static func package(_ version: String, current: String) async throws -> MacUpdate {
+    // Both manual and periodic checks use one anonymous, platform-specific request.
+    static func latest(key: Data, load: (String) async throws -> Data = read) async throws -> Release {
+        try Release.verified(try await load(feed), key: key)
+    }
+
+    static func package(_ release: Release, current: String) async throws -> MacUpdate {
+        let version = release.version
         guard Release.valid(version) else { throw URLError(.badURL) }
         let path = web + "/download/v\(version)/\(Release.target)-\(version).zip"
         let key = try MacUpdate.publicKey(in: Bundle.main.bundleURL)
         let signature = try await read(path + ".sig")
         let checksum = try await read(path + ".sha256")
-        guard signature.count == 64, checksum.count < 256, let url = URL(string: path) else {
+        guard signature == release.signature, checksum.count < 256, let url = URL(string: path) else {
             throw LaunchError(message: "未找到可验证的更新签名，请手动核对发布页。")
         }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 90)
         let (tmp, response) = try await URLSession.shared.download(for: request)
         defer { try? FileManager.default.removeItem(at: tmp) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https",
-              let host = http.url?.host,
-              ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(host),
+        guard trusted(response),
               let size = try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...Release.maxBytes).contains(size)
         else { throw URLError(.badServerResponse) }
         return try MacUpdate(version: version, current: current, zip: Data(contentsOf: tmp), checksum: checksum,
                              signature: signature, key: key)
-    }
-
-    static func latest() async throws -> String? {
-        do {
-            if let current = try Release.latest(try await read(api + "/latest")) { return current.version }
-            return try Release.latest(try await read(api + "?per_page=50"))?.version
-        } catch {
-            // When the API is unavailable, the Windows index is only a version hint.
-            // Require a matching Mac checksum and a reachable disk image as well.
-            let data = try await read(web + "/latest/download/latest.json")
-            let version = try JSONDecoder().decode(Index.self, from: data).version
-            guard Release.valid(version) else { throw URLError(.cannotParseResponse) }
-            let dmg = web + "/download/v\(version)/\(Release.target)-\(version).dmg"
-            guard Release.validDigest(try await read(dmg + ".sha256"), version: version)
-            else { throw URLError(.badServerResponse) }
-            _ = try await read(dmg, head: true)
-            return version
-        }
     }
 }
 
@@ -133,22 +117,24 @@ final class Updates: ObservableObject {
     static let shared = Updates()
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     @Published var message = "仅检查 Apple Silicon 正式发布的应用包。"
-    @Published var tag: String?
+    @Published private(set) var release: Release?
+    var tag: String? { release.map { "v" + $0.version } }
     @Published var busy = false
     private var lastCheck: Date?
     @Published private(set) var prepared: MacUpdate?
     private var installing = false
 
     func download() {
-        guard !busy, let tag else { return }
+        guard !busy, let release else { return }
         busy = true
         Task {
             defer { busy = false }
-            await prepare(String(tag.dropFirst()))
+            await prepare(release)
         }
     }
 
-    private func prepare(_ version: String) async {
+    private func prepare(_ release: Release) async {
+        let version = release.version
         guard MacUpdate.validLocation(Bundle.main.bundleURL) else {
             message = "请先安装到可写的“应用程序”目录，或在发布页手动下载。"
             return
@@ -156,7 +142,7 @@ final class Updates: ObservableObject {
         message = "正在下载并验证 \(version)…"
         Journal.shared.add("update-download", "start")
         do {
-            prepared = try await ReleaseReader.package(version, current: Self.version)
+            prepared = try await ReleaseReader.package(release, current: Self.version)
             Journal.shared.add("update-download")
             message = "\(version) 已通过签名校验。" + (UserDefaults.standard.bool(forKey: "autoInstallMac")
                 ? "正常退出时自动安装。" : "可退出并安装。")
@@ -199,26 +185,22 @@ final class Updates: ObservableObject {
         Task {
             defer { busy = false }
             do {
-                guard let version = try await ReleaseReader.latest() else {
-                    tag = nil
-                    prepared = nil
-                    Journal.shared.add("update-check", "warning")
-                    message = "最近的正式发布中没有可用的 Apple Silicon 安装包。"
-                    return
-                }
+                let key = try MacUpdate.publicKey(in: Bundle.main.bundleURL)
+                let candidate = try await ReleaseReader.latest(key: key)
+                let version = candidate.version
                 Journal.shared.add("update-check")
-                if prepared?.version != version { prepared = nil }
+                if candidate != release { prepared = nil }
                 if Release.newer(version, than: Self.version) {
-                    tag = "v" + version
+                    release = candidate
                     if prepared != nil {
                         message = "\(version) 已通过签名校验。"
                     } else if UserDefaults.standard.bool(forKey: "autoInstallMac") {
-                        await prepare(version)
+                        await prepare(candidate)
                     } else {
                         message = "发现新版 \(version)，可下载并验证签名。"
                     }
                 } else {
-                    tag = nil
+                    release = nil
                     message = "已是最新版本。"
                 }
             } catch let error as URLError {
@@ -226,11 +208,11 @@ final class Updates: ObservableObject {
                 switch error.code {
                 case .notConnectedToInternet: message = "当前离线，联网后可重新检查。"
                 case .timedOut: message = "连接 GitHub 超时，可稍后再试或打开发布页。"
-                default: message = "未能确认最新的 Mac 安装包，可在发布页查看。"
+                default: message = "无法获取 Mac 更新清单，请稍后重试或查看发布页。"
                 }
             } catch {
                 Journal.shared.add("update-check", "failed", error: "格式")
-                message = "无法读取版本信息，可在发布页查看。"
+                message = (error as? LaunchError)?.message ?? "无法读取版本信息，可在发布页查看。"
             }
         }
     }
@@ -280,7 +262,7 @@ struct UpdateSettings: View {
                 } else if updates.tag != nil {
                     Button("下载并验证") { updates.download() }.disabled(updates.busy)
                 }
-                let path = updates.tag.map { "/tag/" + $0 } ?? "/latest"
+                let path = updates.tag.map { "/tag/" + $0 } ?? ""
                 Link("在 GitHub 查看发布与下载", destination: URL(string: ReleaseReader.web + path)!)
             }
         }.formStyle(.grouped)

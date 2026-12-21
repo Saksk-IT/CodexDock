@@ -1,13 +1,11 @@
 //! Signed portable updates. Only the release feed is queried, with no account data.
 mod backups;
 mod github;
-mod manifest;
 pub use backups::archive_previous;
 #[cfg(test)]
 mod tests;
 use anyhow::{bail, ensure, Context, Result};
-use codexdock_core::release::upgrade;
-use manifest::Manifest;
+use codexdock_core::release::{upgrade, Manifest, Package::Windows, MAX_MANIFEST};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -90,10 +88,8 @@ fn check(
     mut fetch: impl FnMut(&str, u64, &mut dyn FnMut(u64)) -> Result<Vec<u8>>,
     report: impl Fn(Event),
 ) -> Result<Check> {
-    let bytes = fetch(&github::latest_url(), manifest::MAX_MANIFEST, &mut |_| {})?;
-    ensure!(bytes.len() as u64 <= manifest::MAX_MANIFEST, "更新清单过大");
-    let manifest: Manifest = serde_json::from_slice(&bytes).context("无法解析 GitHub 更新清单")?;
-    let version = manifest.verify(key)?;
+    let bytes = fetch(&github::latest_url(), MAX_MANIFEST, &mut |_| {})?;
+    let (manifest, version) = Manifest::read(Windows, &bytes, key)?;
     if !upgrade(&version, &Version::parse(current)?) {
         return Ok(Check::NoUpdate(version));
     }
@@ -105,7 +101,7 @@ fn check(
     };
     progress(0);
     let bytes = fetch(&github::exe_url(&manifest), manifest.size, &mut progress)?;
-    manifest.verify_exe(&bytes)?;
+    manifest.verify_file(Windows, &bytes)?;
     Ok(Check::Available(Release { manifest, bytes }))
 }
 
@@ -138,12 +134,15 @@ fn install(
     current: &str,
 ) -> Result<PathBuf> {
     ensure!(
-        upgrade(&release.manifest.verify(key)?, &Version::parse(current)?),
+        upgrade(
+            &release.manifest.verify(Windows, key)?,
+            &Version::parse(current)?
+        ),
         "不允许降级或重复安装"
     );
-    release.manifest.verify_exe(&release.bytes)?;
+    release.manifest.verify_file(Windows, &release.bytes)?;
     // Preserve original artifacts in the local publisher cache.
-    let artifact = format!("{}-{current}.exe", manifest::TARGET);
+    let artifact = Windows.file_name(current);
     ensure!(
         !exe.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case(artifact.as_str()))
@@ -171,7 +170,7 @@ fn replace_in(dir: &Path, exe: &Path, release: &Release, current: &str) -> Resul
         out.write_all(&release.bytes)?;
         out.sync_all()?;
         drop(out);
-        release.manifest.verify_exe(&fs::read(&tmp)?)?;
+        release.manifest.verify_file(Windows, &fs::read(&tmp)?)?;
         if let Err(error) = move_new(exe, &backup) {
             if error.code() == windows::Win32::Foundation::ERROR_NOT_SAME_DEVICE.to_hresult() {
                 return Ok(None);
