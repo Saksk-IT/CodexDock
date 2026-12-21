@@ -1,7 +1,7 @@
 //! A unit owns its operation until the last process check or rollback.
 //! Only the UI thread changes bindings. Workers receive snapshots, never indices.
 use super::*;
-use launch::batch;
+use launch::batch::{self, ProgressLabel};
 use std::sync::mpsc::TryRecvError;
 
 enum CloseOutcome {

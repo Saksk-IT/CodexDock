@@ -1,6 +1,7 @@
 //! Batch recovery only selects existing local sessions. Never run a prompt or
 //! accept a project path supplied by the UI as the working directory.
 use anyhow::{ensure, Result};
+use codexdock_core::sessions::{Snapshot, MANUAL_LIMIT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashSet, path::PathBuf};
@@ -20,7 +21,7 @@ pub(super) fn summary(row: &Value) -> Option<Value> {
         "id":id,"title":title.chars().take(200).collect::<String>(),
         "cwd":row["cwd"].as_str(),"updated":row["updatedAt"].as_i64(),
         "status":status["type"].as_str(),
-        "waiting":status["type"]=="active" && status["activeFlags"].as_array().is_some_and(|f| !f.is_empty())
+        "waiting":Snapshot::read(status) == Snapshot::Waiting
     }))
 }
 
@@ -34,8 +35,8 @@ pub(super) fn selection(input: &Value) -> Result<Vec<Target>> {
     let items: Vec<Target> = serde_json::from_value(input["items"].clone())?;
     let mut seen = HashSet::new();
     ensure!(
-        (1..=12).contains(&items.len()) && items.iter().all(|t| seen.insert(t.id)),
-        "请选择 1 至 12 个不同的会话"
+        (1..=MANUAL_LIMIT).contains(&items.len()) && items.iter().all(|t| seen.insert(t.id)),
+        "请选择 1 至 {MANUAL_LIMIT} 个不同的会话"
     );
     Ok(items)
 }

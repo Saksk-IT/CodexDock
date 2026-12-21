@@ -154,6 +154,107 @@ impl Review {
     }
 }
 
+/// A stored in-flight send does not confer ownership on a new process.
+/// The native journal can keep pending work only if it still has proof that
+/// no dispatch started. A completed entry is never rewritten on restart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    Queued,
+    Sending,
+    Submitted,
+    Running,
+    Waiting,
+    Terminal,
+    Done,
+    Unknown,
+    Failed,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OnClose {
+    Keep,
+    Cancel,
+    Recheck,
+}
+
+impl Delivery {
+    pub fn owned(self) -> bool {
+        matches!(self, Self::Submitted | Self::Running | Self::Waiting)
+    }
+
+    pub fn stoppable(self) -> bool {
+        self == Self::Queued || self.owned()
+    }
+
+    pub fn active(self) -> bool {
+        self == Self::Sending || self.owned()
+    }
+
+    pub fn on_close(self, queued: OnClose) -> OnClose {
+        match self {
+            Self::Queued => queued,
+            _ if self.active() => OnClose::Recheck,
+            _ => OnClose::Keep,
+        }
+    }
+}
+
+// A successful turn/start only acknowledges submission. Once the matching
+// turn is running, the worker stays attached for stops and the final result.
+#[derive(Default, Clone, Copy, Eq, PartialEq)]
+#[repr(C)]
+pub struct BatchProgress {
+    pub dispatching: bool,
+    pub paused: bool,
+    pub stopping: bool,
+    pub queued: usize,
+    pub sending: usize,
+    pub submitted: usize,
+    pub running: usize,
+    pub waiting: usize,
+    pub done: usize,
+    pub unknown: usize,
+    pub failed: usize,
+    pub stopped: usize,
+}
+
+impl BatchProgress {
+    pub fn pending(self) -> usize {
+        self.queued + self.sending + self.submitted
+    }
+
+    pub fn tracking(self) -> bool {
+        self.dispatching && self.pending() == 0 && self.running + self.waiting > 0
+    }
+
+    pub fn can_yield(self) -> bool {
+        self.dispatching
+            && !self.stopping
+            && !self.paused
+            && self.sending + self.submitted + self.waiting == 0
+    }
+
+    pub fn restored(self) -> bool {
+        self.tracking() && !self.stopping && self.failed + self.unknown + self.stopped == 0
+    }
+
+    pub fn record(&mut self, step: Delivery) {
+        match step {
+            Delivery::Queued => self.queued += 1,
+            Delivery::Sending => self.sending += 1,
+            Delivery::Submitted => self.submitted += 1,
+            Delivery::Running => self.running += 1,
+            Delivery::Waiting => self.waiting += 1,
+            Delivery::Done => self.done += 1,
+            Delivery::Unknown => self.unknown += 1,
+            Delivery::Failed => self.failed += 1,
+            Delivery::Stopped => self.stopped += 1,
+            Delivery::Terminal => {}
+        }
+    }
+}
+
 /// Only an instance's own verified workspace may bypass the repository check.
 pub fn resume_args(id: &str, instance_project: bool) -> Vec<&str> {
     let mut args = vec!["exec", "resume", "--json"];

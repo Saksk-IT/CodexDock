@@ -16,10 +16,8 @@ fn marker(row: &Value) -> String {
 }
 
 fn idle(row: &Value) -> bool {
-    matches!(
-        row["status"].as_str(),
-        Some("idle" | "notLoaded" | "systemError")
-    ) && row["waiting"] != true
+    row["waiting"] != true
+        && codexdock_core::sessions::Snapshot::from_wire(row["status"].as_str(), false).idle()
 }
 
 impl Client {

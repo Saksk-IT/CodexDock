@@ -72,3 +72,90 @@ pub unsafe extern "C" fn cd_review(review: Review, state: *const u8, length: usi
     }
     review.decide(turn)
 }
+
+use crate::sessions::{Snapshot, MANUAL_LIMIT, PAGE_SIZE};
+
+#[repr(C)]
+pub struct Session {
+    state: Snapshot,
+    active: bool,
+}
+
+/// # Safety
+/// The UTF-8 status buffer is readable until this call returns.
+#[no_mangle]
+pub unsafe extern "C" fn cd_session(raw: *const u8, size: usize, waiting: bool) -> Session {
+    let state = unsafe {
+        super::with_text(raw, size, |status| {
+            Snapshot::from_wire(Some(status), waiting)
+        })
+    }
+    .unwrap_or(Snapshot::Unknown);
+    Session {
+        state,
+        active: state.active(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cd_manual_limit() -> usize {
+    MANUAL_LIMIT
+}
+
+#[no_mangle]
+pub extern "C" fn cd_page_size() -> usize {
+    PAGE_SIZE
+}
+
+#[repr(C)]
+pub struct Closing {
+    active: bool,
+    cancel: bool,
+    recheck: bool,
+}
+
+use crate::recovery::{BatchProgress, Delivery, OnClose};
+
+fn delivery(step: u32) -> Option<Delivery> {
+    Some(match step {
+        0 => Delivery::Queued,
+        1 => Delivery::Sending,
+        2 => Delivery::Submitted,
+        3 => Delivery::Running,
+        4 => Delivery::Waiting,
+        5 => Delivery::Terminal,
+        6 => Delivery::Done,
+        7 => Delivery::Unknown,
+        8 => Delivery::Failed,
+        9 => Delivery::Stopped,
+        _ => return None,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn cd_count_step(mut totals: BatchProgress, step: u32) -> BatchProgress {
+    totals.record(delivery(step).unwrap_or(Delivery::Unknown));
+    totals
+}
+
+#[no_mangle]
+pub extern "C" fn cd_close_step(step: u32, interrupted_after_switch: bool) -> Closing {
+    let Some(phase) = delivery(step) else {
+        return Closing {
+            active: false,
+            cancel: false,
+            recheck: true,
+        };
+    };
+    let queued = if interrupted_after_switch {
+        OnClose::Recheck
+    } else {
+        OnClose::Cancel
+    };
+    let close = phase.on_close(queued);
+    Closing {
+        active: phase.active(),
+        cancel: close == OnClose::Cancel,
+        recheck: close == OnClose::Recheck,
+    }
+}

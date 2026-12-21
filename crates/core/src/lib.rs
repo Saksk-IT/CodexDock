@@ -12,6 +12,7 @@ pub mod recovery;
 pub mod release;
 pub mod rpc;
 pub mod scheduling;
+pub mod sessions;
 pub mod task;
 pub mod upstream;
 

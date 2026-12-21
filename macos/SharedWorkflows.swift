@@ -47,3 +47,60 @@ extension SharedCore {
         }
     }
 }
+
+extension SharedCore {
+    static let manualLimit = Int(cd_manual_limit())
+    static let pageSize = Int(cd_page_size())
+}
+
+extension Session {
+    private var observation: CDSession {
+        var raw = status ?? ""
+        return raw.withUTF8 { cd_session($0.baseAddress, UInt($0.count), waiting == true) }
+    }
+    var isActive: Bool { observation.active }
+    var isWaiting: Bool { observation.state == CDSessionWaiting }
+    func matchesStatus(_ filter: Int) -> Bool {
+        filter == 0 || Int(observation.state.rawValue) == filter
+    }
+    var stateLabel: String {
+        switch observation.state {
+        case CDSessionWaiting: return "待处理"
+        case CDSessionRunning: return "进行中"
+        case CDSessionIdle: return "空闲"
+        case CDSessionError: return "异常"
+        case CDSessionUnloaded: return "未加载"
+        default: return "状态未知"
+        }
+    }
+}
+
+extension RecoveryBatch.Phase {
+    fileprivate var delivery: CDDelivery {
+        switch self {
+        case .queued: return CDQueuedStep
+        case .checking: return CDSendingStep
+        case .sent, .accepted: return CDSubmittedStep
+        case .running: return CDRunningStep
+        case .waiting: return CDWaitingStep
+        case .done: return CDDoneStep
+        case .uncertain: return CDUnknownStep
+        case .cancelled: return CDStoppedStep
+        }
+    }
+
+    var active: Bool { cd_close_step(delivery, false).active }
+
+    func onClose(interruptedAfterSwitch: Bool) -> Self {
+        let result = cd_close_step(delivery, interruptedAfterSwitch)
+        if result.recheck { return .uncertain }
+        if result.cancel { return .cancelled }
+        return self
+    }
+}
+
+extension RecoveryBatch {
+    var totals: CDBatchProgress {
+        entries.reduce(CDBatchProgress()) { cd_count_step($0, $1.phase.delivery) }
+    }
+}

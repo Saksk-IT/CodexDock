@@ -95,3 +95,45 @@ fn consent_to_pause_does_not_cover_another_client_or_an_approval() {
         Decision::ActiveClaimed
     );
 }
+
+#[test]
+fn reopening_never_takes_ownership_of_an_unconfirmed_send() {
+    use codexdock_core::recovery::{Delivery::*, OnClose::*};
+    for queued in [Keep, Cancel, Recheck] {
+        assert_eq!(Queued.on_close(queued), queued);
+        assert_eq!(Terminal.on_close(queued), Keep);
+        for active in [Sending, Submitted, Running, Waiting] {
+            assert!(active.active());
+            assert_eq!(active.on_close(queued), Recheck);
+        }
+    }
+    assert!(Queued.stoppable() && !Queued.owned());
+    assert!(!Sending.stoppable() && !Sending.owned());
+    assert!(Running.stoppable() && Running.owned());
+    assert!(!Terminal.active() && !Terminal.stoppable());
+}
+
+#[test]
+fn pending_submissions_and_uncertainty_never_count_as_finished() {
+    use codexdock_core::recovery::{BatchProgress, Delivery::*};
+    let mut batch = BatchProgress {
+        dispatching: true,
+        ..Default::default()
+    };
+    batch.record(Running);
+    batch.record(Done);
+    assert!(batch.tracking() && batch.restored() && batch.can_yield());
+    batch.record(Waiting);
+    assert!(!batch.can_yield());
+    batch.record(Unknown);
+    assert!(!batch.restored());
+    for event in [Sending, Submitted, Queued, Failed, Stopped, Terminal] {
+        batch.record(event);
+    }
+    assert!(!batch.tracking());
+    assert_eq!(batch.pending(), 3);
+    assert_eq!(
+        (batch.done, batch.unknown, batch.failed, batch.stopped),
+        (1, 1, 1, 1)
+    );
+}

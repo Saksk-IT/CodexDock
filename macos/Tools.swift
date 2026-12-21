@@ -18,8 +18,8 @@ struct SessionView: View {
 
     private var matching: [Session] {
         (page?.threads ?? []).filter { row in
-            if status == 1 && row.status != "active" { return false }
-            if status == 2 && row.status == "active" { return false }
+            if status == 1 && !row.isActive { return false }
+            if status == 2 && row.isActive { return false }
             return query.isEmpty || row.title.localizedCaseInsensitiveContains(query) ||
                 (row.cwd ?? "").localizedCaseInsensitiveContains(query)
         }
@@ -59,9 +59,9 @@ struct SessionView: View {
             if hasRows || enabled {
                 HStack(spacing: 10) {
                     if hasRows {
-                        let count = min(12, matching.filter { $0.status != "active" }.count)
+                        let count = min(SharedCore.manualLimit, matching.filter { !$0.isActive }.count)
                         Button(marked.isEmpty ? (count == 0 ? "暂无可选会话" : "选前 \(count) 条") : "取消选择") {
-                            marked = marked.isEmpty ? Set(matching.filter { $0.status != "active" }.prefix(12).map(\.id)) : []
+                            marked = marked.isEmpty ? Set(matching.filter { !$0.isActive }.prefix(SharedCore.manualLimit).map(\.id)) : []
                         }.buttonStyle(.link).disabled(marked.isEmpty && count == 0)
                         #if LAYOUT_TEST
                         .background(LayoutProbe(name: "restore-select"))
@@ -107,7 +107,7 @@ struct SessionView: View {
                                 if on { marked.insert(row.id) } else { marked.remove(row.id) }
                             }
                         )).labelsHidden().toggleStyle(.checkbox)
-                            .disabled(row.status == "active" || (marked.count >= 12 && !marked.contains(row.id)))
+                            .disabled(row.isActive || (marked.count >= SharedCore.manualLimit && !marked.contains(row.id)))
                         VStack(alignment: .leading, spacing: 6) {
                             Text(row.title).font(.headline).lineLimit(2).help(row.title)
                             if let path = row.cwd {
@@ -119,8 +119,8 @@ struct SessionView: View {
                             }
                         }
                         Spacer()
-                        if row.status == "active" {
-                            Text(row.stateLabel).foregroundStyle(row.waiting == true ? Color.orange : Color.green)
+                        if row.isActive {
+                            Text(row.stateLabel).foregroundStyle(row.isWaiting ? Color.orange : Color.green)
                         }
                         Button("查看") { reading = row }
                         Menu("恢复") {
@@ -128,7 +128,7 @@ struct SessionView: View {
                             Button("在当前实例项目恢复") { workspace.run(["terminal-resume-here", item.id, row.id]) }
                             Divider()
                             Button("互换账号并在原项目恢复…") { switching = row }
-                        }.fixedSize().disabled(row.status == "active")
+                        }.fixedSize().disabled(row.isActive)
                     }.padding(.vertical, 6)
                 }.listStyle(.plain).scrollContentBackground(.hidden)
             }

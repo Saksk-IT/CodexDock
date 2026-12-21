@@ -22,18 +22,11 @@ pub(super) fn inspect(
         row["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) == Some(id),
         "会话已改变"
     );
-    let active = row["status"]["type"] == "active";
-    let waiting = row["status"]["activeFlags"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty());
-    ensure!(
-        active
-            || (matches!(
-                row["status"]["type"].as_str(),
-                Some("idle" | "notLoaded" | "systemError")
-            ) && !waiting),
-        "会话状态未知"
-    );
+    use codexdock_core::sessions::Snapshot;
+    let status = Snapshot::read(&row["status"]);
+    let active = status.active();
+    let waiting = Snapshot::flags(&row["status"]);
+    ensure!(active || (status.idle() && !waiting), "会话状态未知");
     ensure!(
         row["modelProvider"] == "openai"
             && row["ephemeral"] == false

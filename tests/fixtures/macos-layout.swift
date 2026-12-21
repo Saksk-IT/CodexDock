@@ -830,6 +830,23 @@ enum LayoutTest {
             .init(target: one, phase: .done), .init(target: two, phase: .queued),
             .init(target: three, phase: .running, started: Date()), .init(target: active, phase: .waiting, started: Date())
         ], switched: true)
+        let counts = batch.totals
+        let observation = [("active", true), ("active", false), ("systemError", false),
+                           ("idle", true), ("notLoaded", false)]
+        for (i, sample) in observation.enumerated() {
+            let session = Session(id: "demo", title: "sample", cwd: nil, status: sample.0, updated: nil, waiting: sample.1)
+            guard session.matchesStatus(i + 1), session.matchesStatus(0),
+                  session.isActive == (i < 2), session.isWaiting == (i == 0)
+            else { throw LaunchError(message: "会话筛选或活动判断异常") }
+        }
+        guard SharedCore.pageSize == 50, SharedCore.manualLimit == 12,
+              counts.done == 1, counts.queued == 1, counts.running == 1,
+              counts.waiting == 1, counts.unknown == 0, counts.stopped == 0,
+              RecoveryBatch.Phase.queued.onClose(interruptedAfterSwitch: false) == .cancelled,
+              RecoveryBatch.Phase.sent.onClose(interruptedAfterSwitch: false) == .uncertain,
+              RecoveryBatch.Phase.done.onClose(interruptedAfterSwitch: true) == .done
+        else { throw LaunchError(message: "恢复进度或中断保护异常") }
+        print("PASS shared session filters, mixed progress counts and interrupted dispatch")
         let project = RecoveryLogFilter(item: item, directory: one.cwd)
         let thread = RecoveryLogFilter(item: item, thread: one.id)
         guard project.entries(in: batch).map(\.id) == [one.id, two.id],

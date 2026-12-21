@@ -4,7 +4,6 @@ struct RecoveryBatch: Identifiable, Codable {
     enum Phase: String, Codable {
         case queued = "排队", checking = "核验中", sent = "待确认", accepted = "已接收"
         case running = "执行中", waiting = "等待交互", done = "本轮完成", uncertain = "待核对", cancelled = "已取消"
-        var active: Bool { [.checking, .sent, .accepted, .running, .waiting].contains(self) }
     }
     struct Step: Codable {
         let phase: Phase
@@ -33,7 +32,7 @@ struct RecoveryBatch: Identifiable, Codable {
     var result: String?
     var switched = false
 
-    var completed: Int { entries.filter { $0.phase == .done }.count }
+    var completed: Int { Int(totals.done) }
     var summary: String {
         let counts = Dictionary(grouping: entries, by: \.phase)
         let phases: [Phase] = [.queued, .checking, .sent, .accepted, .running, .waiting, .done, .uncertain, .cancelled]
@@ -43,11 +42,8 @@ struct RecoveryBatch: Identifiable, Codable {
     }
     mutating func close(_ message: String, interrupted: Bool = false) {
         for i in entries.indices {
-            switch entries[i].phase {
-            case .queued: entries[i].transition(to: interrupted && switched ? .uncertain : .cancelled)
-            case let phase where phase.active: entries[i].transition(to: .uncertain)
-            default: break
-            }
+            let next = entries[i].phase.onClose(interruptedAfterSwitch: interrupted && switched)
+            entries[i].transition(to: next)
         }
         result = message
     }

@@ -24,3 +24,24 @@ typedef enum {
 } CDDecision;
 CDDecision cd_review(CDReview, const uint8_t *state, uintptr_t length);
 uint8_t cd_switch_countdown(void);
+
+typedef enum {
+    CDSessionUnknown, CDSessionWaiting, CDSessionRunning,
+    CDSessionError, CDSessionIdle, CDSessionUnloaded
+} CDSessionState;
+typedef struct { CDSessionState state; bool active; } CDSession;
+CDSession cd_session(const uint8_t *status, uintptr_t length, bool waiting);
+uintptr_t cd_manual_limit(void);
+uintptr_t cd_page_size(void);
+
+typedef enum {
+    CDQueuedStep, CDSendingStep, CDSubmittedStep, CDRunningStep, CDWaitingStep, CDTerminalStep,
+    CDDoneStep, CDUnknownStep, CDFailedStep, CDStoppedStep
+} CDDelivery;
+typedef struct {
+    bool dispatching, paused, stopping;
+    uintptr_t queued, sending, submitted, running, waiting, done, unknown, failed, stopped;
+} CDBatchProgress;
+CDBatchProgress cd_count_step(CDBatchProgress, CDDelivery);
+typedef struct { bool active, cancel, recheck; } CDClosing;
+CDClosing cd_close_step(CDDelivery, bool interrupted_after_switch);

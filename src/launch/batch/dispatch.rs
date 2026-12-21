@@ -33,17 +33,28 @@ pub(super) fn result(row: &Row, t: &Current) -> Stage {
             Unknown
         };
     }
-    match t.state.as_deref() {
-        // thread/read and thread/turns/list are separate native reads. An
-        // inactive thread with a stale inProgress turn needs another check.
-        Some("inProgress") if !t.active => Submitted,
-        Some("inProgress") if t.waiting => Waiting,
-        Some("inProgress") => Running,
-        Some("completed") => Done,
-        Some("interrupted" | "cancelled" | "canceled") => Interrupted,
-        Some("failed") if t.error.as_deref() == Some("usageLimitExceeded") => Depleted,
-        Some("failed") => Failed,
-        _ => Unknown,
+    // A delayed inProgress snapshot does not prove that the desktop has
+    // accepted the send. An explicit terminal result belongs to this turn.
+    use codexdock_core::recovery::{inspect, Turn};
+    let in_progress = t.state.as_deref() == Some("inProgress");
+    if in_progress && !t.active {
+        return Submitted;
+    }
+    match inspect(
+        in_progress,
+        t.waiting,
+        true,
+        t.state.as_deref(),
+        t.error.as_deref(),
+        false,
+    ) {
+        Turn::Waiting => Waiting,
+        Turn::Running => Running,
+        Turn::Completed => Done,
+        Turn::Interrupted | Turn::Cancelled => Interrupted,
+        Turn::Quota => Depleted,
+        Turn::Failed => Failed,
+        Turn::Missing | Turn::Unknown => Unknown,
     }
 }
 fn occupied(snapshot: &Snapshot, rows: &[Row]) -> HashMap<Uuid, PathBuf> {
@@ -124,7 +135,7 @@ impl Run {
         for row in &mut plan.rows {
             if matches!(row.stage, Quota | StoppedForSwitch) {
                 row.stage = Queued
-            } else if row.stage.owned() || row.stage == Sending {
+            } else if row.stage.delivery().on_close(OnClose::Keep) == OnClose::Recheck {
                 // A prior process might already have sent this request. Reconcile
                 // it by ID, but never acquire cancellation rights from history.
                 row.stage = Unknown;

@@ -7,6 +7,7 @@ use codexdock_core::{
     quota::{Report, WakeBlock},
     recovery::{self, Progress},
     rpc::{self, Redemption, Request, ResponsePolicy},
+    sessions::PAGE_SIZE,
     task,
 };
 use serde_json::{json, Value};
@@ -68,7 +69,7 @@ impl Client {
             .call(Request::new(
                 "thread/list",
                 json!({
-                    "limit":50,"archived":false,"cursor":cursor,"sortKey":"updated_at",
+                    "limit":PAGE_SIZE,"archived":false,"cursor":cursor,"sortKey":"updated_at",
                     "sourceKinds":["cli","vscode","appServer"],"modelProviders":[]
                 }),
             ))
@@ -78,7 +79,7 @@ impl Client {
             .context("无法读取会话列表")?
             .iter()
             .filter_map(super::recovery::summary)
-            .take(50)
+            .take(PAGE_SIZE)
             .collect();
         Ok(json!({"threads":threads,"cursor":result["nextCursor"].as_str()}))
     }
