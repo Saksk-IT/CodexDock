@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "codexdock"
-version = "0.5.12"
+version = "0.5.13"
 edition = "2021"
 license = "CC-BY-NC-SA-4.0"
 description = "Native Windows and macOS workspace for Codex instances"
