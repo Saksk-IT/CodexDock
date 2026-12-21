@@ -23,6 +23,22 @@ function Assert-DockPublic([string]$Text) {
     }
 }
 
+function Assert-DockAddedLines([string[]]$Patch) {
+    # Both offline desktop tests use the same dummy auth.json from the public
+    # Windows fixture in v0.5.12. Match only the complete, unchanged Rust line.
+    $sample = 'br#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-' + 'offline-dock-fixture"}"#,'
+    $desktopTest = $false
+    $added = foreach ($line in $Patch) {
+        if (!$line.StartsWith('+')) { continue }
+        if ($line.StartsWith('+++ ')) {
+            $desktopTest = $line -cin '+++ b/src/macos/link.rs','+++ b/src/launch/bridge_test.rs'
+        }
+        if ($desktopTest -and $line.Substring(1).Trim().Equals($sample, [StringComparison]::Ordinal)) { continue }
+        $line
+    }
+    Assert-DockPublic ($added -join [Environment]::NewLine)
+}
+
 function Assert-DockPatch([string[]]$Range) {
     $files = @(Invoke-DockGit diff --no-renames --name-only --diff-filter=ACMRT @Range --)
     foreach ($path in $files) {
@@ -30,8 +46,8 @@ function Assert-DockPatch([string[]]$Range) {
             throw "不允许公开此文件 $path"
         }
     }
-    $patch = Invoke-DockGit diff --no-ext-diff --no-textconv --no-renames -U0 @Range --
-    Assert-DockPublic (($patch | Where-Object { $_ -match '^\+' }) -join [Environment]::NewLine)
+    $patch = Invoke-DockGit diff --no-ext-diff --no-textconv --no-renames --dst-prefix=b/ -U0 @Range --
+    Assert-DockAddedLines $patch
 }
 
 function Invoke-DockCargo {

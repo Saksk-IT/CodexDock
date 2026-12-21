@@ -628,11 +628,12 @@ enum LayoutTest {
                 guard let menu = note.object as? NSMenu else { return }
                 RunLoop.main.perform(inModes: [.eventTracking, .default]) {
                     MainActor.assumeIsolated {
-                        menu.cancelTrackingWithoutAnimation()
                         guard let submenu = menu.item(withTitle: item.name)?.submenu else {
+                            menu.cancelTrackingWithoutAnimation()
                             print("Fixture menu entries: \(menu.items.map(\.title))")
                             return
                         }
+                        menu.cancelTrackingWithoutAnimation()
                         submenu.update()
                         let index = submenu.indexOfItem(withTitle: "删除实例…")
                         guard index >= 0, submenu.item(at: index)?.isEnabled == true else {
@@ -648,13 +649,19 @@ enum LayoutTest {
         defer { NotificationCenter.default.removeObserver(token) }
         let rect = view.convert(view.bounds, to: nil)
         let point = NSPoint(x: rect.midX, y: rect.midY - 4)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
             guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
             else { throw LaunchError(message: "无法点击归档实例菜单") }
-            NSApp.postEvent(event, atStart: false)
+            return event
         }
+        // The previous recovery test opens another app. The first posted click
+        // can be consumed by activation. Send the press to this host directly,
+        // with its release already queued for AppKit's nested tracking loop.
+        let down = try mouse(.leftMouseDown)
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: true)
+        window.sendEvent(down)
         for _ in 0..<35 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(60)) }
     }
 
@@ -701,14 +708,22 @@ enum LayoutTest {
         for action in ["remove-cancel","remove-confirm"] {
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
-            try await Task.sleep(for: .milliseconds(300))
+            for _ in 0..<60 where !window.isKeyWindow || archivedMenu?.window !== window {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard window.isKeyWindow, window.attachedSheet == nil else {
+                throw LaunchError(message: "归档删除测试未获得独立的主窗口")
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
             try await chooseRemoval(item, in: window)
             try await Task.sleep(for: .milliseconds(600))
+            guard fm.fileExists(atPath: file.path) else { throw LaunchError(message: "未确认就删除了测试实例") }
+            guard workspace.removal?.id == item.id else { throw LaunchError(message: "未触发目标实例的删除菜单操作") }
             guard let sheet = window.attachedSheet, var surface = sheet.contentView,
                   let button = action == "remove-cancel" ? removeCancel : removeConfirm,
-                  button.window === sheet, button.bounds.width > 30, fm.fileExists(atPath: file.path),
+                  button.window === sheet, button.bounds.width > 30,
                   workspace.removalBlock(item) == nil else {
-                throw LaunchError(message: "删除确认页未出现，或未确认就删除")
+                throw LaunchError(message: "删除确认页未显示可用的 \(action) 控件")
             }
             sheet.makeKeyAndOrderFront(nil)
             while let parent = surface.superview { surface = parent }
