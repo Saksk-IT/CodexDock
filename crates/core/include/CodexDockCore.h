@@ -21,3 +21,9 @@ bool cd_depleted(CDLimits, CDThresholds);
 double cd_score(CDLimits, CDThresholds, double now);
 bool cd_can_wake(CDLimits, bool flagged, double now);
 uint32_t cd_retry_seconds(uint32_t failures);
+
+uint8_t cd_default_parallel(void);
+uint8_t cd_parallel(uint8_t requested);
+bool cd_can_start(uintptr_t busy, uintptr_t limit, bool directory_busy);
+// Replaces project numbers with source row indices, in dispatch order.
+void cd_recovery_order(uintptr_t *projects, uintptr_t count);

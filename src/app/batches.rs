@@ -35,7 +35,7 @@ impl App {
                 r.parallel = if k == 0 {
                     r.parallel.saturating_sub(1).max(1)
                 } else {
-                    r.parallel.saturating_add(1).min(10)
+                    codexdock_core::recovery::parallel(r.parallel.saturating_add(1))
                 }
             }
             "serial" => r.serial_directory = !r.serial_directory,

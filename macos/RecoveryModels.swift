@@ -8,7 +8,7 @@ enum RecoveryMode: String, Codable, CaseIterable {
 
 struct RecoveryPolicy: Codable, Equatable {
     var mode: RecoveryMode = .off
-    var parallel = 5
+    var parallel = SharedCore.defaultParallel
     var serialDirectory = false
     var allowInterrupt = false
     var automaticPool = false
@@ -119,7 +119,7 @@ struct RecoveryPlan: Codable {
     var options: RecoveryPolicy {
         policy ?? RecoveryPolicy(mode: .multi, parallel: 1, serialDirectory: true)
     }
-    var limit: Int { options.mode == .multi ? min(10, max(1, options.parallel)) : 1 }
+    var limit: Int { options.mode == .multi ? SharedCore.parallel(options.parallel) : 1 }
     var thresholds: SwitchRule { SwitchRule(short: short, week: week) }
     private static func key(_ id: String) -> String { "recovery.v1." + id }
     private static func disabled(_ id: String) -> String { "recovery.off." + id }
@@ -204,16 +204,13 @@ struct RecoveryQueue {
         limit = plan.limit
         serial = plan.options.serialDirectory
         var seen = Set<String>()
-        var counts = [String: Int]()
-        let numbered = targets.filter { seen.insert($0.id).inserted }.map { row in
-            defer { counts[row.project, default: 0] += 1 }
-            return (counts[row.project, default: 0], row)
-        }
-        rows = numbered.sorted { $0.0 < $1.0 }.map(\.1)
+        let unique = targets.filter { seen.insert($0.id).inserted }
+        rows = SharedCore.recoveryOrder(unique.map(\.project)).map { unique[$0] }
     }
     mutating func take() -> RecoveryTarget? {
-        guard active.count < limit,
-              let index = rows.firstIndex(where: { !serial || !active.values.contains($0.project) }) else { return nil }
+        guard let index = rows.firstIndex(where: { row in
+            SharedCore.canStart(busy: active.count, limit: limit, directoryBusy: serial && active.values.contains(row.project))
+        }) else { return nil }
         let row = rows.remove(at: index)
         active[row.id] = row.project
         return row

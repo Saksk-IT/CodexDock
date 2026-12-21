@@ -59,6 +59,30 @@ enum SharedCore {
         cd_can_wake(observation(limits), flagged, now)
     }
 
+    static var defaultParallel: Int { Int(cd_default_parallel()) }
+
+    static func parallel(_ requested: Int) -> Int {
+        Int(cd_parallel(UInt8(clamping: requested)))
+    }
+
+    static func canStart(busy: Int, limit: Int, directoryBusy: Bool) -> Bool {
+        cd_can_start(UInt(busy), UInt(limit), directoryBusy)
+    }
+
+    static func recoveryOrder(_ projects: [String]) -> [Int] {
+        var numbers = [String: UInt]()
+        var rows = projects.map { project -> UInt in
+            if let id = numbers[project] { return id }
+            let id = UInt(numbers.count)
+            numbers[project] = id
+            return id
+        }
+        rows.withUnsafeMutableBufferPointer { buffer in
+            cd_recovery_order(buffer.baseAddress, UInt(buffer.count))
+        }
+        return rows.map { Int($0) }
+    }
+
     static func retryDelay(_ failures: Int) -> TimeInterval {
         Double(cd_retry_seconds(UInt32(clamping: failures)))
     }

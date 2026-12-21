@@ -1721,7 +1721,7 @@ impl App {
                 let r = self.data.scoped_rule(self.scope);
                 if k==3 {
                     ensure!(!r.prompt.trim().is_empty() && r.hourly<100 && r.weekly<100,"请先填写提示词并把阈值设为 100% 以下");
-                    self.batch_rule=r.clone();self.batch_rule.parallel=self.batch_rule.parallel.clamp(1,10);
+                    self.batch_rule=r.clone();self.batch_rule.parallel=codexdock_core::recovery::parallel(self.batch_rule.parallel);
                     self.batch_rule.multi=true;self.batch_rule.auto_resume=true;self.batch_rule.quota_alert=false;
                     self.sheet=0.;self.popup=Some(Popup::BatchSettings);
                     return Ok(())

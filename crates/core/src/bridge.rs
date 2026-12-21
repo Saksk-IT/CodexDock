@@ -76,3 +76,33 @@ pub extern "C" fn cd_can_wake(raw: Observation, flagged: bool, now: f64) -> bool
 pub extern "C" fn cd_retry_seconds(failures: u32) -> u32 {
     quota::retry_seconds(failures)
 }
+
+#[no_mangle]
+pub extern "C" fn cd_default_parallel() -> u8 {
+    crate::recovery::DEFAULT_PARALLEL
+}
+
+#[no_mangle]
+pub extern "C" fn cd_parallel(requested: u8) -> u8 {
+    crate::recovery::parallel(requested)
+}
+
+#[no_mangle]
+pub extern "C" fn cd_can_start(busy: usize, limit: usize, directory_busy: bool) -> bool {
+    crate::recovery::blocker(busy, limit, directory_busy).is_none()
+}
+
+/// # Safety
+/// The caller must lend an exclusive, aligned, initialized array of
+/// `count` project numbers for this call. No references are retained.
+#[no_mangle]
+pub unsafe extern "C" fn cd_recovery_order(projects: *mut usize, count: usize) {
+    use crate::recovery::{order, TieBreak};
+    if count == 0 || projects.is_null() || count > isize::MAX as usize / size_of::<usize>() {
+        return;
+    }
+    // SAFETY: Swift borrows the array using withUnsafeMutableBufferPointer.
+    let rows = unsafe { std::slice::from_raw_parts_mut(projects, count) };
+    let indices = order(rows.iter().copied().enumerate(), TieBreak::InputOrder);
+    rows.copy_from_slice(&indices);
+}

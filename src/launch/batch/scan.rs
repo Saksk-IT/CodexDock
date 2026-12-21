@@ -112,31 +112,27 @@ pub(super) fn recompute(row: &mut Row, t: &Current, since: i64, empty: bool) -> 
     if !row.matches(t) {
         return Changed;
     }
-    if t.active {
-        return if t.waiting {
-            Approval
-        } else if t.state.as_deref() == Some("inProgress") && t.turn.is_some() {
-            Active
-        } else {
-            Unknown
-        };
-    }
-    match t.state.as_deref() {
-        Some("failed")
-            if t.error.as_deref() == Some("usageLimitExceeded")
-                || empty && t.error.as_deref() == Some("rateLimitExceeded") =>
+    use codexdock_core::recovery::{inspect, Turn};
+    match inspect(
+        t.active,
+        t.waiting,
+        t.turn.is_some(),
+        t.state.as_deref(),
+        t.error.as_deref(),
+        empty,
+    ) {
+        Turn::Waiting => Approval,
+        Turn::Running => Active,
+        Turn::Quota
+            if t.turn.is_some() && t.completed.is_some_and(|end| end >= since && end <= now()) =>
         {
-            if t.turn.is_some() && t.completed.is_some_and(|end| end >= since && end <= now()) {
-                Quota
-            } else {
-                Skip
-            }
+            Quota
         }
-        Some("failed") => Error,
-        Some("completed") => Finished,
-        Some("interrupted" | "cancelled" | "canceled") => Cancelled,
-        None if t.turn.is_none() => Skip,
-        _ => Unknown,
+        Turn::Quota | Turn::Missing => Skip,
+        Turn::Failed => Error,
+        Turn::Completed => Finished,
+        Turn::Interrupted | Turn::Cancelled => Cancelled,
+        Turn::Unknown => Unknown,
     }
 }
 
@@ -390,7 +386,7 @@ impl Run {
                 .max()
                 .unwrap_or_default(),
             plan.rows.len(),
-            usize::from(self.rule.parallel.clamp(1, 10)),
+            usize::from(codexdock_core::recovery::parallel(self.rule.parallel)),
             if self.rule.serial_directory {
                 "每个目录一次只运行 1 条会话"
             } else {

@@ -425,7 +425,7 @@ impl Default for Rule {
             quota_alert: false,
             auto_resume: false,
             multi: false,
-            parallel: 5,
+            parallel: codexdock_core::recovery::DEFAULT_PARALLEL,
             serial_directory: false,
             allow_interrupt: false,
             excluded_projects: Vec::new(),

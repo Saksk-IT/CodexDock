@@ -70,14 +70,22 @@ pub(super) fn inspect(
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .context("缺少轮次")?;
-    let state = match turn["status"].as_str() {
-        _ if active && waiting => "waiting",
-        Some("inProgress") if active => "running",
+    use codexdock_core::recovery::{self, Turn};
+    let state = match recovery::inspect(
+        active,
+        waiting,
+        true,
+        turn["status"].as_str(),
+        turn["error"]["codexErrorInfo"].as_str(),
+        false,
+    ) {
+        Turn::Waiting => "waiting",
+        Turn::Running => "running",
+        Turn::Quota => "quota",
+        Turn::Completed => "completed",
+        Turn::Interrupted => "interrupted",
+        Turn::Failed | Turn::Cancelled => "stopped",
         _ if active => anyhow::bail!("活动轮次不明"),
-        Some("failed") if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" => "quota",
-        Some("completed") => "completed",
-        Some("interrupted") => "interrupted",
-        Some("failed" | "cancelled" | "canceled") => "stopped",
         _ => anyhow::bail!("轮次尚未结束或状态未知"),
     };
     let meta = fs::metadata(cwd)?;

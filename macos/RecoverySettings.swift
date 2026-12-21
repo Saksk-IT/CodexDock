@@ -123,7 +123,7 @@ struct RecoverySettings: View {
                 }
             }
             if policy.mode == .multi {
-                Stepper("每个实例最多同时 \(policy.parallel) 条", value: $policy.parallel, in: 1...10)
+                Stepper("每个实例最多同时 \(policy.parallel) 条", value: $policy.parallel, in: 1...SharedCore.parallel(.max))
                 Toggle("同一工作目录一次只运行一条", isOn: $policy.serialDirectory)
                 if policy.discover {
                     Toggle("倒计时 8 秒后允许中断正在执行的任务", isOn: $policy.allowInterrupt)

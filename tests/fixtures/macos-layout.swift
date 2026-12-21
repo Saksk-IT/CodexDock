@@ -775,6 +775,12 @@ enum LayoutTest {
               plan.pending(all).map(\.id) == [one.id, two.id, three.id],
               (try? plan.checkActivity([waiting])) == nil, (try? plan.checkActivity([active])) == nil
         else { throw LaunchError(message: "全局规则、活动保护或桌面范围异常") }
+        guard SharedCore.recoveryOrder([]).isEmpty,
+              SharedCore.recoveryOrder(["a", "b", "b", "a"]) == [0, 1, 2, 3],
+              SharedCore.recoveryOrder(["a", "a", "b", "b"]) == [0, 2, 1, 3],
+              [-1, 0, 5, 11, .max].map(SharedCore.parallel) == [1, 1, 5, 10, 10] else {
+            throw LaunchError(message: "共享调度顺序或并发限制异常")
+        }
         var queue = RecoveryQueue([one, two, three, one], plan: plan)
         guard queue.take()?.id == one.id, queue.take()?.id == three.id, queue.take() == nil else {
             throw LaunchError(message: "项目轮转异常")
