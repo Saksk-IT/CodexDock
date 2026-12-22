@@ -2,7 +2,7 @@
 
 CodexDock 是一款本地多实例工作台，支持 Windows x64 和 [Apple Silicon Mac](docs/macOS.md)。你可以为不同项目分别启动 Codex 桌面版或 CLI，集中管理账号、查看额度，在切换账号后继续原来的会话。Mac 版还可以从独立实例启动 ChatGPT。
 
-[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.18) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.15) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.19) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.15) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
@@ -34,7 +34,7 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 
 手动换号前请保存工作。确认后若退出超时，工作台会强制关闭该实例的桌面版和关联的 Skydive。**账号与额度 → 授权** 支持内置登录页和系统浏览器。可在「本机资料」复制密码和动态验证码。资料以明文保存在当前 Mac 用户的应用数据目录，只有手动迁移旧资料时才会请求钥匙串。
 
-请从[Mac 发布页](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.18)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。0.5.17 起，Mac 独立检查签名清单，GitHub API 限流时也能检测更新。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
+请从[Mac 发布页](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.19)选择带有 `macos-arm64` 的 DMG 或 ZIP，并核对同名 SHA-256 文件。当前 Mac 包使用 ad hoc 签名，未经 Apple 公证，首次打开时 macOS 可能拦截。0.5.7 起可在 **设置 → 关于与更新** 开启自动下载、验签并在退出时安装。0.5.17 起，Mac 独立检查签名清单，GitHub API 限流时也能检测更新。安装、升级和本机数据说明见 [macOS 使用指南](docs/macOS.md) 和 [双平台功能对照](docs/平台功能对照.md)。
 
 ## Windows 特色功能
 
@@ -83,7 +83,9 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 
 ## 开发与发布
 
-用 `.\test.ps1` 验证当前代码，`.\merge.ps1` 测试并合入本地 main。发布时可直接用 `.\release.ps1` 完成测试、合并、本机签名和 GitHub 发布。Windows x64 和 Mac arm64 的安装包核对齐全后一起公开。网络中断后用 `.\release.ps1 -Retry` 补传。
+[双平台设计画布](docs/design/README.md) 包含离线交互画布、可编辑的分层稿和窗口尺寸。拉取仓库后，用浏览器打开 `docs/design/CodexDock-画布.html` 即可查看。
+
+用 `.\test.ps1` 验证当前代码，`.\merge.ps1` 测试并合入本地 main。发布时可直接用 `.\release.ps1` 完成测试、合并、本机签名和 GitHub 发布。单独发布 Mac arm64 或 Windows x64 时，分别加 `-MacOnly` 或 `-WindowsOnly`，保留另一端的更新清单。网络中断后用 `.\release.ps1 -Retry` 补传。
 
 [本地开发](docs/开发流程.md) · [换机](docs/多端协作.md) · [密钥迁移与发布](docs/版本发布.md)
 
