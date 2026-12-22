@@ -923,3 +923,31 @@ pub(super) fn draw(
     let right = instances(c, m, ids, count, operations, tasks, right + 16.);
     left.max(right) + 18.
 }
+
+/// Keep the selected rule and queue bound to the detail page's own unit.
+pub(super) fn local(
+    c: &mut Canvas,
+    m: &Model,
+    y: f32,
+    i: usize,
+    ops: &Operations,
+    tasks: &Tasks,
+) -> f32 {
+    let rule = m.rule(i);
+    let count = m
+        .candidate_ids(rule)
+        .filter(|&k| !tasks.busy(&m.accounts[k].id))
+        .filter(|&k| !ops.values().any(|op| op.reserves(&m.accounts[k].id)))
+        .count();
+    c.panel(Rect(28., y, 242., 166.));
+    c.t(48., y + 14., 200., "实例恢复规则", 16, INK, true);
+    c.t(48., y + 52., 200., &m.units[i].profile.name, 14, SUB, false);
+    c.button(
+        Rect(48., y + 104., 198., 36.),
+        "本实例恢复日志",
+        ("recoveryLog", 0),
+        0,
+    );
+    let bottom = settings(c, m, Some(i), y);
+    instances(c, m, &[i], count, ops, tasks, bottom + 16.) + 18.
+}

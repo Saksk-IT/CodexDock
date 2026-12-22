@@ -59,6 +59,7 @@ pub type RunKey = (u32, i32, u64);
 pub struct Entry {
     pid: u32,
     pub time: String,
+    pub stamp: i64,
     pub unit: i32,
     pub ticket: u64,
     pub event: String,
@@ -80,6 +81,7 @@ impl Entry {
         let message = fields.next()?;
         Some(Self {
             pid,
+            stamp: time.timestamp(),
             time: time.format("%m-%d %H:%M:%S").to_string(),
             unit,
             ticket,

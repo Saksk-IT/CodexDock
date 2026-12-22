@@ -17,6 +17,7 @@ struct SidebarProbe: NSViewRepresentable {
         if key == "archived-menu" { LayoutTest.archivedMenu = view }
         if key == "remove-cancel" { LayoutTest.removeCancel = view }
         if key == "remove-confirm" { LayoutTest.removeConfirm = view }
+        if key.hasPrefix("tour-next-") {LayoutTest.tourNext = view; LayoutTest.tourKey = key}
     }
 }
 
@@ -50,6 +51,42 @@ enum LayoutTest {
     static weak var archivedMenu: NSView?
     static weak var removeCancel: NSView?
     static weak var removeConfirm: NSView?
+    static weak var tourNext: NSView?
+    static var tourKey = ""
+
+    static func verifyTour(_ workspace: Workspace, in window: NSWindow, view: NSView) async throws {
+        let selection = workspace.selection
+        let tab = workspace.detailTab
+        let saved = UserDefaults.standard.bool(forKey: "showSidebar")
+        NotificationCenter.default.post(name: .replayDockTour, object: nil)
+        for step in 0..<6 {
+            try await Task.sleep(for: .milliseconds(380))
+            guard let button = tourNext, button.window === window, tourKey == "tour-next-\(step)" else {
+                throw LaunchError(message: "新手教程第 \(step+1) 步没有出现，\(tourKey)")
+            }
+            let frame = button.convert(button.bounds, to: nil)
+            guard frame.width > 40, frame.minY > 0, frame.maxY < window.frame.height else {
+                throw LaunchError(message: "教程按钮越界 \(frame)")
+            }
+            try capture(view, page: "tour-\(step+1)")
+            let point = NSPoint(x: frame.midX, y: frame.midY)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard
+                    let event = NSEvent.mouseEvent(
+                        with: kind, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: step * 2 + (kind == .leftMouseDown ? 1 : 2), clickCount: 1,
+                        pressure: kind == .leftMouseDown ? 1 : 0)
+                else { throw LaunchError(message: "无法构造教程点击事件") }
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        guard workspace.selection == selection, workspace.detailTab == tab,
+            tourNext?.window == nil, UserDefaults.standard.bool(forKey: "showSidebar") == saved
+        else { throw LaunchError(message: "教程结束后没有恢复原来的页面") }
+        print("PASS six native spotlight steps and restored selection")
+    }
 
     static func clickActivities(_ workspace: Workspace, in window: NSWindow, instance: Instance) async throws {
         NSApp.activate()
@@ -614,7 +651,7 @@ enum LayoutTest {
     static func verifyPaths() throws {
         let buttons = ["项目目录", "实例目录", "桌面版", "Codex CLI"].compactMap { frames[$0] }
         guard buttons.count == 4, let first = buttons.first, let divider = frames["divider"],
-              abs(divider.minX - 220) <= 1, divider.width <= 1,
+              abs(divider.minX - 211) <= 1, divider.width <= 1,
               buttons.allSatisfy({ abs($0.midX - first.midX) <= 0.5 && $0.width >= 22 && $0.height >= 22 })
         else { throw LaunchError(message: "目录按钮或分栏未对齐 \(frames)") }
     }
@@ -666,7 +703,7 @@ enum LayoutTest {
         guard !paused.busy, paused.state == nil, paused.recoveryTasks.isEmpty else {
             throw LaunchError(message: "权限引导期间启动了后台任务")
         }
-        try await panel(AccessGuide(firstLaunch: true), page: "permissions", size: NSSize(width: 620, height: 610))
+        try await panel(AccessGuide(firstLaunch: true), page: "permissions", size: NSSize(width: 980, height: 708))
         print("PASS access setup migration, separate test builds, repeated launches, links and paused scheduler")
     }
 
@@ -1108,17 +1145,17 @@ enum LayoutTest {
 
     static func verifyWidths(_ workspace: Workspace, in window: NSWindow, item: Instance) async throws {
         NSApp.activate()
-        for (width, height) in [(800, 540), (1032, 668), (1320, 780)] {
+        for (width, height) in [(800, 540), (1032, 668), (1280, 800), (1320, 780)] {
             window.setContentSize(NSSize(width: width, height: height))
             window.makeKeyAndOrderFront(nil)
             var baseline: CGFloat?
-            let pages = Workspace.pages + ["account", "manual", "threads", "paths"]
+            let pages = Workspace.pages + ["account", "manual", "threads", "unit-recovery", "unit-proxy"]
             for page in pages {
                 let names: [String]
                 switch page {
-                case "account", "threads", "paths":
+                case "account", "threads", "unit-recovery", "unit-proxy":
                     workspace.selection = item.id
-                    workspace.detailTab = page == "paths" ? 2 : (page == "threads" ? 1 : 0)
+                    workspace.detailTab = page == "unit-recovery" ? 2 : (page == "unit-proxy" ? 3 : (page == "threads" ? 1 : 0))
                     names = ["instance-title"]
                 case "manual":
                     workspace.recoveryID = item.id
@@ -1147,13 +1184,13 @@ enum LayoutTest {
                 }
                 #endif
                 guard var view = window.contentView, let divider = frames["divider"],
-                      window.toolbar?.isVisible == true, window.titleVisibility == .hidden else {
-                    throw LaunchError(message: "工具栏未显示或仍有系统标题 \(width) \(page)")
+                      frames["sidebar-toggle"]?.width == 30, window.titleVisibility == .hidden else {
+                    throw LaunchError(message: "侧栏按钮未显示或仍有系统标题 \(width) \(page)")
                 }
                 while let parent = view.superview { view = parent }
                 try capture(view, page: "\(page)-\(width)")
                 for name in names {
-                    guard let rect = frames[name], rect.width > 10, abs(rect.minX - divider.maxX - 24) <= 2,
+                    guard let rect = frames[name], rect.width > 10, abs(rect.minX - divider.maxX - 32) <= 2,
                           rect.maxX <= CGFloat(width) - 21 else {
                         throw LaunchError(message: "\(page) \(width) \(name) 边界异常 \(String(describing: frames[name])) 分栏 \(divider)")
                     }
@@ -1167,17 +1204,41 @@ enum LayoutTest {
                 if page == "overview" {
                     guard let refresh = frames["overview-refresh"], let create = frames["overview-create"],
                           abs(refresh.midY - create.midY) <= 1, abs(refresh.height - create.height) <= 2,
-                          refresh.maxX + 5 <= create.minX, abs(create.maxX - CGFloat(width) + 24) <= 2
+                          refresh.maxX + 5 <= create.minX, abs(create.maxX - CGFloat(width) + 32) <= 2
                     else { throw LaunchError(message: "实例总览按钮未对齐 \(width) \(frames)") }
                 }
                 if page == "account" {
                     guard let meter = accountSkydive, meter.window === window, meter.bounds.height > 20,
-                          meter.bounds.width > 230, meter.convert(meter.bounds, to: nil).minX > divider.maxX,
+                          meter.bounds.width > 110, meter.convert(meter.bounds, to: nil).minX > divider.maxX,
                           meter.convert(meter.bounds, to: nil).maxX < CGFloat(width) else {
                         throw LaunchError(message: "账号与额度页未完整显示 Skydive 余额和重置时间 \(width)")
                     }
                 }
-                if page == "paths" { try verifyPaths() }
+                if page.hasPrefix("unit-") {
+                    guard workspace.selection == item.id else { throw LaunchError(message: "实例标签切换后丢失选择") }
+                }
+            }
+            if width == 1280, var view = window.contentView {
+                while let parent = view.superview { view = parent }
+                guard DockInk.landscapes.count == 3 else { throw LaunchError(message: "实例卡片插图缺失") }
+                workspace.selection = "overview"
+                workspace.layoutDark = true
+                let appearance = window.appearance
+                window.appearance = NSAppearance(named: .darkAqua)
+                try await Task.sleep(for: .milliseconds(350))
+                try capture(view, page: "overview-dark")
+                workspace.layoutDark = false
+                window.appearance = appearance
+                UserDefaults.standard.set(false, forKey: "showSidebar")
+                try await Task.sleep(for: .milliseconds(350))
+                guard let cut = frames["divider"], abs(cut.maxX - 80) < 2,
+                    let title = frames["overview-title"], abs(title.minX - 112) < 2
+                else { throw LaunchError(message: "折叠侧栏后内容未对齐") }
+                try capture(view, page: "overview-compact")
+                try await verifyTour(workspace, in: window, view: view)
+                UserDefaults.standard.set(true, forKey: "showSidebar")
+                try await Task.sleep(for: .milliseconds(300))
+                print("PASS overview artwork, dark appearance and compact sidebar")
             }
             print("PASS layout \(width) × \(height), \(pages.count) pages, titles, divider, controls and paths")
         }
@@ -1869,6 +1930,15 @@ enum LayoutTest {
             try await verifyDrawings()
             try await verifyCallbacks()
             try verifyManagement(live: a, idle: b, state: workspace.state)
+            let samples: [[Int?]?] = [[nil, nil, nil, nil, nil, 15, nil], [nil, nil, nil, nil, nil, 1, 0], nil]
+            let todayReport = SharedCore.usageReport(samples, fullWeek: false)
+            let weekReport = SharedCore.usageReport(samples, fullWeek: true)
+            guard todayReport.total == 0, todayReport.rows.map(\.index) == [1, 0, 2],
+                todayReport.rows[1].amount == nil, weekReport.total == 16, weekReport.trend?[5] == 16,
+                weekReport.rows.first?.index == 0, SharedCore.usageShare(18600, total: 70000) == 26.6,
+                SharedCore.usageVisible(1, bound: true), !SharedCore.usageVisible(1, bound: false),
+                SharedCore.taskMatches(3, active: true, failed: true, replied: true)
+            else { throw LaunchError(message: "任务筛选或用量统计的原生接口返回异常") }
             guard workspace.active.map(\.id) == ["a","b"], workspace.pool.map(\.id) == ["second"],
                   workspace.refreshTargets.map(\.id) == ["a","second"], workspace.related(linked)?.id == a.id,
                   Draft.account().email != nil, Draft().email == nil, Draft(spare).email == spare.email,
@@ -1907,7 +1977,10 @@ enum LayoutTest {
             else { throw LaunchError(message: "自动续跑范围或额度异常") }
             workspace.accounts[a.id] = Account(email: "example@example.invalid", plan: "Plus",
                 workspace: "开发", updated: now, limits: limits, warning: nil, message: nil, reply: nil,
-                daily: (10...23).map { UsageDay(date: "2026-01-\($0)", tokens: (($0 * 179) % 1400 + 200) * 100000) }, binding: "proof")
+                daily: [10200, 14800, 21600, 12100, 16400, 25500, 18600].enumerated().map { offset, tokens in
+                    let day = Calendar.current.date(byAdding: .day, value: offset - 6, to: Date())!
+                    return UsageDay(date: day.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()), tokens: tokens)
+                }, binding: "proof")
             let snapshot = #"{"endsAt":\#(now+900000),"trial":{"remaining":82,"exhausted":false,"minutes":49,"resetAt":\#(now+287400),"willReset":true}}"#
             let sky = try JSONDecoder().decode(SkydiveQuota.self, from: Data(snapshot.utf8))
             var active = workspace.accounts[a.id]
@@ -1958,7 +2031,8 @@ enum LayoutTest {
             }
             workspace.busy = false
             workspace.desktopProgress[a.id] = nil
-            for (page, tab, width, height) in [("paths", 2, 940, 620), ("paths-small", 2, 800, 540), ("account", 0, 800, 540),
+            var libraryTitle: CGRect?
+            for (page, tab, width, height) in [("unit-recovery", 2, 940, 620), ("unit-recovery-small", 2, 800, 540), ("account", 0, 800, 540),
                                                ("unbound", 0, 940, 620), ("empty-threads", 1, 800, 540),
                                                ("overview", 0, 800, 540), ("recovery-hub", 0, 800, 540),
                                                ("activities", 0, 940, 620), ("library-wide", 0, 940, 620),
@@ -1979,11 +2053,11 @@ enum LayoutTest {
                 guard var view = window.contentView else { throw LaunchError(message: "窗口内容为空") }
                 while let parent = view.superview { view = parent }
                 try capture(view, page: page)
-                if tab == 2 { try verifyPaths() }
+                if page == "library" {libraryTitle = frames["library-title"]}
                 if page == "sessions" {
-                    guard let library = frames["library-title"], let sessions = frames["sessions-title"],
+                    guard let library = libraryTitle, let sessions = frames["sessions-title"],
                           abs(library.minX - sessions.minX) <= 1, abs(library.minY - sessions.minY) <= 4 else {
-                        throw LaunchError(message: "会话总览与账号库的标题未对齐")
+                        throw LaunchError(message: "会话总览与账号库的标题未对齐 \(String(describing: libraryTitle)) / \(String(describing: frames["sessions-title"]))")
                     }
                 }
             }
@@ -2004,6 +2078,34 @@ enum LayoutTest {
             try await Task.sleep(for: .milliseconds(350))
             try capture(content, page: "test-runs")
             try await verifyWidths(workspace, in: window, item: a)
+            if let snapshot = workspace.state {
+                for folders in [true, false] {
+                    try await panel(
+                        InstancePaths(state: snapshot, item: a, folders: folders).padding(26),
+                        page: folders ? "paths" : "client", size: NSSize(width: 680, height: 400))
+                }
+                try verifyPaths()
+                let prefs = UserDefaults.standard
+                let previous = prefs.object(forKey: "menuSessions")
+                let visible = prefs.object(forKey: "showMenuBar")
+                let oldCounts = workspace.menuCounts
+                defer {
+                    prefs.set(previous, forKey: "menuSessions")
+                    prefs.set(visible, forKey: "showMenuBar")
+                    workspace.menuCounts = oldCounts
+                }
+                prefs.set(true, forKey: "showMenuBar")
+                prefs.set(true, forKey: "menuSessions")
+                workspace.menuCounts[a.id] = SessionCounts(pid: 1234, page: History(threads: [waiting, running], cursor: nil))
+                guard workspace.sessionBadge == "待处理 1 · 进行中 1", workspace.counts(for: b) == nil else {
+                    throw LaunchError(message: "菜单栏未按实例展示会话状态")
+                }
+                let menu = DockMenu(workspace: workspace)
+                try await panel(menu, page: "menu-bar", size: NSSize(width: 344, height: 514))
+                try await panel(menu.instanceCommands(a, 1), page: "menu-instance", size: NSSize(width: 264, height: 278))
+                try await panel(UsagePage(workspace: workspace, item: a), page: "instance-usage", size: NSSize(width: 760, height: 560))
+                print("PASS menu session counts, instance menu and account usage")
+            }
             try await verifyAccessGuide()
             try await panel(UpdateSettings(workspace: workspace), page: "about", size: NSSize(width: 550, height: 490))
             try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
@@ -2023,6 +2125,11 @@ enum LayoutTest {
                             size: NSSize(width: 570, height: 620))
             try await verifyRecovery(workspace, item: a, in: window)
             try await verifyDesktopBeforeSending()
+            // The two foreground cases are available separately via --test-windows.
+            if CommandLine.arguments.contains("--test-layout") {
+                print("PASS layout-only suite, excluding foreground window tests")
+                exit(0)
+            }
             try await verifyRemoval(workspace, in: window)
             try await verifyWindows()
             exit(0)

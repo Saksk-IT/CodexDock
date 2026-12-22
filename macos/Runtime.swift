@@ -498,7 +498,7 @@ final class Workspace: ObservableObject {
     }
     private var pendingLogins = Set<String>()
 
-    static let pages = ["overview", "library", "routes", "activities", "sessions", "recovery"]
+    static let pages = ["overview", "library", "activities", "sessions", "recovery", "usage", "routes", "settings"]
 
     var current: Instance? { state?.instances.first { $0.id == selection } }
     var library: [Instance] { state?.library ?? [] }
@@ -681,8 +681,8 @@ final class Workspace: ObservableObject {
                     if let item = library.first(where: { $0.id == saved }) {
                         QualityMark.record(item, previous: prior[saved]?.options.flagged ?? false)
                     }
-                    selection = "library"
-                    notice = "账号已保存，可在账号库中授权或绑定实例。"
+                    if current?.accountId != saved { selection = "library" }
+                    notice = "账号已保存。"
                 }
                 if arguments.first == "classify" {
                     selection = snapshot.instances.contains(where: { $0.id == arguments.last }) ? arguments.last : "library"

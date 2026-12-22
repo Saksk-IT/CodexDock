@@ -138,8 +138,8 @@ struct DockApp: App {
                 }
                 #endif
         }
-        .defaultSize(width: 1000, height: 700)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1280, height: 800)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandMenu("工作台") {
                 Button("实例总览") { workspace.selection = "overview" }.keyboardShortcut("0")
@@ -148,6 +148,7 @@ struct DockApp: App {
                 Button("任务记录") { workspace.selection = "activities" }.keyboardShortcut("3")
                 Button("会话总览") { workspace.selection = "sessions" }.keyboardShortcut("4")
                 Button("会话恢复") { workspace.selection = "recovery" }.keyboardShortcut("5")
+                Button("用量统计") { workspace.selection = "usage" }.keyboardShortcut("6")
                 Divider()
                 Button("刷新全部额度") { workspace.enqueue(workspace.refreshTargets) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -158,7 +159,7 @@ struct DockApp: App {
             DockMenu(workspace: workspace)
         } label: {
             MenuLabel(workspace: workspace)
-        }
+        }.menuBarExtraStyle(.window)
     }
 }
 
@@ -170,7 +171,7 @@ struct Dashboard: View {
     @ObservedObject private var updates = Updates.shared
 
     @AppStorage("showSidebar") private var showSidebar = true
-    @AppStorage("sidebarWidth") private var sidebarWidth = 220.0
+    @AppStorage("sidebarWidth") private var sidebarWidth = 211.0
     @GestureState private var drag = 0.0
 
     static func columnWidth(_ preferred: Double, available: Double) -> Double {
@@ -186,31 +187,121 @@ struct Dashboard: View {
                         let width = Self.columnWidth(sidebarWidth, available: available)
                         sidebarWidth = Self.columnWidth(width + gesture.translation.width, available: available)
                     })
-                .onTapGesture(count: 2) { sidebarWidth = 220 }
+                .onTapGesture(count: 2) { sidebarWidth = 211 }
                 .onHover { over in
                     if over { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                 }
         }.zIndex(1)
     }
 
+    @AppStorage("completedTour") private var completed = false
+    @State private var step: Int?
+    @State private var beforeTour: String?
+    @State private var oldTab = 0
+    @State private var oldSidebar = true
+
+    private func tour(_ n: Int) {
+        if step == nil {
+            beforeTour = workspace.selection
+            oldTab = workspace.detailTab
+            oldSidebar = showSidebar
+        }
+        if n == 6 {
+            completed = true
+            step = nil
+            showSidebar = oldSidebar
+            workspace.selection = beforeTour
+            workspace.detailTab = oldTab
+            return
+        }
+        showSidebar = true
+        workspace.selection = n == 4 ? "activities" : (n == 3 ? workspace.active.first?.id ?? "overview" : "overview")
+        step = n
+    }
+
+    private func focus(_ n: Int, _ size: CGSize, _ left: CGFloat) -> CGRect {
+        let x = left + 32, empty = workspace.active.isEmpty
+        let card = size.width - left - 64
+        let columns = max(1, Int((card + 16) / 308))
+        switch n {
+        case 0:
+            if empty && workspace.library.isEmpty {
+                return CGRect(x: (size.width + left) / 2 - 142, y: size.height / 2 + 14, width: 284, height: 45)
+            }
+            return CGRect(x: 14, y: 172, width: left - 28, height: 36)
+        case 1: return CGRect(x: size.width - 148, y: 53, width: 116, height: 35)
+        case 2 where !empty:
+            return CGRect(x: x, y: 178, width: (card + 16) / CGFloat(columns) - 16, height: min(436, size.height - 185))
+        case 3 where !empty: return CGRect(x: x, y: 109, width: 340, height: 46)
+        case 2, 3: return CGRect(x: x, y: 178, width: min(340, card), height: 280)
+        case 4: return CGRect(x: 14, y: 212, width: left - 28, height: 36)
+        default: return CGRect(x: left - 46, y: 7, width: 30, height: 28)
+        }
+    }
+
     var body: some View {
-        // Only this divider draws the sidebar seam. Detail views cannot move
-        // it when their content or intrinsic widths change.
         GeometryReader { geometry in
-            let available = geometry.size.width
-            let width = Self.columnWidth(sidebarWidth, available: available)
+            let width = Self.columnWidth(sidebarWidth, available: geometry.size.width)
+            let rail = showSidebar ? Self.columnWidth(width + drag, available: geometry.size.width) : 79
             HStack(spacing: 0) {
-                if showSidebar {
-                    sidebar.frame(width: Self.columnWidth(width + drag, available: available))
-                    separator(available: available)
-                        #if LAYOUT_TEST
+                sidebar.frame(width: rail).background(DockInk.rail)
+                separator(available: geometry.size.width)
+                    .allowsHitTesting(showSidebar)
+                    #if LAYOUT_TEST
                         .background(LayoutProbe(name: "divider"))
-                        #endif
-                }
+                    #endif
                 detail.dockControls().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 40).clipped()
+            }
+            .overlay(alignment: .topLeading) {
+                Button {
+                    showSidebar.toggle()
+                } label: {
+                    Image(systemName: "sidebar.left").frame(width: 30, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(DockInk.muted)
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+                    .help(showSidebar ? "收起侧栏" : "展开侧栏")
+                    #if LAYOUT_TEST
+                        .background(LayoutProbe(name: "sidebar-toggle"))
+                    #endif
+                    .spotlight(5)
+                    .offset(x: showSidebar ? rail - 45 : rail + 15, y: 7)
+            }
+            .overlay(alignment: .topTrailing) {
+                if workspace.busy || !workspace.jobs.isEmpty || !workspace.launching.isEmpty {
+                    ProgressView().controlSize(.small).frame(width: 32, height: 32)
+                        .accessibilityLabel("正在刷新或执行任务")
+                        #if LAYOUT_TEST
+                        .background(SidebarProbe(key: "toolbar-progress"))
+                        #endif
+                        .padding(.trailing, 30)
+                }
+            }
+            .disabled(step != nil)
+            .overlayPreferenceValue(SpotlightAnchors.self) { anchors in
+                if let step {
+                    GeometryReader { proxy in
+                        let fallback = focus(step, geometry.size, rail + 1)
+                        let measured = anchors[step].map { proxy[$0] } ?? fallback
+                        let target = measured.intersects(CGRect(origin: .zero, size: proxy.size)) ? measured : fallback
+                        if workspace.active.isEmpty && (step == 2 || step == 3) {
+                            TourExample(tabs: step == 3).frame(width: target.width, height: target.height)
+                                .position(x: target.midX, y: target.midY)
+                        }
+                        TourOverlay(step: step, area: target, move: tour)
+                    }
+                }
             }
         }
+        .background(DockInk.paper).foregroundStyle(DockInk.ink).tint(DockInk.blue)
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 800, minHeight: 540)
+        .onChange(of: workspace.state != nil, initial: true) {
+            #if !LAYOUT_TEST && !RECOVERY_TEST
+            if workspace.state != nil && !workspace.awaitingPermissions && !completed && step == nil { tour(0) }
+            #endif
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .replayDockTour)) { _ in tour(0) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let notice = workspace.notice {
                 HStack {
@@ -223,44 +314,6 @@ struct Dashboard: View {
                         try? await Task.sleep(for: .seconds(7))
                         if !Task.isCancelled && workspace.notice == notice { workspace.notice = nil }
                     }
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button { showSidebar.toggle() } label: {
-                    Label("显示或隐藏侧栏", systemImage: "sidebar.left")
-                }.keyboardShortcut("s", modifiers: [.control, .command])
-            }
-            ToolbarItem { Spacer() }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if !showSidebar {
-                    Menu {
-                        Button("实例总览") { workspace.selection = "overview" }
-                        Button("账号库") { workspace.selection = "library" }
-                        Button("代理管理") { workspace.selection = "routes" }
-                        Button("任务记录") { workspace.selection = "activities" }
-                        Button("会话总览") { workspace.selection = "sessions" }
-                        Button("会话恢复") { workspace.selection = "recovery" }
-                        Divider()
-                        ForEach(workspace.active) { item in
-                            Button(item.name) { workspace.selection = item.id }
-                        }
-                        Button("新建实例…") { editor = Draft() }
-                    } label: { Label("切换页面", systemImage: "rectangle.stack") }
-                }
-                if workspace.busy || !workspace.jobs.isEmpty || !workspace.launching.isEmpty {
-                    ProgressView().controlSize(.small)
-                        .padding(.leading, 10)
-                        .accessibilityLabel("正在刷新或执行任务")
-                        #if LAYOUT_TEST
-                        .background(SidebarProbe(key: "toolbar-progress"))
-                        #endif
-                }
-                SettingsLink {
-                    Label(updates.tag == nil ? "设置" : "有新版本", systemImage: updates.tag == nil ? "gearshape" : "arrow.down.circle.fill")
-                }
-                Button { workspace.run() } label: { Label("刷新", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r").disabled(workspace.busy)
             }
         }
         .sheet(item: $editor) { draft in
@@ -294,68 +347,69 @@ struct Dashboard: View {
         )) { Button("好", role: .cancel) {} } message: { Text(workspace.error ?? "") }
     }
 
-    private func navigationItem(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).imageScale(.large).frame(width: 18)
-            Text(title)
-        }.padding(.vertical, 4)
-    }
-
-    // Use an explicit destination for the entire row. A changing count must
-    // never wrap the selection tag or become a separate click target.
     private func destination(_ key: String, _ title: String, _ symbol: String, count: Int = 0) -> some View {
-        Button {
+        DockRow(label: title, icon: symbol, expanded: showSidebar, selected: workspace.selection == key, badge: count) {
             workspace.selection = key
-        } label: {
-            HStack(spacing: 8) {
-                navigationItem(title, symbol: symbol)
-                Spacer(minLength: 0)
-                if count > 0 {
-                    Text(count.formatted()).font(.caption.weight(.medium)).monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(.primary.opacity(0.12), in: Capsule())
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .contentShape(Rectangle())
-            #if LAYOUT_TEST
-            .background(SidebarProbe(key: key).allowsHitTesting(false))
-            #endif
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(count > 0 ? "\(count) 项任务" : "")
+        #if LAYOUT_TEST
+        .background(SidebarProbe(key: key).allowsHitTesting(false))
+        #endif
         .accessibilityIdentifier("workspace.\(key)")
-        .tag(key)
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            List(selection: $workspace.selection) {
-                Section("工作台") {
-                    destination("overview", "实例总览", "square.grid.2x2")
-                    destination("library", "账号库", "person.2")
-                    destination("routes", "代理管理", "network")
-                    destination("activities", "任务记录", "clock.arrow.circlepath",
-                                count: workspace.jobs.count + workspace.batch.count)
-                    destination("sessions", "会话总览", "bubble.left.and.bubble.right")
-                    destination("recovery", "会话恢复", "arrow.counterclockwise.circle")
+            HStack(spacing: 10) {
+                DockLogo()
+                if showSidebar {
+                    Text("CodexDock").font(.system(size: 19, weight: .bold)).foregroundStyle(DockInk.ink)
+                    Spacer(minLength: 0)
                 }
-                Section("我的实例") {
-                    ForEach(workspace.active) { item in
-                        HStack(spacing: 10) {
-                            Image(systemName: item.options.favorite ? "star.fill" : "rectangle.stack")
-                                .imageScale(.large).frame(width: 18)
-                            Text(item.name).lineLimit(1)
-                            Spacer()
-                            if let operation = workspace.desktopProgress[item.id] {
-                                ProgressView().controlSize(.small).accessibilityLabel(operation.rawValue)
-                            } else if item.pid != nil {
-                                Circle().fill(.green).frame(width: 7, height: 7)
-                                    .accessibilityLabel(workspace.desktopStatus(item)).help(workspace.desktopHint(item))
-                            }
-                        }
-                        .padding(.vertical, 5).tag(item.id)
+            }.frame(height: 30).padding(.horizontal, 8).padding(.top, 54).padding(.bottom, 18)
+            ScrollView {
+                VStack(spacing: 0) {
+                    if showSidebar {
+                        Text("工作台").frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 12).frame(height: 30)
+                    } else {
+                        Divider().padding(.horizontal, 10).frame(height: 30)
+                    }
+                    VStack(spacing: 4) {
+                        destination("overview", "实例总览", "square.grid.2x2")
+                        destination("library", "账号库", "person.2").spotlight(
+                            0, enabled: !workspace.active.isEmpty || !workspace.library.isEmpty)
+                        destination(
+                            "activities", "任务记录", "clock.arrow.circlepath",
+                            count: workspace.jobs.count + workspace.batch.count
+                        ).spotlight(4)
+                        destination("sessions", "会话总览", "bubble.left")
+                        destination("recovery", "会话恢复", "arrow.counterclockwise.circle")
+                        destination("usage", "用量统计", "chart.bar")
+                        destination("routes", "代理管理", "network")
+                    }
+                    Divider().padding(.horizontal, 8).padding(.top, 20).padding(.bottom, 9)
+                    HStack {
+                        if showSidebar { Text("我的实例"); Spacer(minLength: 0) }
+                        Button {
+                            editor = Draft()
+                        } label: {
+                            Image(systemName: "plus").frame(width: 22, height: 28).contentShape(Rectangle())
+                        }.buttonStyle(.plain).keyboardShortcut("n").disabled(workspace.busy).help("新建实例")
+                    }.frame(height: 36).padding(.horizontal, 12)
+                    if workspace.active.isEmpty && showSidebar {
+                        Button("＋ 新建实例") { editor = Draft() }.buttonStyle(.plain)
+                            .foregroundStyle(DockInk.blue).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    }
+                    ForEach(Array(workspace.active.enumerated()), id: \.element.id) { index, item in
+                        DockRow(
+                            label: item.name, icon: "", expanded: showSidebar,
+                            selected: workspace.selection == item.id, number: index + 1, running: item.pid != nil
+                        ) {
+                            workspace.selection = item.id
+                        }.padding(.vertical, 1)
+                            #if LAYOUT_TEST
+                                .background(SidebarProbe(key: item.id).allowsHitTesting(false))
+                            #endif
                         .contextMenu {
                             Button("编辑实例") { editor = Draft(item) }
                             Button(item.options.favorite ? "取消置顶" : "置顶") {
@@ -379,8 +433,7 @@ struct Dashboard: View {
                     }
                 }
             }
-            .listStyle(.sidebar)
-            Divider()
+            .scrollIndicators(.hidden)
             if let archived = workspace.state?.instances.filter({ $0.options.archived }), !archived.isEmpty {
                 Menu("已归档实例（\(archived.count)）") {
                     ForEach(archived) { item in
@@ -394,15 +447,24 @@ struct Dashboard: View {
                 .background(SidebarProbe(key: "archived-menu"))
                 #endif
             }
-            HStack {
-                Button { editor = Draft() } label: {
-                    navigationItem("新建实例", symbol: "plus.circle")
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            destination("settings", updates.tag == nil ? "设置" : "有新版本", "slider.horizontal.3")
+                .overlay(alignment: .trailing) {
+                    if showSidebar { Text("⌘ ,").padding(.trailing, 16).allowsHitTesting(false) }
                 }
-                .buttonStyle(.plain).keyboardShortcut("n")
-                .padding(.horizontal, 16).padding(.vertical, 10).disabled(workspace.busy)
-            }
-        }
+                .padding(.bottom, 12)
+            Divider().padding(.horizontal, 8)
+            HStack(spacing: 9) {
+                Button {
+                    workspace.run()
+                } label: {
+                    Image(systemName: "checkmark.shield").font(.system(size: 15))
+                }
+                .buttonStyle(.plain).keyboardShortcut("r").disabled(workspace.busy).foregroundStyle(DockInk.green).help(
+                    "刷新本机数据")
+                if showSidebar { Text("本机存储"); Spacer(minLength: 0); Text("v" + Updates.version) }
+            }.padding(.horizontal, 14).frame(height: 60)
+        }.padding(.horizontal, showSidebar ? 12 : 22).font(.system(size: 12, weight: .medium)).foregroundStyle(
+            DockInk.muted)
     }
 
     @ViewBuilder private var detail: some View {
@@ -417,7 +479,11 @@ struct Dashboard: View {
                     ProgressView("正在读取实例和账号…")
                 }
             } else if workspace.selection == "overview" {
-                InstanceOverview(workspace: workspace) { editor = Draft() }
+                InstanceOverview(workspace: workspace, create: { editor = Draft() }, edit: { editor = $0 },touring:step != nil)
+            } else if workspace.selection == "usage" {
+                UsagePage(workspace: workspace)
+            } else if workspace.selection == "settings" {
+                ClientSettings(workspace: workspace, embedded: true)
             } else if workspace.selection == "recovery" {
                 RecoveryHub(workspace: workspace)
             } else if workspace.selection == "library" {
@@ -452,72 +518,247 @@ private struct InstanceView: View {
     let item: Instance
     let edit: () -> Void
     @State private var picking = false
+    @State private var profile: Instance?
+    @State private var dialog: Panel?
+    @State private var mode = "关闭"
+    private enum Panel: String, Identifiable {
+        case client = "客户端", folder = "工作目录", account = "授权与额度详情", usage = "用量统计", rule = "实例恢复规则"
+        var id: String { rawValue }
+    }
+    private var account: Account? { workspace.quotaInfo(item) }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            heading
+            DockTabs(names: ["账号与额度", "最近会话", "会话恢复", "网络代理"], index: $workspace.detailTab).spotlight(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alignment: .bottom) { DockInk.line.frame(height: 1) }.padding(.top, 21)
+            Group {
+                switch workspace.detailTab {
+                case 1: SessionView(workspace: workspace, item: item)
+                case 2: RecoveryBoard(workspace: workspace, items: [item], item: item, scoped: true)
+                case 3: RoutesView(workspace: workspace, unit: item) { _ in edit() }
+                default: accountPage
+                }
+            }.padding(.top, 21)
+        }.pageInset().disabled(workspace.busy)
+            .sheet(isPresented: $picking) { BindingSheet(workspace: workspace, unit: item) }
+            .sheet(item: $profile) { bound in
+                if let current = workspace.current, current.id == item.id,
+                    let linked = workspace.related(current), linked.id == bound.id
+                {
+                    AccountEditor(draft: Draft(linked), workspace: workspace)
+                } else {
+                    Text("账号绑定已更改，请重新打开资料。").padding(30)
+                }
+            }
+            .sheet(item: $dialog) { panel in
+                switch panel {
+                case .usage:
+                    UsagePage(workspace: workspace, item: item).frame(width: 760, height: 560).background(DockInk.paper)
+                case .rule: RecoverySettings(workspace: workspace, item: item, selected: [])
+                default:
+                    VStack(alignment: .leading, spacing: 20) {
+                        HStack {
+                            Text(panel.rawValue).font(.title2.bold())
+                            Text(item.name).foregroundStyle(DockInk.muted)
+                            Spacer()
+                            Button("完成") { dialog = nil }.buttonStyle(DockButton(kind: .main)).keyboardShortcut(
+                                .cancelAction)
+                        }
+                        if panel == .account {
+                            ScrollView { AccountView(workspace: workspace, item: item) }
+                        } else {
+                            InstancePaths(state: state, item: item, folders: panel == .folder)
+                        }
+                    }.padding(26).frame(width: 680, height: panel == .account ? 530 : nil)
+                }
+            }
+            .task(id:workspace.recoveryRevision) {
+                do {
+                    let scope = RecoveryPlan.scope(item.id)
+                    mode = RecoveryPlan.enabled(scope) ? try RecoveryPlan.load(scope)?.options.mode.rawValue ?? "关闭" : "关闭"
+                }
+                catch { mode = "待核对" }
+            }
+    }
+
+    private var heading: some View {
         let operation = workspace.desktopProgress[item.id]
-        let starting = operation != nil
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text(item.name).font(.largeTitle.bold()).lineLimit(1).help(item.name)
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "instance-title"))
-                    #endif
-                if item.pid != nil && !starting {
-                    Label(workspace.desktopStatus(item), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                        .help(workspace.desktopHint(item))
-                }
-                Spacer()
-                Button("编辑实例", action: edit).disabled(starting)
-                if item.pid != nil && !starting {
-                    DesktopControls(workspace: workspace, item: item)
-                }
-            }
-            HStack(spacing: 8) {
-                Button { workspace.openDesktop(item) } label: {
-                    Label(item.pid == nil ? "启动桌面版" : "定位窗口", systemImage: "macwindow")
-                }.buttonStyle(.borderedProminent).disabled(state.desktop == nil || starting)
-                Button { picking = true } label: {
-                    Label(item.accountId == nil ? "选择账号" : "切换账号", systemImage: "person.2")
-                }.disabled(!workspace.readyForSwitch(item))
-                Button { workspace.run(["terminal", item.id]) } label: {
-                    Label("启动 CLI", systemImage: "terminal")
-                }.disabled(state.cli == nil)
-                Button("恢复会话", systemImage: "arrow.counterclockwise") { workspace.detailTab = 1 }.disabled(state.cli == nil)
-            }
-            if let operation {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(operation.rawValue).font(.callout)
-                }
-                .accessibilityElement(children: .combine)
+        return HStack(spacing: 10) {
+            Text(item.name).font(.system(size: 26, weight: .bold)).lineLimit(1).truncationMode(.middle).help(item.name)
+                .frame(height: 35)
                 #if LAYOUT_TEST
-                .background(LayoutProbe(name: "desktop-progress"))
+                .background(LayoutProbe(name:"instance-title"))
                 #endif
-            }
-            Picker("实例详情", selection: $workspace.detailTab) {
-                Text("账号与额度").tag(0)
-                Text("会话").tag(1)
-                Text("目录与客户端").tag(2)
-            }.pickerStyle(.segmented).labelsHidden()
-            if workspace.detailTab == 1 {
-                SessionView(workspace: workspace, item: item)
+            if let operation {
+                HStack { ProgressView().controlSize(.small); Text(operation.rawValue).lineLimit(1) }
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name:"desktop-progress"))
+                    #endif
             } else {
-                ScrollView {
-                    if workspace.detailTab == 0 {
-                        AccountView(workspace: workspace, item: item)
-                    } else {
-                        paths
+                Text(workspace.desktopStatus(item)).lineLimit(1).foregroundStyle(DockInk.muted).help(
+                    workspace.desktopHint(item))
+            }
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                controls.fixedSize()
+                controls.labelStyle(.iconOnly).fixedSize()
+            }
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 10) {
+            Button("启动 CLI", systemImage: "terminal") { workspace.run(["terminal", item.id]) }
+                .buttonStyle(DockButton()).disabled(state.cli == nil).help("启动 CLI")
+            Button(item.accountId == nil ? "选择账号" : "切换账号", systemImage: "arrow.left.arrow.right") { picking = true }
+                .buttonStyle(DockButton()).disabled(!workspace.readyForSwitch(item)).help("切换账号")
+            Button(item.pid == nil ? "启动实例" : "定位窗口", systemImage: "macwindow") { workspace.openDesktop(item) }
+                .buttonStyle(DockButton(kind: .main)).disabled(
+                    state.desktop == nil || workspace.launching.contains(item.id)
+                )
+                .help(item.pid == nil ? "启动实例" : "定位窗口")
+            DesktopControls(workspace: workspace, item: item, edit: edit)
+        }
+    }
+
+    private var accountPage: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 20) {
+                    VStack(spacing: 0) {
+                        identity.frame(height: 72)
+                        Divider()
+                        balances
+                    }.padding(.horizontal, 24).dockPanel()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 20) {
+                            chart.frame(minWidth: 370); information.frame(width: 364)
+                        }
+                        VStack(spacing: 20) {
+                            chart; information
+                        }
                     }
                 }
             }
+            RefreshFooter(workspace:workspace,item:item).padding(.top,10)
         }
-        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .disabled(workspace.busy)
-        .sheet(isPresented: $picking) { BindingSheet(workspace: workspace, unit: item) }
     }
 
-    private var paths: some View {
+    private var identity: some View {
+        let linked = workspace.related(item)
+        let mail = account?.email ?? linked?.email ?? "未绑定账号"
+        let status = workspace.quotaStatus(item)
+        return HStack(spacing: 12) {
+            Button {
+                dialog = .account
+            } label: {
+                HStack {
+                    Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(DockInk.blue)
+                    Text(mail).font(.system(size: 16, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                }
+            }.buttonStyle(.plain).help("授权与额度详情")
+            if let plan = account?.plan {
+                Text(plan).foregroundStyle(DockInk.blue).padding(.vertical, 4).padding(.horizontal, 8).background(
+                    DockInk.tint, in: RoundedRectangle(cornerRadius: 6))
+            }
+            Text(status.isEmpty ? "✓ 已验证" : status).foregroundStyle(status.isEmpty ? DockInk.green : DockInk.muted)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button("账号资料", systemImage: "pencil") {
+                if let linked, linked.isAccount == true { profile = linked } else { dialog = .account }
+            }.buttonStyle(DockButton())
+            Button("刷新额度", systemImage: "arrow.clockwise") { workspace.enqueue([item]) }
+                .buttonStyle(DockButton()).disabled(!item.hasLogin || workspace.occupied(item) || state.cli == nil)
+        }.lineLimit(1)
+    }
+
+    private var balances: some View {
+        let q = account?.limits
+        let trial = account?.skydive?.trial
+        return HStack(spacing: 18) {
+            metric("5 小时剩余", q?.short, q?.shortReset, DockInk.palette[0])
+            Divider()
+            metric("本周剩余", q?.week, q?.weekReset, DockInk.palette[1])
+            Divider()
+            metric("Skydive 剩余", trial?.remaining, trial?.resetAt, DockInk.fill, trial)
+                #if LAYOUT_TEST
+                    .background(SidebarProbe(key: "account-skydive"))
+                #endif
+        }.frame(height: 152).padding(.vertical, 26)
+    }
+
+    private func metric(
+        _ title: String, _ value: Double?, _ reset: Double?, _ color: Color, _ trial: SkydiveQuota.Trial? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            HStack(alignment: .lastTextBaseline) {
+                Text(trial?.percentage ?? percent(value)).font(.system(size: 28, weight: .bold)).foregroundStyle(
+                    DockInk.ink)
+                if let trial { Text(trial.estimate) }
+            }
+            MeterLine(value: value, tone: color)
+            Spacer(minLength: 0)
+            Text(resetCaption(reset))
+            Text(
+                trial != nil
+                    ? "试用余额单独计算"
+                    : (reset.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened) }
+                        ?? "—")
+            ).font(.system(size: 12))
+        }.lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(DockInk.muted).frame(
+            maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var chart: some View {
+        VStack(spacing: 30) {
+            HStack {
+                Text("近 7 天用量").font(.system(size: 16, weight: .bold))
+                Spacer()
+                Button("用量统计  〉") { dialog = .usage }.buttonStyle(.link)
+            }
+            WeekBars(values: SharedCore.week(account?.daily))
+        }.padding(23).frame(height: 246).dockPanel()
+    }
+
+    private var information: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("实例信息").font(.system(size: 16, weight: .bold))
+                Spacer()
+                Button("编辑", systemImage: "pencil", action: edit).buttonStyle(.link)
+            }.padding(.bottom, 13)
+            entry("客户端", state.desktop == nil ? "未检测到" : "Codex 桌面版") { dialog = .client }
+            Divider()
+            entry("工作目录", URL(fileURLWithPath: item.workdir).lastPathComponent) { dialog = .folder }
+            Divider()
+            entry("代理", item.options.proxy.isEmpty ? "默认网络" : item.options.route) { workspace.detailTab = 3 }
+            Divider()
+            entry("自动恢复", mode) { dialog = .rule }
+        }.padding(.horizontal, 22).frame(height: 246).dockPanel()
+    }
+    private func entry(_ name: String, _ value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(name).foregroundStyle(DockInk.muted)
+                Spacer()
+                Text(value).lineLimit(1).truncationMode(.middle).help(value)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(DockInk.muted)
+            }.frame(height: 42).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+}
+
+struct InstancePaths: View {
+    let state: Snapshot
+    let item: Instance
+    let folders: Bool
+    var body: some View {
         VStack(alignment: .leading, spacing: 20) {
+                if folders {
                 GroupBox {
                     VStack(spacing: 12) {
                         PathRow(title: "项目目录", path: item.workdir)
@@ -525,6 +766,7 @@ private struct InstanceView: View {
                         PathRow(title: "实例目录", path: item.home)
                     }.padding(10)
                 } label: { Label("本机目录", systemImage: "folder") }
+                } else {
                 GroupBox {
                     VStack(spacing: 12) {
                         PathRow(title: "桌面版", path: state.desktop, error: state.desktopError)
@@ -532,6 +774,7 @@ private struct InstanceView: View {
                         PathRow(title: "Codex CLI", path: state.cli, error: state.cliError)
                     }.padding(10)
                 } label: { Label("客户端", systemImage: "app.dashed") }
+                }
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
@@ -545,7 +788,7 @@ private struct InstanceView: View {
     }
 }
 
-private struct PathRow: View {
+struct PathRow: View {
     let title: String
     let path: String?
     var error: String? = nil

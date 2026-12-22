@@ -22,6 +22,7 @@ use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 mod batches;
 mod operations;
 mod panels;
+pub(crate) mod workbench;
 pub use operations::Operation;
 pub(crate) use panels::Authorization;
 use panels::Panel;
@@ -62,6 +63,10 @@ pub enum Popup {
     BatchSettings,
     Batch(usize),
     Options(usize),
+    UnitMenu(usize),
+    NewTask,
+    UsageFilter,
+    AccountUsage(usize, usize, bool),
     Proxy(Target),
     Recover(usize),
     CheckSession(usize),
@@ -80,6 +85,7 @@ pub struct App {
     pub data: Model,
     pub canvas: Canvas,
     pub page: usize,
+    pub ui: workbench::Workbench,
     pub scroll: f32,
     pub end: f32,
     pub popup: Option<Popup>,
@@ -157,6 +163,7 @@ impl App {
         let started = now();
         let mut a = Self {
             hwnd,
+            ui: workbench::Workbench::load(&root),
             root,
             tested: db.tested_accounts()?,
             db,
@@ -195,7 +202,7 @@ impl App {
             progress: HashMap::new(),
             authorizations: HashMap::new(),
             callbacks: Default::default(),
-            cards_view: true,
+            cards_view: false,
             tasks: Tasks::default(),
             rx,
             tx,
@@ -210,6 +217,9 @@ impl App {
             updater: crate::update::Updater::default(),
             desktop: Default::default(),
         };
+        if !cfg!(test) && !a.root.join("tour-complete").is_file() {
+            a.show_tour(0)?;
+        }
         a.check_processes();
         for unit in &a.data.units {
             if unit
@@ -610,7 +620,41 @@ impl App {
             diagnostic!("task.response", ticket = ticket, kind = kind.title());
         }
         let id = task.id.clone();
-        if let Err(e) = self.apply_result(task, reply) {
+        let result = self.apply_result(task, reply);
+        if matches!(kind, Kind::Wake | Kind::Test) {
+            if self.page == workbench::TASKS {
+                self.load_records();
+            }
+        } else {
+            let who = self
+                .data
+                .accounts
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.contact.email.clone())
+                .unwrap_or_else(|| "本机".into());
+            let message = if result.is_ok() {
+                format!("{}已完成", kind.title())
+            } else {
+                format!("{}未完成，请核对账号状态", kind.title())
+            };
+            self.ui.completed.insert(
+                0,
+                workbench::Record {
+                    stamp: now(),
+                    title: kind.title().into(),
+                    who,
+                    state: if result.is_ok() {
+                        "已完成"
+                    } else {
+                        "失败"
+                    },
+                    message,
+                },
+            );
+            self.ui.completed.truncate(100);
+        }
+        if let Err(e) = result {
             self.job_error(ticket, kind, &id, e);
         } else if kind == Kind::Login {
             self.authorizations.remove(&id);
@@ -705,7 +749,14 @@ impl App {
                 } else if !matches!(job, Job::AutoRefresh(_))
                     && self.tasks.list(job.kind()).next().is_none()
                 {
-                    self.toast(update.note)
+                    if self.page == workbench::DETAIL && job.kind() == Kind::Refresh {
+                        self.toast(format!(
+                            "{} · {}",
+                            self.data.accounts[k].contact.email, update.note
+                        ));
+                    } else {
+                        self.toast(update.note)
+                    }
                 }
             }
             // A local deadline says nothing about login or account health.
@@ -820,6 +871,8 @@ impl App {
     pub fn tick(&mut self) -> bool {
         let t = now();
         let mut changed = self.poll_proxy();
+        changed |= self.ui.poll();
+        changed |= self.poll_terminal();
         if let Some(check) = &self.session_check {
             match check.try_recv() {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -976,6 +1029,14 @@ impl App {
     }
     pub fn go(&mut self, page: usize) {
         self.page = page;
+        self.ui.reset_sessions();
+        if page == workbench::SESSIONS {
+            self.scope = None;
+            self.read_sessions();
+        }
+        if page == workbench::TASKS {
+            self.load_records();
+        }
         self.scroll = 0.;
         self.filter = LibraryFilter::default();
         self.reset_order = ResetOrder::Original;
@@ -1066,7 +1127,7 @@ impl App {
         }
     }
     pub fn scroll_by(&mut self, d: f32) {
-        if self.form.is_some() {
+        if self.form.is_some() || (self.ui.tour.is_some() && self.popup.is_none()) {
             return;
         }
         if self.popup.is_some() {
@@ -1148,6 +1209,10 @@ impl App {
             self.dismiss();
             return Ok(());
         }
+        if let (Some(Popup::AccountUsage(i, account, _)), "accountWeek") = (self.popup, key) {
+            self.popup = Some(Popup::AccountUsage(i, account, k == 1));
+            return Ok(());
+        }
         if key == "desktopUpdates" {
             self.desktop.rescan();
             self.popup = Some(Popup::DesktopUpdates);
@@ -1195,20 +1260,51 @@ impl App {
                 | "retryFailed"
                 | "verifyImported"
         ) {
-            if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
-                let flag = match key {
-                    "taskbarQuota" => &mut f.taskbar_quota,
-                    "taskbarSessions" => &mut f.taskbar_sessions,
-                    "retryFailed" => &mut f.auto_verify.retry_failed,
-                    "verifyImported" => &mut f.auto_verify.verify_imported,
-                    "installOnExit" => &mut f.install_on_exit,
-                    _ => &mut f.auto_update,
-                };
-                *flag = !*flag;
-                if key == "taskbarSessions" && f.taskbar_sessions {
-                    f.taskbar_quota = true;
-                } else if key == "taskbarQuota" && !f.taskbar_quota {
-                    f.taskbar_sessions = false;
+            // The page edits directly. The existing modal retains its draft until Save.
+            let direct =
+                self.form.is_none() && self.page == workbench::SETTINGS && self.popup.is_none();
+            let (quota, sessions, verify, auto, on_exit) = if direct {
+                let model = &mut self.data;
+                (
+                    &mut model.taskbar_quota,
+                    &mut model.taskbar_sessions,
+                    &mut model.auto_verify,
+                    &mut model.updates.automatic,
+                    &mut model.updates.install_on_exit,
+                )
+            } else if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
+                (
+                    &mut f.taskbar_quota,
+                    &mut f.taskbar_sessions,
+                    &mut f.auto_verify,
+                    &mut f.auto_update,
+                    &mut f.install_on_exit,
+                )
+            } else {
+                return Ok(());
+            };
+            match key {
+                "taskbarQuota" => {
+                    *quota = !*quota;
+                    if !*quota {
+                        *sessions = false;
+                    }
+                }
+                "taskbarSessions" => {
+                    *sessions = !*sessions;
+                    if *sessions {
+                        *quota = true;
+                    }
+                }
+                "retryFailed" => verify.retry_failed = !verify.retry_failed,
+                "verifyImported" => verify.verify_imported = !verify.verify_imported,
+                "installOnExit" => *on_exit = !*on_exit,
+                _ => *auto = !*auto,
+            }
+            if direct {
+                self.commit()?;
+                if key == "autoUpdate" {
+                    self.updater.reset();
                 }
             }
             return Ok(());
@@ -1339,6 +1435,21 @@ impl App {
         self.sheet = 0.;
         match key {
             "nav" => self.go(k),
+            "checkCli" => {
+                let path = codex::cli()?;
+                self.form(("view", 0), "命令行工具", "已找到 Codex CLI。", "关闭",
+                    &[("*可执行文件", path.display().to_string())])?;
+            }
+            "settingsTab" if k < 4 => {
+                self.ui.settings_tab = k;
+                self.scroll = 0.;
+            }
+            "taskTest" => self.go(4),
+            "taskWake" => self.go(3),
+            "newTask" => self.popup = Some(Popup::NewTask),
+            "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"taskFilter"|"searchTasks"|
+            "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
+            "batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
             "showAuth" => {
                 let ids = self.tasks.list(Kind::Login).map(|(id, _)| id).collect::<Vec<_>>();
                 match ids.as_slice() {
@@ -1391,10 +1502,6 @@ impl App {
                     .counts()
                     .find(|(kind, _, _)| *kind as usize == k)
                     .map(|(kind, _, _)| Popup::Tasks(kind));
-            }
-            "riskList" => {
-                self.go(1);
-                self.filter.low_quality = Some(true);
             }
             "options" => {
                 if self.check_unit(k).is_err() {
@@ -1604,6 +1711,12 @@ impl App {
                         .collect()
                 } else if self.page == 3 {
                     self.visible_accounts()
+                } else if self.page == 5 {
+                    (0..self.data.accounts.len()).filter(|&k| {
+                        codexdock_core::workbench::usage_visible(self.ui.usage_filter, self.data.owner(k).is_some())
+                    }).collect()
+                } else if self.page == workbench::DETAIL {
+                    self.scope.and_then(|i| self.data.account(i)).into_iter().collect()
                 } else {
                     self.batch()
                 };
@@ -1715,10 +1828,7 @@ impl App {
                 self.scope = k.checked_sub(1);
                 self.scroll = 0.
             }
-            "rule" => {
-                self.go(2);
-                self.scope = Some(k)
-            }
+            "rule" => return self.detail(k,2),
             "inherit" => {
                 let info = if self.data.global.auto_resume {
                     "此实例将改用全局阈值和提示词。额度不足时会自动换号并重启，续跑会向新账号发送原会话内容并消耗额度。"
@@ -1834,8 +1944,19 @@ impl App {
                 )?;
             }
             "history" => self.open_test_history()?,
+            "usageFilter" => self.popup = Some(Popup::UsageFilter),
+            "setUsageFilter" if k < codexdock_core::workbench::SCOPES.len() => {
+                self.ui.usage_filter = k;
+                self.scroll = 0.;
+            }
             "usageDetail" => {
-                let a = &self.data.accounts[k];
+                let a = self.data.accounts.get(k).context("账号已变化")?;
+                if self.page == workbench::DETAIL {
+                    let i = self.scope.context("实例已变化")?;
+                    ensure!(self.data.account(i) == Some(k), "实例绑定已变化，请重试");
+                    self.popup = Some(Popup::AccountUsage(i, k, true));
+                    return Ok(());
+                }
                 let mut days = a
                     .daily
                     .iter()
@@ -1898,6 +2019,15 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "searchUnits" | "searchTasks" => {
+                if key == "searchUnits" {
+                    self.ui.search = v[0].clone()
+                } else {
+                    self.ui.task_search = v[0].clone()
+                }
+                self.scroll = 0.;
+                return Ok(());
+            }
             "proxyDelete" => return self.delete_proxy(k),
             "proxyPath" => return self.change_proxy_path(k),
             "proxyFind" => {
@@ -1977,7 +2107,7 @@ impl App {
                 self.progress.remove(id);
                 self.operations.remove(id);
                 self.data.units.remove(k);
-                self.scope = None;
+                self.go(0);
             }
             "stop" => return self.stop_unit(k, false, false),
             "forceRestart" => {

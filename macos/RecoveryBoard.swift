@@ -4,6 +4,7 @@ struct RecoveryBoard: View {
     @ObservedObject var workspace: Workspace
     let items: [Instance]
     let item: Instance
+    var scoped = false
     @State private var editor: String?
     @State private var showPool = false
     @State private var history = false
@@ -29,7 +30,7 @@ struct RecoveryBoard: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    banner.id("rules")
+                    if scoped { scopedBanner.id("rules") } else { banner.id("rules") }
                     if showPool { pool }
                     if let editor, let target = editor == RecoveryPlan.global ? item : items.first(where: { $0.id == editor }) {
                         RecoverySettings(workspace: workspace, item: target, selected: [],
@@ -56,6 +57,32 @@ struct RecoveryBoard: View {
             guard let scan else { return }
             await check(scan)
         }
+    }
+
+    private var scopedBanner: some View {
+        let scope = RecoveryPlan.scope(item.id)
+        let plan = rules[scope]
+        let mode = plan?.options.mode.rawValue ?? (loadIssues[scope] == nil ? "已关闭" : "待迁移")
+        return HStack(spacing:18) {
+            Image(systemName:"arrow.counterclockwise").font(.title2).foregroundStyle(DockInk.blue)
+                .frame(width:48,height:48).background(DockInk.tint,in:RoundedRectangle(cornerRadius:12))
+            VStack(alignment:.leading,spacing:10) {
+                HStack(spacing:12) {
+                    Text("自动恢复").font(.system(size:16,weight:.bold))
+                    Text(mode).fontWeight(.semibold).foregroundStyle(DockInk.green)
+                    Text(scope == item.id ? "独立规则" : "跟随全局规则").foregroundStyle(DockInk.muted)
+                }
+                if let plan {
+                    Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% 时触发。").foregroundStyle(DockInk.muted)
+                } else {
+                    Text(loadIssues[scope] ?? "可为「\(item.name)」单独设置恢复条件。").foregroundStyle(DockInk.muted)
+                }
+            }
+            Spacer(minLength:0)
+            Button(editor == nil ? "实例规则" : "收起设置",systemImage:"slider.horizontal.3") {
+                editor = editor == nil ? item.id : nil
+            }.buttonStyle(DockButton())
+        }.padding(22).frame(minHeight:108).dockPanel()
     }
 
     private var banner: some View {
@@ -123,18 +150,18 @@ struct RecoveryBoard: View {
                 VStack(alignment: .leading, spacing: 3) { heading; summary }
             }
             Spacer(minLength: 0)
-            Button(history ? "收起日志" : "恢复日志") { history.toggle() }.fixedSize()
-            if checking.isEmpty {
+            Button(history ? "收起日志" : (scoped ? "实例日志" : "恢复日志")) { history.toggle() }.fixedSize()
+            if checking.isEmpty && !scoped {
                 Button("检查全部") { start(items) }
                     .help("只检查各实例的会话，不会切号或发送消息").fixedSize()
-            } else {
+            } else if !checking.isEmpty {
                 ProgressView().controlSize(.small)
                 Text("待检查 \(checking.count)").font(.callout).fixedSize()
             }
         }
     }
 
-    private var heading: some View { Text("全部实例 · \(items.count)").font(.headline).fixedSize() }
+    private var heading: some View { Text(scoped ? "本批进度" : "全部实例 · \(items.count)").font(.system(size:16,weight:.bold)).fixedSize() }
     private var summary: some View {
         Text(totals).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             .help("各实例最新一批会话的恢复结果")
@@ -148,7 +175,7 @@ struct RecoveryBoard: View {
                 let rule = rules[scope]
                 let display = workspace.recoveryDisplay(row, rule: rule, unreadable: loadIssues[scope] != nil)
                 let issue = loadIssues[id]
-                let autoShow = roomForDetails && display.tone == .failure && items.count <= 4 &&
+                let autoShow = scoped || roomForDetails && display.tone == .failure && items.count <= 4 &&
                     (workspace.recoveryLog[id]?.first?.entries.count ?? 0) <= 3
                 if id != items.first?.id { Divider() }
                 RecoveryInstanceRow(workspace: workspace, item: row, rule: rule, independent: scope == id,

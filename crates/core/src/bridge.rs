@@ -246,3 +246,110 @@ mod scheduling;
 mod updates;
 
 mod workflows;
+
+#[no_mangle]
+pub extern "C" fn cd_task_matches(
+    filter: usize,
+    active: bool,
+    failed: bool,
+    replied: bool,
+) -> bool {
+    crate::workbench::task_matches(filter, active, failed, replied)
+}
+#[no_mangle]
+pub extern "C" fn cd_usage_share(tokens: u64, total: u64) -> i32 {
+    crate::workbench::usage_share(tokens, total)
+}
+
+#[no_mangle]
+pub extern "C" fn cd_workbench_label(group: u8, index: usize) -> StaticText {
+    use crate::workbench::{FILTERS, TOUR};
+    match group {
+        0 => FILTERS.get(index).copied(),
+        1 => TOUR.get(index).map(|s| s.0),
+        2 => TOUR.get(index).map(|s| s.1),
+        3 => crate::workbench::TASK_FILTERS.get(index).copied(),
+        4 => crate::workbench::SCOPES.get(index).copied(),
+        _ => None,
+    }
+    .unwrap_or_default()
+    .into()
+}
+
+/// # Safety
+/// Both borrowed UTF-8 buffers must be valid until return.
+#[no_mangle]
+pub unsafe extern "C" fn cd_instance_matches(
+    filter: usize,
+    running: bool,
+    low: bool,
+    fields: *const u8,
+    n: usize,
+    query: *const u8,
+    q: usize,
+) -> bool {
+    unsafe {
+        with_text(fields, n, |all| {
+            with_text(query, q, |term| {
+                crate::workbench::matches(filter, running, low, all, term)
+            })
+        })
+    }
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// # Safety
+/// The date buffer must remain readable until return.
+#[no_mangle]
+pub unsafe extern "C" fn cd_week_slot(date: *const u8, n: usize) -> i32 {
+    unsafe {
+        with_text(date, n, |text| {
+            crate::workbench::week_slot(chrono::Local::now().date_naive(), text)
+        })
+    }
+    .flatten()
+    .map_or(-1, |v| v as i32)
+}
+
+#[no_mangle]
+pub extern "C" fn cd_usage_visible(filter: usize, bound: bool) -> bool {
+    crate::workbench::usage_visible(filter, bound)
+}
+
+/// # Safety
+/// The caller supplies non-overlapping buffers with 7*n input observations
+/// and 8+2*n output slots. Negative readings represent a missing day.
+#[no_mangle]
+pub unsafe extern "C" fn cd_usage_report(
+    days: *const i64,
+    n: usize,
+    full_week: bool,
+    out: *mut i64,
+) -> bool {
+    if n == 0 || n > (isize::MAX as usize) / 64 || days.is_null() || out.is_null() {
+        return false;
+    }
+    let data = unsafe { std::slice::from_raw_parts(days, 7 * n) };
+    let result = unsafe { std::slice::from_raw_parts_mut(out, 8 + 2 * n) };
+    let weeks: Vec<_> = data
+        .as_chunks::<7>()
+        .0
+        .iter()
+        .map(|row| row.map(|value| u64::try_from(value).ok()))
+        .collect();
+    let report = crate::workbench::usage_report(&weeks, full_week);
+    let encode = |v: Option<u64>| v.map_or(-1, |amount| amount.min(i64::MAX as u64) as i64);
+    result[0] = encode(report.total);
+    result[1..8].copy_from_slice(&report.trend.map(encode));
+    for (slot, (index, amount)) in result[8..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(report.rows)
+    {
+        slot[0] = index as i64;
+        slot[1] = encode(amount);
+    }
+    true
+}

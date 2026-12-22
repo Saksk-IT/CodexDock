@@ -188,3 +188,13 @@ impl Store {
             .optional()?)
     }
 }
+
+impl Store {
+    pub fn recent_wakes(&self) -> Result<Vec<(i64, String, String, String)>> {
+        let mut q=self.0.prepare("SELECT r.at,r.label,a.email,r.result FROM runs r JOIN accounts a ON a.id=r.account_id WHERE r.label='提前唤醒' ORDER BY r.id DESC LIMIT 100")?;
+        let rows = q.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}

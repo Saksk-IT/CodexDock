@@ -34,6 +34,15 @@ typedef struct { CDStaticText percent, estimate, reset; } CDSkydiveHints;
 // will_reset = -1 when unknown. A zero reset timestamp means no fixed date.
 CDSkydiveHints cd_skydive_hints(double remaining, bool exhausted, int8_t will_reset);
 CDStaticText cd_skydive_status(bool available, int64_t reset, int64_t ends, int64_t now);
+bool cd_task_matches(uintptr_t, bool, bool, bool);
+bool cd_usage_visible(uintptr_t filter, bool bound);
+// Seven daily values per account, negative for missing. Output = total,
+// seven chart values and a sorted (source index, amount) pair per account.
+bool cd_usage_report(const int64_t *days, uintptr_t n, bool full_week, int64_t *out);
+int32_t cd_usage_share(uint64_t, uint64_t);
+CDStaticText cd_workbench_label(uint8_t group, uintptr_t index);
+bool cd_instance_matches(uintptr_t, bool, bool, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t);
+int32_t cd_week_slot(const uint8_t *, uintptr_t);
 CDStaticText cd_default_prompt(void);
 CDStaticText cd_journal_category(const uint8_t *utf8, uintptr_t length);
 bool cd_known_reason(const uint8_t *utf8, uintptr_t length);

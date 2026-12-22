@@ -346,7 +346,7 @@ fn native_window_and_controls() {
         taskbar::verify(hwnd);
         let mut a = app::App::open(
             hwnd,
-            paint::Canvas::create(hwnd, 1120, 768).unwrap(),
+            paint::Canvas::create(hwnd, 1280, 800).unwrap(),
             t.0.clone(),
         )
         .unwrap();
@@ -357,8 +357,8 @@ fn native_window_and_controls() {
             &BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: 1120,
-                    biHeight: -768,
+                    biWidth: 1280,
+                    biHeight: -800,
                     biPlanes: 1,
                     biBitCount: 32,
                     ..Default::default()
@@ -372,13 +372,13 @@ fn native_window_and_controls() {
         )
         .unwrap();
         let previous = SelectObject(dc, bitmap);
-        a.canvas.bind_test_dc(dc).unwrap();
+        a.canvas.bind_test_dc(dc, 1280, 800).unwrap();
         let snapshot = |a: &mut app::App, name: &str| {
             if name != "authorization" {
                 a.draw().unwrap();
             }
             let _ = GdiFlush();
-            let pixels = std::slice::from_raw_parts(data.cast::<u8>(), 1120 * 768 * 4);
+            let pixels = std::slice::from_raw_parts(data.cast::<u8>(), 1280 * 800 * 4);
             assert!(pixels
                 .as_chunks::<4>()
                 .0
@@ -389,7 +389,7 @@ fn native_window_and_controls() {
                 if name == "authorization" {
                     let (w, h) = forms::AUTH_SIZE;
                     let panel: Vec<_> = pixels
-                        .as_chunks::<{ 1120 * 4 }>()
+                        .as_chunks::<{ 1280 * 4 }>()
                         .0
                         .iter()
                         .take(h as usize)
@@ -402,6 +402,32 @@ fn native_window_and_controls() {
             }
         };
         snapshot(&mut a, "empty");
+        a.act(("tour", 0));
+        for step in 0..6 {
+            snapshot(&mut a, &format!("tour-{}", step + 1));
+            assert_eq!(a.ui.tour, Some(step));
+            assert!(!a.canvas.hits.iter().any(|(_, key)| key.0 == "nav"));
+            a.click_visible(("tour", step + 1));
+        }
+        assert!(a.ui.tour.is_none() && t.0.join("tour-complete").is_file());
+        a.draw().unwrap();
+        a.click_visible(("nav", app::workbench::SETTINGS));
+        for j in [1, 2, 3, 0] {
+            a.draw().unwrap();
+            a.click_visible(("settingsTab", j));
+            assert_eq!(a.ui.settings_tab, j);
+            snapshot(&mut a, &format!("settings-{j}"));
+        }
+        a.click_visible(("rail", 0));
+        a.draw().unwrap();
+        a.click_visible(("tour", 0));
+        assert!(!a.ui.collapsed);
+        a.draw().unwrap();
+        a.click_visible(("tour", 6));
+        assert!(a.ui.collapsed && a.page == app::workbench::SETTINGS);
+        a.draw().unwrap();
+        a.click_visible(("rail", 0));
+        a.draw().unwrap();
         a.click_visible(("desktopUpdates", 0));
         a.draw().unwrap();
         let auto = a.data.check_desktop_updates();
@@ -418,29 +444,37 @@ fn native_window_and_controls() {
         assert_eq!(a.data.check_desktop_updates(), auto);
         a.click_visible(("back", 0));
         a.draw().unwrap();
+        a.click_visible(("nav", 0));
+        a.draw().unwrap();
+        let right = paint::WIDTH + a.canvas.left;
         for (x, act) in [
             (43., "caption"),
-            (192., "nav"),
-            (300., "nav"),
-            (814., "caption"),
-            (962., "interval"),
-            (1017., "minimize"),
-            (1054., "maximize"),
-            (1091., "close"),
+            (101., "rail"),
+            (300., "caption"),
+            (right - 115., "minimize"),
+            (right - 69., "maximize"),
+            (right - 23., "close"),
         ] {
-            assert_eq!(a.canvas.which(x, 29.).map(|v| v.0), Some(act));
+            assert_eq!(a.canvas.which(x, 20.).map(|v| v.0), Some(act));
         }
-        assert_eq!(a.canvas.which(245., 595.), Some(("pick", 0)));
-        assert_eq!(a.canvas.which(602., 595.), Some(("pick", 1)));
-        assert_eq!(a.canvas.which(994., 595.), Some(("pick", 2)));
+        for (i, x) in [370., 710., 1050.].into_iter().enumerate() {
+            assert_eq!(a.canvas.which(x, 578.), Some(("pick", i)));
+            assert_eq!(a.canvas.which(x, 213.), Some(("detail", i)));
+        }
+        a.click_visible(("rail", 0));
+        snapshot(&mut a, "compact");
+        assert!(a.ui.collapsed);
+        assert_eq!(a.canvas.which(-40., 151.), Some(("nav", 0)));
+        a.click_visible(("rail", 0));
+        a.draw().unwrap();
         assert!(GetClassLongPtrW(hwnd, GCLP_HICON) != 0);
         assert!(GetClassLongPtrW(hwnd, GCLP_HICONSM) != 0);
         let restart = ("restartUpdate", 0);
-        assert_eq!(a.canvas.which(872., 29.), Some(("caption", 0)));
+        assert_eq!(a.canvas.which(right - 217., 20.), Some(("caption", 0)));
         a.updater = update::Updater::with_test_update(&t.0);
         snapshot(&mut a, "update-ready");
-        assert_eq!(a.canvas.which(872., 29.), Some(restart));
-        assert_eq!(a.canvas.which(962., 29.), Some(("interval", 0)));
+        assert_eq!(a.canvas.which(right - 217., 20.), Some(restart));
+        assert_eq!(a.canvas.which(right - 40., 767.), Some(("interval", 0)));
         a.tasks.push("test".into(), codex::Job::Refresh);
         a.act(restart);
         assert!(!a.updater.restart);
@@ -512,7 +546,7 @@ fn native_window_and_controls() {
         assert!(!a.form.as_ref().unwrap().auto_verify.retry_failed);
         a.act(imported);
         a.draw().unwrap();
-        assert_eq!(a.canvas.which(872., 29.), Some(("caption", 0)));
+        assert_eq!(a.canvas.which(right - 217., 20.), Some(("caption", 0)));
         assert!(a.canvas.hits.iter().any(|(_, k)| *k == restart));
         a.act(("autoUpdate", 0));
         a.act(restart);
@@ -685,10 +719,12 @@ fn native_window_and_controls() {
         a.desktop = desktop::Versions::fixture();
         a.data.units[1].background = true;
         snapshot(&mut a, "active-controls");
+        a.click_visible(("nav", app::workbench::SETTINGS));
+        a.draw().unwrap();
         let updates = ("desktopUpdates", 0);
         assert_eq!(
             a.canvas.hits.iter().filter(|(_, k)| *k == updates).count(),
-            3
+            1
         );
         a.click_visible(updates);
         snapshot(&mut a, "desktop-updates");
@@ -703,10 +739,16 @@ fn native_window_and_controls() {
         a.click_visible(("back", 0));
         a.desktop = Default::default();
         a.draw().unwrap();
-        for key in ["focus", "restart", "stop"] {
-            for index in [0, 1] {
+        a.click_visible(("nav", 0));
+        for index in [0, 1] {
+            a.draw().unwrap();
+            assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("focus", index)));
+            a.click_visible(("options", index));
+            a.draw().unwrap();
+            for key in ["restart", "stop"] {
                 assert!(a.canvas.hits.iter().any(|(_, k)| *k == (key, index)));
             }
+            a.dismiss();
         }
         for key in ["restart", "stop"] {
             a.act((key, 1));
@@ -852,8 +894,12 @@ fn native_window_and_controls() {
         a.scroll_by(10000.);
         assert!(a.scroll > 0.);
         snapshot(&mut a, "library-scrolled");
-        assert_eq!(a.canvas.which(585., 95.), Some(("libraryTest", 0)));
-        assert_eq!(a.canvas.which(300., 95.), Some(("none", 0)));
+        let library_x = |x: f32| 132. + x * (1280. - 212.) / 1120.;
+        assert_eq!(
+            a.canvas.which(library_x(585.), 77.),
+            Some(("libraryTest", 0))
+        );
+        assert_eq!(a.canvas.which(library_x(300.), 77.), Some(("none", 0)));
         a.scroll_by(-10000.);
         a.act(("remove", 0));
         a.act(("submit", 0));
@@ -894,7 +940,11 @@ fn native_window_and_controls() {
         // Windows caps a resizable HWND on small displays (including hosted CI).
         // The fixture above renders at design size, but hit tests use client pixels.
         let (width, height) = size(hwnd).unwrap();
-        assert!((940..=1120).contains(&width) && (615..=768).contains(&height));
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.;
+        assert!(
+            (940..=(1280. * dpi) as u32).contains(&width)
+                && (615..=(800. * dpi) as u32).contains(&height)
+        );
         snapshot(&mut a, "frame");
         a.canvas = paint::Canvas::create(hwnd, width, height).unwrap();
         a.draw().unwrap();
@@ -913,19 +963,25 @@ fn native_window_and_controls() {
             assert!(ClientToScreen(hwnd, &mut p).as_bool());
             LPARAM(((p.y as isize) << 16) | (p.x as u16 as isize))
         };
+        let edge = left.round() as i32;
+        let right = paint::WIDTH as i32 + edge;
         for (x, y, part) in [
-            (30, 25, HTCAPTION),
-            (820, 32, HTCAPTION),
-            (300, 30, HTCLIENT),
-            (1054, 29, HTMAXBUTTON),
-            (1017, 29, HTCLIENT),
-            (1091, 29, HTCLIENT),
-            (2, 2, HTTOPLEFT),
+            (30 - edge, 25, HTCAPTION),
+            (420, 32, HTCAPTION),
+            (181 - edge, 22, HTCLIENT),
+            (right - 69, 29, HTMAXBUTTON),
+            (right - 115, 29, HTCLIENT),
+            (right - 23, 29, HTCLIENT),
+            (2 - edge, 2, HTTOPLEFT),
         ] {
             let actual = SendMessageW(hwnd, WM_NCHITTEST, WPARAM(0), screen(x, y));
             assert_eq!(actual.0 as u32, part, "point {x}, {y}");
         }
-        for (x, cmd) in [(1017, SC_MINIMIZE), (1054, SC_MAXIMIZE), (1091, SC_CLOSE)] {
+        for (x, cmd) in [
+            (right - 115, SC_MINIMIZE),
+            (right - 69, SC_MAXIMIZE),
+            (right - 23, SC_CLOSE),
+        ] {
             let (px, py) = client(x, 29);
             let lp = LPARAM(((py as isize) << 16) | px as isize);
             if cmd == SC_MAXIMIZE {

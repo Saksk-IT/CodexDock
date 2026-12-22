@@ -13,9 +13,9 @@ struct MoreActions<Content: View>: View {
 
     var body: some View {
         Menu(content: content) {
-            Text("•••").fontWeight(.medium)
+            Image(systemName: "ellipsis").frame(width: 24, height: 27).foregroundStyle(DockInk.muted)
         }
-        .menuIndicator(.hidden).fixedSize().help(title).accessibilityLabel(title)
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(title).accessibilityLabel(title)
     }
 }
 

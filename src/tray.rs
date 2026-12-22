@@ -13,6 +13,7 @@ pub const TRAY_EVENT: u32 = WM_APP + 45;
 // Instance numbers are strictly positive. The manager exists even with no instances.
 pub const MANAGER_ID: u32 = 0;
 pub const OPEN: usize = 0x1001;
+pub const SETTINGS: usize = 0x1003;
 pub const EXIT: usize = 0x1002;
 
 pub unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
@@ -21,6 +22,7 @@ pub unsafe fn menu(hwnd: HWND) -> windows::core::Result<()> {
     let menu = CreatePopupMenu()?;
     let result = (|| {
         AppendMenuW(menu, MF_STRING, OPEN, w!("显示主窗口"))?;
+        AppendMenuW(menu, MF_STRING, SETTINGS, w!("任务栏设置"))?;
         AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         AppendMenuW(menu, MF_STRING, EXIT, w!("彻底退出"))?;
         let _ = SetMenuDefaultItem(menu, OPEN as u32, 0);

@@ -32,11 +32,13 @@ extension Workspace {
         return counts
     }
 
-    var sessionBadge: String {
-        guard menuTracking else { return "" }
+    var menuSessionTotals: (waiting: Int, running: Int) {
         let snapshots = active.compactMap { counts(for: $0) }
-        let waiting = snapshots.reduce(0) { $0 + $1.waiting }
-        let running = snapshots.reduce(0) { $0 + $1.running }
+        return (snapshots.reduce(0) { $0 + $1.waiting }, snapshots.reduce(0) { $0 + $1.running })
+    }
+
+    var sessionBadge: String {
+        let (waiting, running) = menuSessionTotals
         var labels = [String]()
         if waiting > 0 { labels.append("待处理 \(waiting)") }
         if running > 0 { labels.append("进行中 \(running)") }

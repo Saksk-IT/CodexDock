@@ -171,6 +171,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
+        WM_COMMAND if lp.0 == 0 && wp.0 == tray::SETTINGS => {
+            show_window(hwnd);
+            APP.with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    if let Some(app) = slot
+                        .as_mut()
+                        .filter(|a| a.popup.is_none() && a.form.is_none() && a.ui.tour.is_none())
+                    {
+                        app.go(app::workbench::SETTINGS);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
         WM_COMMAND if lp.0 == 0 && wp.0 == tray::OPEN => {
             show_window(hwnd);
             return LRESULT(0);
@@ -307,12 +322,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.scroll_by(-((wp.0 >> 16) as i16) as f32 * 0.78);
             }
             WM_KEYDOWN => match wp.0 {
+                27 if a.ui.tour.is_some() && a.form.is_none() && a.popup.is_none() => {
+                    a.act(("tour", 6))
+                }
                 27 => a.dismiss(),
                 33 => a.scroll_by(-383.),
                 34 => a.scroll_by(383.),
                 36 => a.scroll_by(-100000.),
                 35 => a.scroll_by(100000.),
-                116 if a.form.is_none() && a.popup.is_none() => a.act(("refresh", 0)),
+                116 if a.form.is_none() && a.popup.is_none() && a.ui.tour.is_none() => {
+                    if let Some(i) = a.scope.filter(|_| a.page == app::workbench::DETAIL) {
+                        a.act(("refreshUnit", i))
+                    } else {
+                        a.act(("refresh", 0))
+                    }
+                }
                 _ => return false,
             },
             WM_TIMER => {
@@ -325,6 +349,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if a.data.taskbar_quota {
                     a.quotas.redraw();
                 }
+                let _ = InvalidateRect(hwnd, None, false);
                 return false;
             }
             m if m != 0 && m == a.tray.taskbar_created => {
@@ -352,12 +377,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 a.toast(e);
                             }
                         }
+                        WM_RBUTTONUP if msg == taskbar::QUOTA_EVENT => {
+                            if a.quotas.menu(&a.data, i).is_err() {
+                                show_window(hwnd);
+                                a.toast("未能打开任务栏菜单");
+                            }
+                        }
                         WM_RBUTTONUP => {
                             show_window(hwnd);
                             if a.form.is_none() && a.popup.is_none() {
-                                a.go(0);
-                                a.scroll = (i / 3) as f32 * 493.;
-                                a.act(("options", i))
+                                a.act(("detail", i));
+                                a.act(("unitMenu", i))
                             }
                         }
                         _ => {}
@@ -407,10 +437,10 @@ unsafe fn create_window() -> anyhow::Result<HWND> {
     };
     RegisterClassExW(&wc);
     let dpi = GetDpiForSystem() as f32 / 96.;
-    let w = ((1160. * dpi) as i32)
+    let w = ((1280. * dpi) as i32)
         .min(GetSystemMetrics(SM_CXSCREEN) - 52)
         .max(940);
-    let h = ((820. * dpi) as i32)
+    let h = ((800. * dpi) as i32)
         .min(GetSystemMetrics(SM_CYSCREEN) - 94)
         .max(615);
     let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;

@@ -1,9 +1,10 @@
-//! Dimensions follow the workbench canvas: mast 73, hero 77, identity 48,
-//! footer 39. A completely unbound card uses its own 275px empty state.
 use super::*;
+use crate::app::workbench::{Workbench, DETAIL, SESSIONS, SETTINGS, TASKS};
 use crate::desktop::{State, Versions};
 use chrono::NaiveDate;
-const TITLE: [u32; 3] = [0x08655e, 0x514398, 0x924917];
+use codexdock_core::workbench::{matches, FILTERS, TOUR};
+use std::collections::HashMap;
+type Operations = HashMap<String, Operation>;
 const TAB: u32 = 0x2853d8;
 
 fn tier(a: Option<&Account>) -> (String, bool) {
@@ -33,450 +34,6 @@ fn tier(a: Option<&Account>) -> (String, bool) {
         },
         days <= 3,
     )
-}
-
-fn metric(c: &Canvas, r: Rect, a: &Account, weekly: bool, rule: &Rule, color: u32) {
-    let Rect(x, y, w, _) = r;
-    let (_, time, value) = quota(Some(a), weekly);
-    let bad = value.is_some_and(|n| {
-        n == 0
-            || (rule.quota_alert || rule.auto_resume)
-                && n <= if weekly { rule.weekly } else { rule.hourly }
-    });
-    let fg = if bad { RED } else { INK };
-    c.t(
-        x,
-        y - 1.,
-        100.,
-        if weekly {
-            "周额度剩余"
-        } else {
-            "5 小时剩余"
-        },
-        13,
-        INK,
-        true,
-    );
-    if bad {
-        c.badge(
-            Rect(x + 76., y + 2., 65., 20.),
-            if value == Some(0) {
-                "已耗尽"
-            } else {
-                "已达阈值"
-            },
-            RED,
-            0xfff0ef,
-        );
-    }
-    if let Some(v) = value {
-        c.right(x + w - 77., y, 61., &v.to_string(), 22, fg, true);
-        c.right(x + w - 17., y + 3., 17., "%", 15, fg, true);
-    } else {
-        c.right(x + w - 50., y, 50., "—", 18, SUB, false)
-    }
-    let track = Rect(x, y + 32.2, w, 8.);
-    c.fill(track, if bad { 0xf6dfdd } else { 0xeaecf0 }, 3.);
-    if let Some(n) = value {
-        c.fill(
-            Rect(x, track.1, w * n as f32 / 100., 8.),
-            if bad { RED } else { color },
-            2.,
-        );
-    }
-    for i in 1..=32 {
-        c.fill(
-            Rect(x + w * i as f32 / 32. - 2., track.1, 2., 8.),
-            PAPER,
-            0.,
-        )
-    }
-    let label = if value.is_none() {
-        "暂无数据".to_owned()
-    } else if time.is_none() {
-        "尚未起算".to_owned()
-    } else {
-        format!("{} 重置", date(time))
-    };
-    c.t(x, y + 42., w * 0.56, &label, 12, SUB, false);
-    c.right(
-        x + w * 0.54,
-        y + 42.,
-        w * 0.46,
-        &countdown(time),
-        12,
-        if bad { RED } else { SUB },
-        false,
-    );
-}
-
-fn mini(c: &mut Canvas, a: &Account, r: Rect, i: usize, color: u32) {
-    let Rect(x, y, w, _) = r;
-    c.fill(Rect(x, y, w, 1.), LINE, 0.);
-    let value = tokens(a.total(1));
-    c.t(x, y + 11., 27., "今日", 12, SUB, false);
-    c.t(x + 29., y + 10., 80., &value, 15, INK, true);
-    c.t(
-        x + 35. + value.len() as f32 * 8.,
-        y + 11.,
-        55.,
-        "Tokens",
-        12,
-        SUB,
-        false,
-    );
-    let history = a.daily.values().rev().take(33).copied().collect::<Vec<_>>();
-    if history.len() >= 2 {
-        let peak = history.iter().max().copied().unwrap_or(1).max(1) as f32;
-        let width = w * 0.29;
-        let points = history
-            .iter()
-            .rev()
-            .enumerate()
-            .map(|(j, &n)| {
-                (
-                    j as f32 * width / (history.len() - 1) as f32,
-                    24. - n as f32 / peak * 22.,
-                )
-            })
-            .collect::<Vec<_>>();
-        let ox = x + w - width;
-        let mut fill = points.clone();
-        fill.extend([(width, 25.), (0., 25.)]);
-        c.poly(ox, y + 11., &fill, PALES[tone(i as i32 + 1)]);
-        for pair in points.windows(2) {
-            let [(x1, y1), (x2, y2)] = pair else { continue };
-            c.line(ox + x1, y + 11. + y1, ox + x2, y + 11. + y2, color, 1.45)
-        }
-    }
-    let stamp = Local
-        .timestamp_opt(a.updated, 0)
-        .single()
-        .filter(|_| a.updated > 0)
-        .map(|v| v.format("刷新于 %H:%M:%S").to_string())
-        .unwrap_or_else(|| "刷新额度".into());
-    let age = (now() - a.updated).max(0);
-    let age = if a.updated <= 0 {
-        String::new()
-    } else if age < 60 {
-        format!("{age} 秒前")
-    } else if age < 3600 {
-        format!("{} 分钟前", age / 60)
-    } else {
-        format!("{} 小时前", age / 3600)
-    };
-    let button = Rect(x, y + 38., 142., 25.);
-    let fg = if c.over(button) { TAB } else { SUB };
-    c.hit(button, ("refreshUnit", i));
-    c.glyph("refresh", x, y + 44.5, 13., fg);
-    c.t(x + 18., y + 38., 143., &stamp, 12, fg, false);
-    c.right(x + w - 108., y + 38., 108., &age, 12, SUB, false);
-}
-
-fn unit(
-    c: &mut Canvas,
-    m: &Model,
-    i: usize,
-    r: Rect,
-    op: Option<&crate::app::Operation>,
-    tasks: &Tasks,
-    versions: &Versions,
-) {
-    let Rect(x, y, w, _) = r;
-    let u = &m.units[i];
-    let a = m.account(i).map(|k| &m.accounts[k]);
-    let p = &u.profile;
-    let running = p.last_pid.is_some();
-    let j = tone(u.number);
-    let color = TONES[j];
-    let rule = m.rule(i);
-    let pad = if w < 285. { 14. } else { 20. };
-    let l = x + 1. + pad;
-    let inner = w - 2. - 2. * pad;
-    let end = l + inner;
-    c.panel(Rect(x + 0.5, y + 0.5, w - 1., r.3 - 1.));
-    c.scenery(Rect(x + 1., y + 1., w - 2., 77.), j, running, pad);
-    c.center(
-        Rect(l, y + 20., 39., 39.),
-        &format!("{:02}", u.number),
-        18,
-        PAPER,
-        true,
-    );
-    c.t(l + 50., y + 16., inner - 50., &p.name, 17, INK, true);
-    let failed = op.is_some_and(|op| op.failure().is_some());
-    let folder = if failed {
-        "操作失败 · 查看并重试"
-    } else if u.restore_from.is_some() {
-        "下次启动将恢复旧数据"
-    } else if running || op.is_some() {
-        p.working_dir
-            .as_ref()
-            .and_then(|v| std::path::Path::new(v).file_name()?.to_str())
-            .unwrap_or("独立工作区")
-    } else {
-        "已停止"
-    };
-    let tint = if running {
-        TITLE[j]
-    } else {
-        [0x345b59, 0x595477, 0x75533d][j]
-    };
-    if failed {
-        c.glyph("alert", l + 50., y + 46., 13., RED);
-        c.t(l + 68., y + 40., inner - 68., folder, 12, RED, true);
-        c.hit(Rect(l + 46., y + 40., inner - 46., 28.), ("progress", i));
-    } else if let Some(pending) = &u.pending_proxy {
-        c.glyph("globe", l + 50., y + 46., 13., tint);
-        let name = pending.node.map_or("默认网络", |id| m.proxy_name(id));
-        c.t(
-            l + 68.,
-            y + 40.,
-            inner - 68.,
-            &format!("下次启动 · {name}"),
-            12,
-            tint,
-            true,
-        );
-        c.hit(Rect(l + 47., y + 39., inner - 47., 29.), ("proxy", i));
-    } else if let Some(binding) = u.proxy.as_ref().filter(|_| u.restore_from.is_none()) {
-        c.glyph("globe", l + 50., y + 46., 13., tint);
-        c.t(
-            l + 68.,
-            y + 40.,
-            inner - 68.,
-            &format!("{folder}  ·  {}", m.proxy_name(*binding)),
-            12,
-            tint,
-            true,
-        );
-        c.hit(Rect(l + 47., y + 39., inner - 47., 29.), ("proxy", i));
-    } else {
-        c.glyph("folder", l + 50., y + 46., 13., tint);
-        c.t(l + 68., y + 40., inner - 68., folder, 12, tint, false);
-    }
-    c.glyph("user", l, y + 93., 17., 0x69758a);
-    let (label, warn) = tier(a);
-    let bw = (label
-        .chars()
-        .map(|c| if c.is_ascii() { 5.7 } else { 11. })
-        .sum::<f32>()
-        + 11.)
-        .clamp(32., 100.);
-    c.t(
-        l + 24.,
-        y + 88.,
-        inner - bw - 30.,
-        a.map_or("未登录", |a| &a.contact.email),
-        13,
-        INK,
-        false,
-    );
-    c.fill(
-        Rect(end - bw, y + 91.5, bw, 20.),
-        if warn { 0xfff3e6 } else { LIGHT },
-        5.,
-    );
-    c.center(
-        Rect(end - bw, y + 91.5, bw, 20.),
-        &label,
-        11,
-        if warn { 0xa65312 } else { TAB },
-        true,
-    );
-    c.fill(Rect(l, y + 125., inner, 1.), LINE, 0.);
-    let py = match (a, m.account(i)) {
-        (Some(a), Some(k)) => {
-            c.hit(Rect(l, y + 78., inner, 47.), ("more", k));
-            let extra = skydive_height(a);
-            if a.active() {
-                metric(c, Rect(l, y + 140., inner, 64.), a, false, rule, color);
-                metric(c, Rect(l, y + 216.6, inner, 64.), a, true, rule, color);
-                if extra > 0. {
-                    skydive_meter(c, Rect(l, y + 293.2, inner, extra), a, k, tasks, now());
-                }
-                mini(c, a, Rect(l, y + 293.2 + extra, inner, 71.), i, color);
-            } else {
-                let status = Verification::for_account(m, a, tasks);
-                let title = if status == Verification::Retry {
-                    retry_countdown(a, now())
-                } else {
-                    status.label(a).to_owned()
-                };
-                c.fill(Rect(l, y + 181., inner, 91.), 0xfff3e6, 8.);
-                c.glyph("alert", l + 12., y + 194., 16., 0xa65312);
-                c.t(l + 36., y + 189., inner - 48., &title, 13, 0xa65312, true);
-                if !status.busy() {
-                    let (icon, label, key) = match a.access {
-                        Access::Offline => ("refresh", "立即重试", "refreshOne"),
-                        Access::Imported => ("refresh", "刷新验证", "refreshOne"),
-                        _ => ("outside", "重新授权", "login"),
-                    };
-                    c.action(
-                        Rect(l + 12., y + 222., 118., 34.),
-                        icon,
-                        label,
-                        (key, k),
-                        false,
-                    );
-                }
-                c.t(
-                    l,
-                    y + 280.,
-                    inner,
-                    &format!("账号仍由实例 {:02} 独占", u.number),
-                    12,
-                    SUB,
-                    false,
-                );
-            }
-            y + 364.2 + extra
-        }
-        _ => {
-            c.glyph("user", x + w / 2. - 13., y + 234., 26., SUB);
-            c.center(
-                Rect(l, y + 271., inner, 25.),
-                "此实例还未登录",
-                14,
-                SUB,
-                false,
-            );
-            let action = if op.is_some_and(|o| o.failure().is_none()) {
-                "progress"
-            } else {
-                "pick"
-            };
-            c.hit(Rect(l, y + 78., inner, 323.), (action, i));
-            y + 401.
-        }
-    };
-    let link = Rect(l, py, inner, 32.);
-    c.hit(link, ("rule", i));
-    c.fill(link, if c.over(link) { LIGHT } else { BG }, 7.);
-    c.glyph("history", l + 9., py + 9.5, 13., color);
-    c.t(
-        l + 27.,
-        py + 3.,
-        79.,
-        "会话恢复",
-        12,
-        if rule.auto_resume { TAB } else { INK },
-        true,
-    );
-    let label = if rule.quota_alert || rule.auto_resume {
-        format!(
-            "{} · 5h ≤ {}%  周 ≤ {}%",
-            rule.mode(),
-            rule.hourly,
-            rule.weekly
-        )
-    } else {
-        "已关闭".into()
-    };
-    c.right(l + 88., py + 3., inner - 116., &label, 12, SUB, false);
-    c.glyph("right", end - 22., py + 9.5, 13., SUB);
-    let w1 = (inner - 46.) / 2.06;
-    let by = py + 44.;
-    if let Some(op) = op.filter(|o| o.failure().is_none()) {
-        let r = Rect(l, by, inner, 35.);
-        c.hit(r, ("progress", i));
-        c.fill(r, if c.over(r) { 0xdce8ff } else { LIGHT }, 8.);
-        let ink = automation::operation_color(op);
-        c.glyph("clock", l + 11., by + 10., 15., ink);
-        c.t(l + 34., by + 4., inner - 130., op.status(), 13, ink, true);
-        c.right(end - 96., by + 4., 65., "查看进度", 13, TAB, true);
-        c.glyph("right", end - 24., by + 11., 13., TAB);
-        return;
-    }
-    c.action(
-        Rect(l, by, w1, 35.),
-        "focus",
-        if running && u.background {
-            "恢复窗口"
-        } else if running {
-            "定位窗口"
-        } else {
-            "启动实例"
-        },
-        (if running { "focus" } else { "run" }, i),
-        false,
-    );
-    c.action(
-        Rect(l + w1 + 7., by, inner - 46. - w1, 35.),
-        "swap",
-        if a.is_some() {
-            "切换账号"
-        } else {
-            "选择账号"
-        },
-        ("pick", i),
-        a.is_none(),
-    );
-    let more = Rect(end - 32., by, 32., 35.);
-    c.hit(more, ("options", i));
-    if c.over(more) {
-        c.fill(more, 0xeef2f8, 7.)
-    }
-    c.glyph("more", end - 25.5, by + 8., 19., SUB);
-    if let Some(pid) = p.last_pid {
-        let row = by + 41.;
-        let (status, fg) = if let Some(reason) = u.process_issue {
-            (reason, RED)
-        } else if u.background {
-            ("后台运行", SUB)
-        } else {
-            ("运行中", GREEN)
-        };
-        c.dot(l + 5., row + 13., 3., fg);
-        c.t(
-            l + 15.,
-            row,
-            inner - 127.,
-            &format!("{status} · PID {pid}"),
-            12,
-            fg,
-            false,
-        );
-        for (offset, label, action, ink) in
-            [(110., "重启", "restart", TAB), (50., "停止", "stop", RED)]
-        {
-            let button = Rect(end - offset, row - 1., 50., 28.);
-            c.hit(button, (action, i));
-            if c.over(button) {
-                c.fill(button, if action == "stop" { 0xffeeee } else { LIGHT }, 6.);
-            }
-            c.center(button, label, 13, ink, true);
-        }
-        c.fill(Rect(end - 55., row + 7., 1., 12.), LINE, 0.);
-        if p.launch_mode == InstanceLaunchMode::App {
-            let button = Rect(l, row + 27., inner, 25.);
-            let behind = versions.behind(u);
-            let fg = if behind { 0xa65312 } else { SUB };
-            c.hit(button, ("desktopUpdates", 0));
-            if c.over(button) {
-                c.fill(button, LIGHT, 5.);
-            }
-            c.t(
-                l + 4.,
-                button.1,
-                inner - 88.,
-                &versions.client_label(u),
-                12,
-                fg,
-                false,
-            );
-            c.right(
-                end - 83.,
-                button.1,
-                64.,
-                if behind { "待重启" } else { "查看版本" },
-                12,
-                TAB,
-                false,
-            );
-            c.glyph("right", end - 16., button.1 + 7., 12., TAB);
-        }
-    }
 }
 
 pub(super) fn desktop_updates(c: &mut Canvas, m: &Model, versions: &Versions) {
@@ -570,321 +127,1900 @@ pub(super) fn desktop_updates(c: &mut Canvas, m: &Model, versions: &Versions) {
     );
 }
 
-pub fn draw(
+pub(super) fn rail(ui: &Workbench) -> f32 {
+    if ui.collapsed {
+        80.
+    } else {
+        212.
+    }
+}
+
+pub(super) fn body(c: &Canvas, ui: &Workbench, y: f32) -> Rect {
+    let start = rail(ui) - c.left + 32.;
+    Rect(
+        start,
+        y,
+        WIDTH + c.left - start - 32.,
+        c.height - y - crate::frame::FOOT,
+    )
+}
+
+pub(super) fn number(c: &Canvas, r: Rect, n: i32) {
+    let j = tone(n);
+    c.fill(r, PALES[j], 6.);
+    c.center(
+        r,
+        &format!("{n:02}"),
+        if r.2 > 26. { 13 } else { 11 },
+        TONES[j],
+        true,
+    );
+}
+
+pub(super) fn tab(c: &mut Canvas, r: Rect, name: &str, selected: bool, action: Action) {
+    c.hit(r, action);
+    c.center(
+        r,
+        name,
+        14,
+        if selected || c.over(r) { BLUE } else { SUB },
+        selected,
+    );
+    if selected {
+        c.fill(Rect(r.0, r.1 + r.3 - 2., r.2, 2.5), BLUE, 1.25);
+    }
+}
+
+pub(super) fn chrome(
     c: &mut Canvas,
     m: &Model,
-    top: f32,
-    operations: &std::collections::HashMap<String, crate::app::Operation>,
+    page: usize,
+    scope: Option<usize>,
+    ui: &Workbench,
     tasks: &Tasks,
-    versions: &Versions,
-) -> f32 {
-    let width = WIDTH + 2. * c.left;
-    let l = 1. + (width * 0.0245).clamp(14., 28.) - c.left;
-    let end = WIDTH - l;
-    let gap = (width * 0.016).clamp(10., 19.);
-    let cw = (end - l - 2. * gap) / 3.;
-    c.t(l, top + 23., 98., "实例总览", 22, INK, true);
-    let n = m
-        .units
-        .iter()
-        .filter(|u| u.profile.last_pid.is_some())
-        .count();
-    c.dot(l + 103.5, top + 36.5, 3.5, GREEN);
-    c.t(
-        l + 113.,
-        top + 23.5,
-        170.,
-        &format!("{n} 个运行中"),
-        12,
-        SUB,
+) {
+    let left = -c.left;
+    let width = rail(ui);
+    let end = left + width;
+    let folded = ui.collapsed;
+    let mid = left + if folded { 40. } else { 35. };
+    let h = c.height;
+    let foot = h - crate::frame::FOOT;
+    c.fill(Rect(left, 0., width, h), 0xf3f6fa, 0.);
+    c.fill(Rect(end - 1., 0., 1., h), LINE, 0.);
+    let toggle = Rect(end - 47., 5., 32., 32.);
+    c.hit(toggle, ("rail", 0));
+    if c.over(toggle) {
+        c.fill(toggle, LINE, 6.);
+    }
+    c.outline(Rect(toggle.0 + 9., 14., 14., 14.), SUB, 2.);
+    c.fill(Rect(toggle.0 + 13., 14., 1., 14.), SUB, 0.);
+    c.logo(Rect(mid - 15., 54., 30., 30.));
+    if !folded {
+        c.t(left + 60., 56., 145., "CodexDock", 19, INK, true);
+        c.t(left + 24., 104., 120., "工作台", 12, SUB, true);
+    } else {
+        c.fill(Rect(mid - 18., 114., 36., 1.), LINE, 0.)
+    }
+    let mut tip = None;
+    let row = |cy: f32| {
+        if folded {
+            Rect(mid - 18., cy - 18., 36., 36.)
+        } else {
+            Rect(left + 12., cy - 18., width - 24., 36.)
+        }
+    };
+    let active = if matches!(page, 3 | 4) { TASKS } else { page };
+    let jobs: usize = tasks.counts().map(|(_, q, r)| q + r).sum();
+    for (i, key, glyph, title) in [
+        (0, 0, "grid", "实例总览"),
+        (1, 1, "users", "账号库"),
+        (2, TASKS, "clock", "任务记录"),
+        (3, SESSIONS, "reply", "会话总览"),
+        (4, 2, "history", "会话恢复"),
+        (5, 5, "chart", "用量统计"),
+        (6, 6, "globe", "代理管理"),
+        (7, SETTINGS, "settings", "设置"),
+    ] {
+        let cy = if i == 7 {
+            h - 91.
+        } else {
+            151. + i as f32 * 40.
+        };
+        let r = row(cy);
+        c.hit(r, ("nav", key));
+        if active == key || c.over(r) {
+            c.fill(r, if active == key { LIGHT } else { LINE }, 8.);
+        }
+        let ink = if key == active { BLUE } else { 0x35435d };
+        c.glyph(
+            glyph,
+            mid - 9.,
+            cy - 9.,
+            18.,
+            if active == key { BLUE } else { SUB },
+        );
+        if folded && c.over(r) {
+            tip = Some((cy, title))
+        }
+        if !folded {
+            c.t(left + 56., cy - 13., 125., title, 14, ink, true);
+        }
+        if key == TASKS && jobs > 0 {
+            let r = if folded {
+                Rect(mid + 6., cy - 18., 19., 16.)
+            } else {
+                Rect(end - 51., cy - 10., 26., 20.)
+            };
+            c.badge(r, &jobs.to_string(), BLUE, 0xccdaff);
+        }
+        if key == SETTINGS && !folded {
+            c.right(end - 82., cy - 13., 56., "Ctrl ,", 12, SUB, false);
+        }
+    }
+    c.fill(Rect(left + 20., 429., width - 40., 1.), LINE, 0.);
+    if !folded {
+        c.t(left + 24., 444., 112., "我的实例", 12, SUB, true);
+    }
+    let plus = Rect(if folded { mid - 15. } else { end - 49. }, 442., 30., 30.);
+    c.tile(plus, "plus", ("new", 0), false);
+    if c.over(plus) {
+        tip = Some((457., "新建实例"));
+    }
+    let max = ((h - 587.) / 38.).floor().max(1.) as usize;
+    let first = ui.rail_start.min(m.units.len().saturating_sub(max));
+    if m.units.is_empty() {
+        if !folded {
+            c.button(row(493.), "＋ 新建实例", ("new", 0), 4);
+        }
+    } else {
+        for (j, (i, u)) in m.units.iter().enumerate().skip(first).take(max).enumerate() {
+            let cy = 493. + j as f32 * 38.;
+            let rect = row(cy);
+            let current = page == DETAIL && scope == Some(i);
+            c.hit(rect, ("detail", i));
+            if c.over(rect) || current {
+                c.fill(rect, if current { LIGHT } else { LINE }, 8.);
+            }
+            number(c, Rect(mid - 11., cy - 11., 22., 22.), u.number);
+            if !folded {
+                c.t(
+                    left + 56.,
+                    cy - 13.,
+                    111.,
+                    &u.profile.name,
+                    14,
+                    if current { BLUE } else { 0x35435d },
+                    true,
+                );
+            }
+            c.dot(
+                if folded { mid + 13. } else { end - 34. },
+                if folded { cy - 11. } else { cy },
+                3.5,
+                if u.profile.last_pid.is_some() {
+                    0x089e82
+                } else {
+                    0xc1cee1
+                },
+            );
+            if c.over(rect) {
+                tip = Some((cy, u.profile.name.as_str()))
+            }
+        }
+        if m.units.len() > max {
+            let y = h - 141.;
+            if first > 0 {
+                c.button(
+                    Rect(left + 6., y, width / 2. - 8., 24.),
+                    "‹",
+                    ("railStart", first - 1),
+                    3,
+                );
+            }
+            if first + max < m.units.len() {
+                c.button(
+                    Rect(left + width / 2. + 2., y, width / 2. - 8., 24.),
+                    "›",
+                    ("railStart", first + 1),
+                    3,
+                );
+            }
+        }
+    }
+    c.fill(Rect(left + 20., h - 61., width - 40., 1.), LINE, 0.);
+    c.glyph("guard", mid - 9., h - 40., 18., GREEN);
+    if !folded {
+        c.t(left + 50., h - 44., 96., "本机存储", 12, SUB, true);
+        c.right(
+            end - 94.,
+            h - 44.,
+            68.,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            12,
+            SUB,
+            false,
+        );
+    }
+    let r = body(c, ui, foot);
+    c.fill(Rect(end, foot, r.2 + 64., 56.), BG, 0.);
+    c.hit(Rect(end, foot, r.2 + 64., 56.), ("none", 0));
+    let stamp = if page == DETAIL {
+        scope
+            .and_then(|i| m.account(i))
+            .map(|k| m.accounts[k].updated)
+    } else {
+        m.accounts.iter().map(|a| a.updated).max()
+    };
+    c.glyph("clock", r.0, foot + 15., 15., SUB);
+    let when = stamp
+        .filter(|t| *t > 0)
+        .and_then(|t| Local.timestamp_opt(t, 0).single())
+        .map_or("尚未刷新".into(), |t| {
+            format!("上次刷新  {}", t.format("%H:%M:%S"))
+        });
+    c.t(r.0 + 23., foot + 10., 222., &when, 12, SUB, false);
+    if jobs > 0 {
+        c.button(
+            Rect(r.0 + 221., foot + 6., 137., 33.),
+            &format!("{jobs} 项任务 · 查看"),
+            ("nav", TASKS),
+            3,
+        );
+    }
+    let label = if page == DETAIL {
+        format!(
+            "当前账号{}",
+            rate(
+                if scope.is_some_and(|i| m.units[i].profile.last_pid.is_some()) {
+                    m.running_interval()
+                } else {
+                    m.refresh
+                }
+            )
+        )
+    } else {
+        format!(
+            "运行中{}   ·   其他账号{}",
+            rate(m.running_interval()),
+            rate(m.refresh)
+        )
+    };
+    c.right(r.0 + r.2 - 402., foot + 10., 376., &label, 12, SUB, false);
+    c.tile(
+        Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
+        "settings",
+        ("interval", 0),
         false,
     );
-    let (label, highlight) = match versions.state(m) {
-        State::Available => ("ChatGPT 有更新", true),
-        State::Staged => ("ChatGPT 已下载", true),
-        State::Restart => ("ChatGPT 待重启", true),
-        _ => ("ChatGPT 版本", false),
-    };
-    let desktop = Rect(end - 364., top + 19., 142., 35.);
-    c.hit(desktop, ("desktopUpdates", 0));
-    let bg = if c.over(desktop) {
-        0xdce8ff
-    } else if highlight {
-        LIGHT
-    } else {
-        PAPER
-    };
-    c.fill(desktop, bg, 8.);
-    c.outline(
-        Rect(desktop.0 + 0.5, desktop.1 + 0.5, 141., 34.),
-        if highlight { 0xc2d5fc } else { LINE },
-        7.5,
-    );
-    let ink = if highlight { TAB } else { INK };
-    if highlight {
-        c.dot(desktop.0 + 12., desktop.1 + 17.5, 3., TAB);
+    if let Some((cy, name)) = tip.filter(|_| folded) {
+        let r = Rect(
+            end + 4.,
+            cy - 16.,
+            (name.chars().count() as f32 * 14. + 26.).min(261.),
+            32.,
+        );
+        c.fill(r, INK, 7.);
+        c.center(r, name, 13, PAPER, true);
     }
-    c.center(
-        Rect(desktop.0 + 12., desktop.1, 114., 35.),
-        label,
-        13,
-        ink,
-        highlight,
+}
+
+fn balances(a: Option<&Account>) -> [(String, String, Option<i32>); 3] {
+    let window = |weekly| {
+        let (label, stamp, value) = quota(a, weekly);
+        let mut time = countdown(stamp);
+        if time.ends_with('后') {
+            time.push_str("重置")
+        }
+        (label, time, value)
+    };
+    let trial = a.filter(|a| a.active()).and_then(|a| a.skydive.as_ref());
+    let sky = trial
+        .map(|t| {
+            let hints = skydive::hints(t.remaining, t.exhausted, t.will_reset);
+            let label = if hints.percent.is_empty() {
+                format!("{:.0}%", t.remaining)
+            } else {
+                hints.percent.to_owned()
+            };
+            let estimate = if hints.estimate.is_empty() {
+                format!("约 {} 分钟", t.minutes)
+            } else {
+                hints.estimate.to_owned()
+            };
+            (label, estimate, Some(t.remaining as i32))
+        })
+        .unwrap_or_else(|| ("—".into(), String::new(), None));
+    [window(false), window(true), sky]
+}
+const METRICS: [&str; 3] = ["5 小时剩余", "本周剩余", "Skydive"];
+fn meter(c: &Canvas, r: Rect, n: Option<i32>, tone: u32) {
+    c.fill(r, LINE, 3.);
+    if let Some(value) = n {
+        c.fill(
+            Rect(r.0, r.1, r.2 * value.clamp(0, 100) as f32 / 100., r.3),
+            if value <= 10 { 0xe58c3a } else { tone },
+            3.,
+        );
+    }
+}
+pub(super) fn observations(a: &Account) -> codexdock_core::workbench::Week {
+    let today = Local::now().date_naive();
+    let mut days = [None; 7];
+    for (date, amount) in a.daily.iter().rev() {
+        if let Some(index) = codexdock_core::workbench::week_slot(today, date) {
+            days[index] = Some(*amount);
+        }
+    }
+    days
+}
+fn week(a: &Account) -> [u64; 7] {
+    observations(a).map(Option::unwrap_or_default)
+}
+fn unit_card(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&Operation>, list: bool) {
+    let Rect(x, y, w, h) = r;
+    let u = &m.units[i];
+    let j = tone(u.number);
+    let a = m.account(i).map(|k| &m.accounts[k]);
+    let running = u.profile.last_pid.is_some();
+    let shade = TONES[j];
+    let mail = a.map_or("未绑定账号", |a| a.contact.email.as_str());
+    let status = if running {
+        if u.background {
+            "后台运行"
+        } else {
+            "运行中"
+        }
+    } else {
+        "已停止"
+    };
+    c.fade_round(Rect(x, y + 2., w, h), 0x22385a, 12., 0.04);
+    c.fill(r, PAPER, 12.);
+    c.hit(r, ("detail", i));
+    if list {
+        number(c, Rect(x + 20., y + 20., 36., 36.), u.number);
+        c.t(x + 72., y + 12., 211., &u.profile.name, 16, INK, true);
+        c.t(x + 72., y + 38., 290., mail, 12, SUB, false);
+        c.t(
+            x + 377.,
+            y + 25.,
+            255.,
+            &format!(
+                "{status}    5h  {}     周  {}",
+                quota(a, false).0,
+                quota(a, true).0
+            ),
+            14,
+            INK,
+            true,
+        );
+    } else {
+        c.scenery(Rect(x, y, w, 91.), j);
+        mark(c, x + 18., y + 25., u.number, 40.);
+        c.t(
+            x + 70.,
+            y + 20.,
+            w - 86.,
+            &u.profile.name,
+            17,
+            0x192337 | FIXED,
+            true,
+        );
+        c.dot(x + 74., y + 59., 3.5, if running { GREEN } else { SUB });
+        c.t(x + 84., y + 46., 165., status, 12, 0x35435d | FIXED, true);
+        c.glyph("user", x + 20., y + 111., 16., SUB);
+        c.t(x + 45., y + 106., w - 121., mail, 13, INK, true);
+        let (tag, warn) = tier(a);
+        c.badge(
+            Rect(x + w - 71., y + 108., 53., 22.),
+            &tag,
+            if warn { AMBER } else { BLUE },
+            LIGHT,
+        );
+        c.fill(Rect(x + 20., y + 143., w - 40., 1.), LINE, 0.);
+        for (n, (label, when, value)) in balances(a).iter().enumerate() {
+            let yy = y + 157. + n as f32 * 63.;
+            c.t(x + 20., yy, 82., METRICS[n], 13, INK, true);
+            c.t(x + 103., yy, w - 188., when, 12, SUB, false);
+            c.right(
+                x + w - 91.,
+                yy,
+                71.,
+                label,
+                18,
+                if value.is_some_and(|v| v <= 10) {
+                    AMBER
+                } else {
+                    INK
+                },
+                true,
+            );
+            meter(c, Rect(x + 20., yy + 29., w - 40., 6.), *value, shade);
+        }
+        c.fill(Rect(x + 20., y + 336., w - 40., 1.), LINE, 0.);
+        c.t(x + 20., y + 348., 62., "今日用量", 12, SUB, false);
+        c.t(
+            x + 80.,
+            y + 348.,
+            88.,
+            &tokens(a.and_then(|a| a.total(1))),
+            14,
+            INK,
+            true,
+        );
+        if let Some(a) = a.filter(|a| !a.daily.is_empty()) {
+            let daily = week(a);
+            let max = daily.iter().max().copied().unwrap_or(1).max(1) as f32;
+            for (n, p) in daily.windows(2).enumerate() {
+                let px = x + w - 113. + 15. * n as f32;
+                c.line(
+                    px,
+                    y + 370. - 21. * p[0] as f32 / max,
+                    px + 15.,
+                    y + 370. - 21. * p[1] as f32 / max,
+                    shade,
+                    1.6,
+                );
+            }
+        }
+    }
+    c.outline(r, if c.over(r) { 0xb5c8ed } else { LINE }, 12.);
+    let bx = if list { x + w - 314. } else { x + 18. };
+    let bw = if list { 122. } else { (w - 86.) / 2. };
+    let by = y + h - 53.;
+    if let Some(op) = op {
+        c.button(
+            Rect(bx, by, bw * 2. + 10., 35.),
+            op.status(),
+            ("progress", i),
+            if op.failure().is_some() { 2 } else { 3 },
+        );
+    } else {
+        let r = Rect(bx, by, bw, 35.);
+        c.hit(r, (if running { "focus" } else { "run" }, i));
+        c.fill(r, if c.over(r) { 0xd4e1ff } else { LIGHT }, 8.);
+        c.glyph(
+            if running { "focus" } else { "play" },
+            bx + bw / 2. - 37.,
+            by + 10.,
+            15.,
+            BLUE,
+        );
+        c.center(
+            Rect(bx + 18., by, bw - 18., 35.),
+            if running {
+                "定位窗口"
+            } else {
+                "启动实例"
+            },
+            13,
+            BLUE,
+            true,
+        );
+        c.action(
+            Rect(bx + bw + 9., by, bw, 35.),
+            "swap",
+            if a.is_some() {
+                "切换账号"
+            } else {
+                "选择账号"
+            },
+            ("pick", i),
+            false,
+        );
+    }
+    c.tile(
+        Rect(bx + bw * 2. + 14., by, 34., 35.),
+        "more",
+        ("options", i),
+        false,
     );
-    c.glyph("right", desktop.0 + 117., desktop.1 + 11., 13., ink);
+}
+
+pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbench) -> f32 {
+    let Rect(x, _, w, _) = body(c, ui, top);
+    let right = x + w;
+    let title = Rect(x, top + 13., w, 35.);
+    c.heading(title, "实例总览", 26, INK);
     c.action(
-        Rect(end - 214., top + 19., 103., 35.),
+        Rect(right - 242., top + 13., 116., 35.),
         "refresh",
-        "全部刷新",
+        "刷新额度",
         ("refresh", 0),
         false,
     );
     c.action(
-        Rect(end - 103., top + 19., 103., 35.),
+        Rect(right - 116., top + 13., 116., 35.),
         "plus",
         "新建实例",
         ("new", 0),
         true,
     );
-    let mut y = top + 73.;
-    if m.units.is_empty() {
-        c.panel(Rect(l, y, end - l, 219.));
-        c.glyph("grid", WIDTH / 2. - 14., y + 39., 28., TAB);
-        c.center(Rect(l, y + 77., end - l, 30.), "还没有实例", 18, INK, true);
+    if m.units.is_empty() || (m.accounts.is_empty() && ui.tour.is_some()) {
+        let h = (c.height - top - 184.).max(304.);
+        let cy = top + 87. + h / 2.;
+        let cx = x + w / 2.;
+        c.panel(Rect(x, top + 87., w, h));
+        c.logo(Rect(cx - 29., cy - 107., 58., 58.));
         c.center(
-            Rect(l, y + 106., end - l, 24.),
-            "账号仍保存在账号库中。",
-            12,
-            SUB,
-            false,
-        );
-        c.action(
-            Rect(WIDTH / 2. - 52., y + 148., 104., 35.),
-            "plus",
-            "新建实例",
-            ("new", 0),
+            Rect(x, cy - 20., w, 34.),
+            "创建第一个工作实例",
+            23,
+            INK,
             true,
         );
-        return y + 235.;
+        c.center(
+            Rect(x, cy + 21., w, 27.),
+            "先添加并授权账号，再为项目创建实例。每个实例单独保留登录状态和会话。",
+            13,
+            SUB,
+            false,
+        );
+        c.action(
+            Rect(cx - 141., cy + 62., 134., 39.),
+            "upload",
+            "导入账号",
+            ("files", 0),
+            false,
+        );
+        c.action(
+            Rect(cx + 7., cy + 62., 134., 39.),
+            "plus",
+            "添加账号",
+            ("add", 0),
+            true,
+        );
+        return cy + h / 2.;
     }
-    for start in (0..m.units.len()).step_by(3) {
-        let ids = start..(start + 3).min(m.units.len());
-        let h = ids
-            .clone()
-            .map(|i| {
-                let p = &m.units[i].profile;
-                let base = m
-                    .account(i)
-                    .map_or(498., |k| 461.2 + skydive_height(&m.accounts[k]));
-                base + match (p.last_pid, &p.launch_mode) {
-                    (Some(_), InstanceLaunchMode::App) => 52.,
-                    (Some(_), InstanceLaunchMode::Cli) => 36.8,
-                    _ => 0.,
-                }
-            })
-            .fold(0., f32::max);
-        if y < c.height && y + h >= crate::frame::HEIGHT {
-            for i in ids {
-                unit(
-                    c,
-                    m,
-                    i,
-                    Rect(l + (i % 3) as f32 * (cw + gap), y, cw, h),
-                    operations.get(&m.units[i].profile.id),
-                    tasks,
-                    versions,
-                );
+    let mut counts = [0; 4];
+    let mut visible = vec![];
+    let mut warning = None;
+    for (i, u) in m.units.iter().enumerate() {
+        let account = m.account(i).map(|k| &m.accounts[k]);
+        let low = account.is_some_and(|a| {
+            a.active()
+                && a.limits().low(
+                    codexdock_core::quota::Thresholds {
+                        short: 10.,
+                        week: 10.,
+                    },
+                    None,
+                )
+        });
+        let running = u.profile.last_pid.is_some();
+        for (j, count) in counts.iter_mut().enumerate() {
+            *count += usize::from(matches(j, running, low, "", ""));
+        }
+        let fields = format!(
+            "{}\n{}",
+            u.profile.name,
+            account.map_or("", |a| &a.contact.email)
+        );
+        if matches(ui.filter, running, low, &fields, &ui.search) {
+            visible.push(i);
+            if low && warning.is_none() {
+                warning = Some(i);
             }
         }
-        y += h + gap;
     }
-    y += 13. - gap;
-    c.fill(Rect(l, y, end - l, 66.4), PAPER, 13.);
-    c.outline(Rect(l + 0.5, y + 0.5, end - l - 1., 65.4), LINE, 12.5);
-    c.fill(Rect(l + 17., y + 15.7, 35., 35.), LIGHT, 10.);
-    c.glyph("guard", l + 25.5, y + 24., 18., TAB);
-    let needs = m.units.iter().enumerate().find(|(i, _)| {
-        m.account(*i)
-            .is_some_and(|k| m.rule(*i).hit(&m.accounts[k]))
-    });
-    if let Some((i, u)) = needs {
-        let count = m.available(i).len();
-        let (title, icon, action, key) = if m.rule(i).auto_resume {
-            let (status, _) =
-                automation::readiness(m, i, count, operations.get(&u.profile.id), tasks);
-            (
-                format!("实例 {:02} 自动恢复 · {status}", u.number),
-                "history",
-                "查看状态",
-                "rule",
-            )
+    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+    for (j, label) in FILTERS.iter().enumerate() {
+        tab(
+            c,
+            Rect(
+                x + [0., 70., 154., 238.][j],
+                top + 69.,
+                [43., 56., 56., 56.][j],
+                46.,
+            ),
+            &format!("{label}  {}", counts[j]),
+            ui.filter == j,
+            ("overviewFilter", j),
+        );
+    }
+    let search = Rect(right - 324., top + 74., 238., 35.);
+    c.fill(search, PAPER, 8.);
+    c.outline(search, LINE, 8.);
+    c.hit(search, ("searchUnits", 0));
+    c.glyph("search", search.0 + 10., search.1 + 10., 16., SUB);
+    c.t(
+        search.0 + 34.,
+        search.1 + 4.,
+        173.,
+        if ui.search.is_empty() {
+            "搜索实例或账号"
         } else {
-            (
-                format!("实例 {:02} 已达到提醒阈值", u.number),
-                "swap",
-                "切换账号",
-                "pick",
-            )
-        };
-        c.t(l + 64., y + 9., 620., &title, 13, INK, true);
-        c.t(
-            l + 64.,
-            y + 30.,
-            680.,
-            &format!("有 {count} 个额度充足的备用账号，已排除占用和降智账号"),
-            12,
-            SUB,
+            &ui.search
+        },
+        13,
+        SUB,
+        false,
+    );
+    if !ui.search.is_empty() {
+        c.tile(
+            Rect(search.0 + 207., search.1 + 3., 28., 28.),
+            "close",
+            ("clearSearch", 0),
             false,
         );
-        c.action(
-            Rect(end - 123., y + 16., 106., 34.),
-            icon,
-            action,
-            (key, i),
-            false,
-        )
-    } else {
-        c.t(
-            l + 64.,
-            y + 9.,
-            620.,
-            "没有实例需要切换账号",
-            13,
-            INK,
-            false,
-        );
-        c.t(
-            l + 64.,
-            y + 30.,
-            680.,
-            "只推荐额度充足、未标记降智且未被占用的账号",
-            12,
-            SUB,
-            false,
-        );
-        c.action(
-            Rect(end - 123., y + 16., 106., 34.),
-            "settings",
-            "会话恢复",
-            ("nav", 2),
-            false,
-        )
     }
-    y + 82.4
+    c.fill(Rect(right - 74., top + 74., 74., 35.), LINE, 8.);
+    for j in 0..2 {
+        c.tile(
+            Rect(right - 71. + 34. * j as f32, top + 77., 34., 29.),
+            if j == 0 { "grid" } else { "list" },
+            ("overviewList", j),
+            ui.list == (j == 1),
+        );
+    }
+    let mut y = top + 138.;
+    let list = ui.list && ui.tour.is_none();
+    let width = if list { w } else { (w - 32.) / 3. };
+    let height = if list { 78. } else { 436. };
+    let n = if list { 1 } else { 3 };
+    if visible.is_empty() {
+        c.center(Rect(x, y, w, 175.), "没有匹配的实例", 15, SUB, false);
+    }
+    for row in visible.chunks(n) {
+        for (col, &i) in row.iter().enumerate() {
+            let r = Rect(x + col as f32 * (width + 16.), y, width, height);
+            if y + height > crate::frame::HEIGHT && y < c.height {
+                unit_card(c, m, i, r, ops.get(&m.units[i].profile.id), list);
+            }
+        }
+        y += height + 16.;
+    }
+    if let Some(i) = warning {
+        y += 8.;
+        let u = &m.units[i];
+        c.panel(Rect(x, y, w, 76.));
+        c.fill(Rect(x + 18., y + 18., 40., 40.), 0xfff1dd, 12.);
+        c.glyph("alarm", x + 29., y + 29., 18., AMBER);
+        if let Some(k) = m.account(i) {
+            let a = &m.accounts[k];
+            let weekly = quota(Some(a), false).2.is_none_or(|v| v > 10);
+            let (value, time, _) = quota(Some(a), weekly);
+            c.t(
+                x + 72.,
+                y + 13.,
+                w - 379.,
+                &format!(
+                    "{}的{}额度仅剩 {value}",
+                    u.profile.name,
+                    if weekly { "本周" } else { " 5 小时" }
+                ),
+                15,
+                INK,
+                true,
+            );
+            c.t(
+                x + 72.,
+                y + 38.,
+                w - 379.,
+                &format!("{}  可手动切换到备用账号。", countdown(time)),
+                13,
+                SUB,
+                false,
+            );
+        }
+        c.button(
+            Rect(right - 248., y + 21., 103., 35.),
+            "恢复规则",
+            ("rule", i),
+            4,
+        );
+        c.action(
+            Rect(right - 133., y + 21., 113., 35.),
+            "swap",
+            "切换账号",
+            ("pick", i),
+            false,
+        );
+        y += 76.;
+    }
+    y + 14.
 }
 
-pub fn footer(c: &mut Canvas, m: &Model, foot: f32, tasks: &crate::tasks::Tasks) {
-    let width = WIDTH + 2. * c.left;
-    let l = 1. + (width * 0.0245).clamp(14., 28.) - c.left;
-    let end = WIDTH - l;
-    c.fill(Rect(-c.left, foot, width, crate::frame::FOOT), PAPER, 0.);
-    c.fill(Rect(-c.left, foot, width, 1.), LINE, 0.);
-    c.hit(Rect(-c.left, foot, width, crate::frame::FOOT), ("none", 0));
-    let owner = m.identity_owners();
-    let ready = m
-        .accounts
-        .iter()
-        .enumerate()
-        .filter(|(k, a)| owner(*k).is_none() && a.can_wake())
-        .count();
-    let flagged = m.accounts.iter().filter(|a| a.low_quality()).count();
-    c.fill(Rect(l + 84., foot + 11.5, 1., 16.), LINE, 0.);
-    let interval_x = end - 282.;
-    for (x, w, glyph, label, action) in [
-        (l, 78., "guard", "账号独占".to_owned(), ("nav", 1)),
-        (
-            l + 98.,
-            108.,
-            "alarm",
-            format!("{ready} 个可提前唤醒"),
-            ("nav", 3),
-        ),
-        (
-            l + 212.,
-            145.,
-            "tag",
-            format!("{flagged} 个降智已排除"),
-            ("riskList", 0),
-        ),
-        (
-            interval_x,
-            218.,
-            "clock",
-            refresh_summary(m),
-            ("interval", 0),
-        ),
-    ] {
-        let r = Rect(x, foot + 4., w, 31.);
-        let fg = if c.over(r) {
-            TAB
-        } else if glyph == "guard" {
-            GREEN
+fn title(c: &Canvas, x: f32, y: f32, w: f32, label: &str) {
+    c.heading(Rect(x, y + 10., w, 40.), label, 26, INK);
+}
+pub(super) fn detail(
+    c: &mut Canvas,
+    m: &Model,
+    top: f32,
+    i: usize,
+    ui: &Workbench,
+    ops: &Operations,
+    tasks: &Tasks,
+) -> f32 {
+    let Some(unit) = m.units.get(i) else {
+        return top;
+    };
+    let Rect(x, _, w, _) = body(c, ui, top);
+    let right = x + w;
+    let a = m.account(i).map(|k| &m.accounts[k]);
+    let op = ops.get(&unit.profile.id);
+    let running = unit.profile.last_pid.is_some();
+    title(c, x, top, w - 498., &unit.profile.name);
+    let label = if running {
+        if unit.background {
+            "后台运行"
         } else {
-            SUB
-        };
-        c.glyph(glyph, x, foot + 12., 15., fg);
-        c.t(
-            x + 22.,
-            foot + 6.5,
-            w - 16.,
-            &label,
-            12,
-            fg,
-            glyph == "guard",
-        );
-        c.hit(r, action)
-    }
-    c.fill(Rect(end - 57., foot + 11.5, 1., 16.), LINE, 0.);
-    c.right(end - 54., foot + 6.5, 54., "本机数据", 12, SUB, false);
-    use crate::tasks::{Kind, KindLabel};
-    let counts: Vec<_> = tasks.counts().collect();
-    let mut right = interval_x - 13.;
-    let width = ((right - l - 361.) / counts.len().max(1) as f32 - 6.).min(116.);
-    for (kind, running, queued) in counts.into_iter().rev() {
-        let (icon, color, bg) = match kind {
-            Kind::Login => ("globe", BLUE, LIGHT),
-            Kind::Wake => ("alarm", GREEN, PALES[0]),
-            Kind::Test => ("lab", TONES[1], PALES[1]),
-            Kind::Refresh => ("refresh", BLUE, LIGHT),
-            _ => ("clock", INK, BG),
-        };
-        let title = if kind == Kind::Login && running + queued == 1 {
-            if width < 90. {
-                "查看授权".to_string()
-            } else {
-                "返回授权窗口".to_string()
-            }
-        } else if queued > 0 && width >= 105. {
-            format!("{} {running}/{}", kind.title(), running + queued)
-        } else {
-            format!("{} {}", kind.title(), running + queued)
-        };
-        let r = Rect(right - width, foot + 6., width, 27.);
-        c.fill(r, bg, 8.);
-        if c.over(r) {
-            c.outline(r, color, 8.);
+            "运行中"
         }
-        let pad = if width >= 105. {
-            c.glyph(icon, r.0 + 9., foot + 12.5, 14., color);
-            19.
+    } else {
+        "已停止"
+    };
+    let dx = (unit
+        .profile
+        .name
+        .chars()
+        .map(|ch| if ch.is_ascii() { 15. } else { 26. })
+        .sum::<f32>()
+        + 16.)
+        .min(w - 500.);
+    c.t(x + dx, top + 21., 80., label, 13, SUB, false);
+    c.action(
+        Rect(right - 408., top + 13., 104., 35.),
+        "terminal",
+        "启动 CLI",
+        ("unitCli", i),
+        false,
+    );
+    c.action(
+        Rect(right - 294., top + 13., 118., 35.),
+        "swap",
+        if a.is_some() {
+            "切换账号"
         } else {
-            0.
-        };
-        c.center(
-            Rect(r.0 + pad, r.1, width - pad, r.3),
-            &title,
-            12,
-            color,
+            "选择账号"
+        },
+        ("pick", i),
+        false,
+    );
+    let primary = Rect(right - 166., top + 13., 116., 35.);
+    if let Some(op) = op {
+        c.button(
+            primary,
+            op.status(),
+            ("progress", i),
+            if op.failure().is_some() { 2 } else { 3 },
+        );
+    } else {
+        c.action(
+            primary,
+            if running { "focus" } else { "play" },
+            if running {
+                "定位窗口"
+            } else {
+                "启动实例"
+            },
+            (if running { "focus" } else { "run" }, i),
             true,
         );
-        c.hit(
-            r,
-            if kind == Kind::Login {
-                ("showAuth", 0)
-            } else {
-                ("tasks", kind as usize)
-            },
-        );
-        right -= width + 6.;
     }
+    c.action(
+        Rect(right - 39., top + 13., 39., 35.),
+        "more",
+        "",
+        ("unitMenu", i),
+        false,
+    );
+    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+    for (j, name) in ["账号与额度", "最近会话", "会话恢复", "网络代理"]
+        .iter()
+        .enumerate()
+    {
+        tab(
+            c,
+            Rect(
+                x + [0., 98., 182., 266.][j],
+                top + 69.,
+                if j == 0 { 70. } else { 56. },
+                46.,
+            ),
+            name,
+            ui.tab == j,
+            ("detailTab", j),
+        );
+    }
+    let y = top + 136.;
+    match ui.tab {
+        1 => return sessions(c, m, ui, y, true),
+        2 => {
+            return c.in_panel(x - 26., w + 52., |c| {
+                automation::local(c, m, y, i, ops, tasks)
+            })
+        }
+        3 => return proxy(c, m, ui, y, i),
+        _ => {}
+    }
+    c.panel(Rect(x, y, w, 277.));
+    c.glyph("user", x + 25., y + 26., 21., BLUE);
+    c.t(
+        x + 58.,
+        y + 23.,
+        264.,
+        a.map_or("未绑定账号", |a| a.contact.email.as_str()),
+        16,
+        INK,
+        true,
+    );
+    if let Some(k) = m.account(i) {
+        let a = &m.accounts[k];
+        let (label, warn) = tier(Some(a));
+        c.badge(
+            Rect(x + 326., y + 25., 88., 22.),
+            &label,
+            if warn { AMBER } else { BLUE },
+            LIGHT,
+        );
+        let status = if tasks.busy(&a.id) {
+            "正在刷新"
+        } else if !a.issue.is_empty() {
+            "刷新异常"
+        } else if a.active() {
+            "✓ 已验证"
+        } else {
+            a.access.text()
+        };
+        c.t(
+            x + 428.,
+            y + 23.,
+            156.,
+            status,
+            13,
+            if a.active() { GREEN } else { SUB },
+            true,
+        );
+        c.hit(Rect(x + 20., y + 12., 570., 48.), ("more", k));
+        c.action(
+            Rect(right - 255., y + 19., 108., 35.),
+            "pen",
+            "账号资料",
+            ("edit", k),
+            false,
+        );
+        c.action(
+            Rect(right - 137., y + 19., 114., 35.),
+            "refresh",
+            "刷新额度",
+            ("refreshUnit", i),
+            false,
+        );
+    } else {
+        c.action(
+            Rect(right - 137., y + 19., 114., 35.),
+            "user",
+            "绑定账号",
+            ("pick", i),
+            false,
+        );
+    }
+    c.fill(Rect(x + 24., y + 72., w - 48., 1.), LINE, 0.);
+    let col = (w - 24.) / 3.;
+    for (j, (value, when, remaining)) in balances(a).iter().enumerate() {
+        let l = x + 26. + col * j as f32;
+        if j != 0 {
+            c.fill(Rect(l - 16., y + 97., 1., 150.), LINE, 0.);
+        }
+        c.t(
+            l,
+            y + 90.,
+            col - 36.,
+            if j == 2 { "Skydive 剩余" } else { METRICS[j] },
+            14,
+            SUB,
+            true,
+        );
+        c.heading(Rect(l, y + 122., 135., 42.), value, 28, INK);
+        if j == 2 {
+            c.t(l + 104., y + 137., col - 140., when, 13, SUB, false);
+        }
+        meter(
+            c,
+            Rect(l, y + 179., col - 34., 7.),
+            *remaining,
+            [TONES[0], TONES[1], BLUE][j],
+        );
+        let time = match j {
+            0 | 1 => quota(a, j == 1).1,
+            _ => a.and_then(|a| a.skydive.as_ref()).and_then(|s| s.reset_at),
+        };
+        let reset = countdown(time);
+        c.t(
+            l,
+            y + 201.,
+            col - 28.,
+            if reset.is_empty() { "—" } else { &reset },
+            13,
+            SUB,
+            false,
+        );
+        let caption = if j == 2 {
+            "试用余额单独计算".to_owned()
+        } else {
+            date(time)
+        };
+        c.t(l, y + 229., col - 28., &caption, 12, SUB, false);
+    }
+    let y = y + 297.;
+    let cw = (w - 20.) * 0.63;
+    c.panel(Rect(x, y, cw, 246.));
+    c.t(x + 22., y + 20., 244., "近 7 天用量", 16, INK, true);
+    if let Some((k, a)) = m.account(i).zip(a) {
+        c.button(
+            Rect(x + cw - 117., y + 16., 104., 34.),
+            "用量统计  ›",
+            ("usageDetail", k),
+            4,
+        );
+        if a.total(7).is_some() {
+            let days = week(a);
+            let max = days
+                .iter()
+                .max()
+                .copied()
+                .unwrap_or(0)
+                .div_ceil(2000)
+                .max(1)
+                .saturating_mul(2000);
+            for j in 0..3 {
+                let cy = y + 82. + j as f32 * 54.;
+                c.t(
+                    x + 23.,
+                    cy - 13.,
+                    48.,
+                    &tokens(Some(max / 2 * (2 - j))),
+                    12,
+                    SUB,
+                    false,
+                );
+                c.fill(Rect(x + 74., cy, cw - 104., 1.), LINE, 0.);
+            }
+            for (j, n) in days.iter().enumerate() {
+                use chrono::Datelike;
+                let weekday = (Local::now().weekday().num_days_from_monday() as usize + 1 + j) % 7;
+                let px = x + 74. + (j as f32 + 0.5) * (cw - 104.) / 7.;
+                let h = 108. * *n as f32 / max as f32;
+                c.fill(
+                    Rect(px - 14., y + 190. - h, 28., h),
+                    if j == 6 { BLUE } else { 0xcbd9ff },
+                    5.,
+                );
+                c.center(
+                    Rect(px - 28., y + 201., 56., 24.),
+                    if j == 6 {
+                        "今天"
+                    } else {
+                        ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][weekday]
+                    },
+                    12,
+                    SUB,
+                    false,
+                );
+            }
+        } else {
+            c.center(
+                Rect(x, y + 75., cw, 125.),
+                "暂未返回用量数据",
+                14,
+                SUB,
+                false,
+            );
+        }
+    } else {
+        c.center(
+            Rect(x, y + 75., cw, 125.),
+            "绑定账号后可查看用量",
+            14,
+            SUB,
+            false,
+        );
+    }
+    let l = x + cw + 20.;
+    c.panel(Rect(l, y, right - l, 246.));
+    c.t(l + 22., y + 20., 130., "实例信息", 16, INK, true);
+    c.button(
+        Rect(right - 98., y + 16., 80., 34.),
+        "编辑",
+        ("editUnit", i),
+        4,
+    );
+    let rule = m.rule(i);
+    let mode = if rule.auto_resume {
+        if rule.multi {
+            "多会话"
+        } else {
+            "单会话"
+        }
+    } else if rule.quota_alert {
+        "仅提醒"
+    } else {
+        "关闭"
+    };
+    let client = if unit.profile.launch_mode == InstanceLaunchMode::Cli {
+        "Codex CLI"
+    } else {
+        "Codex 桌面版"
+    };
+    let folder = unit
+        .profile
+        .working_dir
+        .as_ref()
+        .and_then(|p| std::path::Path::new(p).file_name()?.to_str())
+        .unwrap_or("独立工作区");
+    let proxy = unit
+        .launch_proxy()
+        .map_or("默认网络", |id| m.proxy_name(id));
+    for (j, (name, label, key)) in [
+        ("客户端", client, "unitClient"),
+        ("工作目录", folder, "unitFolders"),
+        ("代理", proxy, "detailProxy"),
+        ("自动恢复", mode, "rule"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = Rect(l + 20., y + 57. + j as f32 * 43., right - l - 40., 43.);
+        c.hit(row, (key, i));
+        if c.over(row) {
+            c.fill(row, LIGHT, 6.);
+        }
+        if j > 0 {
+            c.fill(Rect(row.0, row.1, row.2, 1.), LINE, 0.);
+        }
+        c.t(row.0 + 2., row.1 + 8., 100., name, 13, SUB, false);
+        c.right(row.0 + 103., row.1 + 8., row.2 - 124., label, 13, INK, true);
+        c.glyph("right", right - 35., row.1 + 14., 14., SUB);
+    }
+    y + 261.
+}
+
+fn proxy(c: &mut Canvas, m: &Model, ui: &Workbench, y: f32, i: usize) -> f32 {
+    let Rect(x, _, w, _) = body(c, ui, y);
+    let unit = &m.units[i];
+    c.panel(Rect(x, y, w, 140.));
+    for (j, (title, node)) in [("当前网络", unit.proxy), ("下次启动", unit.launch_proxy())]
+        .iter()
+        .enumerate()
+    {
+        let l = x + 30. + j as f32 * w * 0.38;
+        c.t(l, y + 18., 250., title, 12, SUB, true);
+        c.t(
+            l,
+            y + 50.,
+            w * 0.34,
+            node.map_or("默认网络", |id| m.proxy_name(id)),
+            18,
+            INK,
+            true,
+        );
+        c.t(
+            l,
+            y + 92.,
+            w * 0.35,
+            if j == 0 {
+                "桌面版和 CLI 使用同一网络"
+            } else {
+                "重启后应用更改"
+            },
+            13,
+            SUB,
+            false,
+        );
+    }
+    c.action(
+        Rect(x + w - 179., y + 26., 151., 35.),
+        "globe",
+        "设置代理",
+        ("proxy", i),
+        false,
+    );
+    c.t(x, y + 166., 300., "可用网络", 16, INK, true);
+    let mut ry = y + 216.;
+    c.panel(Rect(x, ry, w, 46. + (m.proxies.len() + 1) as f32 * 58.));
+    for (dx, name) in [(24., "网络名称"), (358., "协议"), (645., "使用情况")] {
+        c.t(x + dx, ry + 10., 205., name, 12, SUB, true);
+    }
+    ry += 46.;
+    for node in std::iter::once(None).chain(m.proxies.iter().map(Some)) {
+        let id = node.map(|p| p.id);
+        c.fill(Rect(x + 16., ry, w - 32., 1.), LINE, 0.);
+        c.glyph("globe", x + 22., ry + 21., 16., SUB);
+        c.t(
+            x + 50.,
+            ry + 16.,
+            290.,
+            node.map_or("默认网络", |p| &p.name),
+            14,
+            INK,
+            true,
+        );
+        c.t(
+            x + 358.,
+            ry + 16.,
+            185.,
+            node.map_or("跟随系统", |p| &p.kind),
+            13,
+            SUB,
+            false,
+        );
+        let label = if unit.proxy == id {
+            "当前使用"
+        } else if unit.launch_proxy() == id {
+            "下次启动"
+        } else {
+            "—"
+        };
+        c.t(x + 645., ry + 16., 135., label, 13, GREEN, true);
+        c.button(
+            Rect(x + w - 135., ry + 12., 110., 33.),
+            "设置代理",
+            ("proxy", i),
+            4,
+        );
+        ry += 58.;
+    }
+    ry + 16.
+}
+
+pub(super) fn sessions(c: &mut Canvas, m: &Model, ui: &Workbench, top: f32, local: bool) -> f32 {
+    let Rect(x, _, w, _) = body(c, ui, top);
+    let mut y = top + if local { 0. } else { 13. };
+    if local {
+        c.t(x, y + 5., 300., "最近会话", 16, INK, true);
+    } else {
+        title(c, x, top, w - 300., "会话总览");
+    }
+    c.action(
+        Rect(x + w - 115., y, 115., 35.),
+        "refresh",
+        "刷新会话",
+        ("readSessions", 0),
+        false,
+    );
+    c.button(
+        Rect(x + w - 251., y, 126., 35.),
+        "会话恢复",
+        if local { ("detailTab", 2) } else { ("nav", 2) },
+        3,
+    );
+    y += 56.;
+    let caption = if ui.loading {
+        "正在读取本机会话…".into()
+    } else if ui.unreadable > 0 {
+        format!(
+            "{} 个实例未能读取。请核对登录、客户端和会话索引。",
+            ui.unreadable
+        )
+    } else {
+        format!(
+            "共 {} 条会话   ·   未连接桌面版时仅显示本地索引",
+            ui.recent.len()
+        )
+    };
+    c.t(x, y, w, &caption, 13, SUB, false);
+    y += 44.;
+    let count = ui.recent.iter().filter(|r| r.owner(m).is_some()).count();
+    c.panel(Rect(x, y, w, 46. + count.max(1) as f32 * 59.));
+    for (dx, name) in [
+        (20., "会话标题"),
+        (314., "项目"),
+        (501., "所属实例"),
+        (656., "状态"),
+        (770., "最近更新"),
+    ] {
+        c.t(x + dx, y + 10., 140., name, 12, SUB, true);
+    }
+    y += 46.;
+    for (j, row) in ui.recent.iter().enumerate() {
+        let Some(i) = row.owner(m) else { continue };
+        let u = &m.units[i];
+        let t = &row.thread;
+        c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
+        c.glyph("reply", x + 18., y + 22., 16., SUB);
+        c.t(x + 47., y + 16., 258., &t.title, 13, INK, true);
+        c.t(x + 314., y + 16., 177., &t.project, 13, SUB, false);
+        c.t(x + 501., y + 16., 140., &u.profile.name, 13, INK, false);
+        let (tag, ink) = match t.status {
+            codexdock_core::sessions::Status::Waiting => ("等待交互", AMBER),
+            codexdock_core::sessions::Status::Running => ("执行中", BLUE),
+            codexdock_core::sessions::Status::Done => ("本轮完成", GREEN),
+            codexdock_core::sessions::Status::Stopped => ("已停止", SUB),
+            codexdock_core::sessions::Status::Failed => ("已失败", RED),
+            codexdock_core::sessions::Status::Unknown => ("待核对", SUB),
+        };
+        c.t(x + 656., y + 16., 104., tag, 13, ink, true);
+        c.t(
+            x + 770.,
+            y + 16.,
+            120.,
+            &date(Some(t.updated)),
+            12,
+            SUB,
+            false,
+        );
+        c.button(
+            Rect(x + w - 113., y + 12., 94., 35.),
+            if u.profile.last_pid.is_some() {
+                "定位窗口"
+            } else {
+                "启动实例"
+            },
+            if u.profile.last_pid.is_some() {
+                ("viewThread", j)
+            } else {
+                ("run", i)
+            },
+            4,
+        );
+        y += 59.;
+    }
+    if count == 0 {
+        c.center(
+            Rect(x, y, w, 59.),
+            if ui.loading {
+                "正在读取…"
+            } else {
+                "没有可显示的会话"
+            },
+            13,
+            SUB,
+            false,
+        );
+        y += 59.;
+    }
+    y + 16.
+}
+
+pub(super) fn records(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &Workbench,
+    top: f32,
+    tasks: &Tasks,
+    ops: &Operations,
+    batches: &[TestBatch],
+) -> f32 {
+    use codexdock_core::workbench::{task_matches, TASK_FILTERS};
+    struct Row<'a> {
+        stamp: i64,
+        title: &'a str,
+        who: String,
+        result: String,
+        state: &'static str,
+        failed: bool,
+        replied: bool,
+        action: Action,
+    }
+    impl Row<'_> {
+        fn matches(&self, filter: usize) -> bool {
+            task_matches(filter, self.state == "进行中", self.failed, self.replied)
+        }
+    }
+    let Rect(x, _, w, _) = body(c, ui, top);
+    let right = x + w;
+    title(c, x, top, w - 460., "任务记录");
+    c.action(
+        Rect(right - 377., top + 13., 115., 35.),
+        "export",
+        "导出诊断",
+        ("exportLog", 0),
+        false,
+    );
+    c.action(
+        Rect(right - 251., top + 13., 115., 35.),
+        "history",
+        "恢复日志",
+        ("recoveryLog", 0),
+        false,
+    );
+    c.action(
+        Rect(right - 126., top + 13., 126., 35.),
+        "plus",
+        "新建任务",
+        ("newTask", 0),
+        true,
+    );
+    let mut rows = Vec::new();
+    for (kind, running, queued) in tasks.counts() {
+        if running + queued > 0 && kind != Kind::Test {
+            let who = tasks
+                .list(kind)
+                .filter_map(|(id, _)| m.accounts.iter().find(|a| a.id == id))
+                .map(|a| a.contact.email.as_str())
+                .collect::<Vec<_>>()
+                .join("、");
+            rows.push(Row {
+                stamp: now(),
+                title: kind.title(),
+                who,
+                result: format!("执行中 {running} · 排队 {queued}"),
+                state: "进行中",
+                failed: false,
+                replied: false,
+                action: ("tasks", kind as usize),
+            });
+        }
+    }
+    for (i, u) in m.units.iter().enumerate() {
+        if let Some(op) = ops.get(&u.profile.id) {
+            let failed = op.failure().is_some();
+            rows.push(Row {
+                stamp: now(),
+                title: op.title,
+                who: u.profile.name.clone(),
+                result: if failed {
+                    "查看失败原因"
+                } else {
+                    "等待客户端响应"
+                }
+                .into(),
+                state: if failed { "失败" } else { "进行中" },
+                failed,
+                replied: false,
+                action: ("progress", i),
+            });
+        }
+    }
+    for (i, item) in ui.tests.iter().enumerate() {
+        let live = batches
+            .iter()
+            .find(|b| item.prompt.is_some() && item.id == b.id)
+            .map(TestBatch::summary);
+        let replies = live.map_or(item.replied, |s| s.replies);
+        let failed = live.map_or(replies < item.total, |s| s.failed != 0);
+        let state = if live.is_some_and(|s| s.active()) {
+            "进行中"
+        } else if failed {
+            "失败"
+        } else {
+            "已完成"
+        };
+        rows.push(Row {
+            stamp: item.started,
+            title: "账号测智",
+            who: item.accounts.clone(),
+            result: format!("{} · {}/{} 已回复", item.label, replies, item.total),
+            state,
+            failed,
+            replied: replies != 0,
+            action: ("batchRecord", i),
+        });
+    }
+    for (key, items) in [("finishedRecord", &ui.completed), ("record", &ui.records)] {
+        for (i, r) in items.iter().enumerate() {
+            let failed = r.state == "失败";
+            let replied = r.title == "提前唤醒" && !failed;
+            let result = if replied {
+                "已收到回复"
+            } else if failed {
+                "查看失败原因"
+            } else {
+                r.state
+            };
+            rows.push(Row {
+                stamp: r.stamp,
+                title: &r.title,
+                who: r.who.clone(),
+                result: result.into(),
+                state: r.state,
+                failed,
+                replied,
+                action: (key, i),
+            });
+        }
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r.stamp));
+    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+    for (j, name) in TASK_FILTERS.iter().enumerate() {
+        let count = rows.iter().filter(|r| r.matches(j)).count();
+        tab(
+            c,
+            Rect(x + j as f32 * 108., top + 69., 83., 46.),
+            &format!("{name}  {count}"),
+            j == ui.task_filter,
+            ("taskFilter", j),
+        );
+    }
+    let search = Rect(right - 295., top + 73., 295., 35.);
+    c.fill(search, PAPER, 8.);
+    c.outline(search, LINE, 8.);
+    c.hit(search, ("searchTasks", 0));
+    c.glyph("search", search.0 + 10., search.1 + 10., 16., SUB);
+    c.t(
+        search.0 + 34.,
+        search.1 + 4.,
+        224.,
+        if ui.task_search.is_empty() {
+            "搜索账号、实例或任务"
+        } else {
+            &ui.task_search
+        },
+        13,
+        SUB,
+        false,
+    );
+    if !ui.task_search.is_empty() {
+        c.tile(
+            Rect(right - 31., search.1 + 3., 28., 28.),
+            "close",
+            ("clearSearch", 0),
+            false,
+        );
+    }
+    rows.retain(|r| {
+        r.matches(ui.task_filter)
+            && matches(
+                0,
+                false,
+                false,
+                &format!("{}\n{}\n{}", r.title, r.who, r.result),
+                &ui.task_search,
+            )
+    });
+    let mut y = top + 138.;
+    c.panel(Rect(x, y, w, 45. + rows.len().max(1) as f32 * 53.));
+    for (dx, label) in [
+        (23., "任务"),
+        (208., "账号 / 实例"),
+        (459., "结果与进度"),
+        (649., "状态"),
+        (755., "时间  ↓"),
+        (w - 90., "操作"),
+    ] {
+        c.t(x + dx, y + 10., 104., label, 12, SUB, true);
+    }
+    y += 45.;
+    if rows.is_empty() {
+        c.center(Rect(x, y, w, 53.), "没有匹配的任务记录", 13, SUB, false);
+        y += 53.;
+    }
+    for row in rows {
+        if y + 53. > 40. && y < c.height {
+            c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
+            let (icon, action) = match row.action.0 {
+                "batchRecord" if row.state == "进行中" => ("lab", "查看队列"),
+                "batchRecord" => ("lab", "查看回复"),
+                "progress" => ("focus", "查看进度"),
+                "tasks" => ("clock", "查看队列"),
+                _ if row.replied => ("alarm", "查看回复"),
+                _ => ("history", "查看详情"),
+            };
+            c.fill(Rect(x + 20., y + 13., 27., 27.), LIGHT, 6.);
+            c.glyph(icon, x + 26., y + 19., 15., BLUE);
+            c.t(x + 56., y + 13., 144., row.title, 13, INK, true);
+            c.t(x + 208., y + 13., 237., &row.who, 13, INK, false);
+            c.t(x + 459., y + 13., 174., &row.result, 12, SUB, false);
+            let tone = match row.state {
+                "进行中" => BLUE,
+                "失败" => RED,
+                _ => GREEN,
+            };
+            c.dot(x + 652., y + 26., 3.4, tone);
+            c.t(x + 663., y + 13., 86., row.state, 13, tone, true);
+            c.t(
+                x + 755.,
+                y + 13.,
+                127.,
+                &date(Some(row.stamp)),
+                12,
+                SUB,
+                false,
+            );
+            c.button(Rect(right - 120., y + 9., 94., 34.), action, row.action, 4);
+        }
+        y += 53.;
+    }
+    y + 20.
+}
+
+fn rate(seconds: i64) -> String {
+    match seconds {
+        0 => "手动刷新".to_owned(),
+        n if n % 60 == 0 => format!("每 {} 分钟刷新", n / 60),
+        _ => format!("每 {seconds} 秒刷新"),
+    }
+}
+
+pub(super) fn settings(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &Workbench,
+    top: f32,
+    desktop: &Versions,
+) -> f32 {
+    enum Control<'a> {
+        Link(&'a str, Action),
+        Toggle(&'static str, bool),
+    }
+    use Control::*;
+    let Rect(x, _, w, _) = body(c, ui, top);
+    let right = x + w;
+    title(c, x, top, w - 316., "设置");
+    c.button(
+        Rect(right - 274., top + 13., 138., 35.),
+        "重看新手教程",
+        ("tour", 0),
+        0,
+    );
+    c.action(
+        Rect(right - 126., top + 13., 126., 35.),
+        "settings",
+        "编辑设置",
+        ("interval", 0),
+        true,
+    );
+    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+    let mut left = x;
+    for (j, name) in ["常规", "额度与提醒", "记录与隐私", "关于与更新"]
+        .into_iter()
+        .enumerate()
+    {
+        let width = if j == 0 { 29. } else { 72. };
+        tab(
+            c,
+            Rect(left, top + 69., width, 46.),
+            name,
+            ui.settings_tab == j,
+            ("settingsTab", j),
+        );
+        left += width + 28.;
+    }
+    let mut y = top + 139.;
+    let mut group = |section: &str, rows: &[(&str, &str, Control)]| {
+        let h = 56. + rows.len() as f32 * 64.;
+        c.panel(Rect(x, y, w, h));
+        c.t(x + 22., y + 16., w - 44., section, 16, INK, true);
+        for (j, (name, note, control)) in rows.iter().enumerate() {
+            let ry = y + 56. + 64. * j as f32;
+            c.fill(Rect(x + 22., ry, w - 44., 1.), LINE, 0.);
+            c.t(x + 22., ry + 7., w - 204., name, 14, INK, true);
+            c.t(x + 22., ry + 30., w - 204., note, 12, SUB, false);
+            match control {
+                Link(label, action) => {
+                    c.button(Rect(right - 146., ry + 14., 123., 35.), label, *action, 0)
+                }
+                Toggle(key, on) => {
+                    c.hit(Rect(right - 70., ry + 12., 55., 40.), (*key, 0));
+                    c.fill(
+                        Rect(right - 59., ry + 22., 36., 20.),
+                        if *on { BLUE } else { 0xc3cede },
+                        10.,
+                    );
+                    c.dot(
+                        right - if *on { 33. } else { 49. },
+                        ry + 32.,
+                        8.,
+                        PAPER | FIXED,
+                    );
+                }
+            }
+        }
+        y += h + 20.;
+    };
+    match ui.settings_tab {
+        1 => {
+            group(
+                "后台刷新",
+                &[
+                    (
+                        "桌面运行中",
+                        "优先读取运行中实例所绑定的账号。",
+                        Link(&rate(m.running_interval()), ("interval", 0)),
+                    ),
+                    (
+                        "其他账号",
+                        "按账号池的刷新间隔更新额度。",
+                        Link(&rate(m.refresh), ("interval", 0)),
+                    ),
+                    (
+                        "导入后自动核验",
+                        "自动核验已导入的登录信息。",
+                        Toggle("verifyImported", m.auto_verify.verify_imported),
+                    ),
+                    (
+                        "临时失败时重试",
+                        "手动刷新模式下暂停自动重试。",
+                        Toggle("retryFailed", m.auto_verify.retry_failed),
+                    ),
+                ],
+            );
+            group(
+                "低额度提醒",
+                &[(
+                    "提醒与自动恢复",
+                    "为所有实例设定触发条件，也可以在实例详情中单独调整。",
+                    Link("恢复设置", ("nav", 2)),
+                )],
+            );
+        }
+        2 => {
+            group(
+                "本机记录",
+                &[
+                    (
+                        "任务记录",
+                        "集中查看账号任务和会话恢复结果。",
+                        Link("查看记录", ("nav", TASKS)),
+                    ),
+                    (
+                        "恢复日志",
+                        "按实例查看每次恢复的结果。",
+                        Link("查看日志", ("recoveryLog", 0)),
+                    ),
+                    (
+                        "诊断日志",
+                        "导出后请先检查内容，再决定是否分享。",
+                        Link("导出诊断", ("exportLog", 0)),
+                    ),
+                ],
+            );
+            group(
+                "隐私",
+                &[(
+                    "本机存储",
+                    "账号和实例资料保存在本机，请勿共享数据目录。",
+                    Link("查看设置", ("interval", 0)),
+                )],
+            );
+        }
+        3 => {
+            group(
+                "关于 CodexDock",
+                &[
+                    (
+                        "当前版本",
+                        concat!("CodexDock  v", env!("CARGO_PKG_VERSION")),
+                        Link("更新说明", ("releaseNotes", 0)),
+                    ),
+                    (
+                        "桌面客户端",
+                        &desktop.installed_label(),
+                        Link("检查更新", ("desktopUpdates", 0)),
+                    ),
+                ],
+            );
+            group(
+                "应用更新",
+                &[
+                    (
+                        "自动检查更新",
+                        "定期检查 CodexDock 的新版本。",
+                        Toggle("autoUpdate", m.updates.automatic),
+                    ),
+                    (
+                        "退出时安装",
+                        "应用退出时安装已准备好的更新。",
+                        Toggle("installOnExit", m.updates.install_on_exit),
+                    ),
+                    (
+                        "手动更新",
+                        "查看可用版本和安装进度。",
+                        Link("更新设置", ("interval", 0)),
+                    ),
+                ],
+            );
+        }
+        _ => {
+            group(
+                "客户端",
+                &[
+                    (
+                        "桌面应用",
+                        &desktop.installed_label(),
+                        Link("检查更新", ("desktopUpdates", 0)),
+                    ),
+                    (
+                        "命令行工具",
+                        "自动检测，用于账号验证、额度查询和终端会话。",
+                        Link("检测 CLI", ("checkCli", 0)),
+                    ),
+                    (
+                        "后台刷新",
+                        "分别设置运行中实例和账号池的刷新间隔。",
+                        Link("刷新设置", ("settingsTab", 1)),
+                    ),
+                ],
+            );
+            group(
+                "任务栏与托盘",
+                &[
+                    (
+                        "显示实例额度",
+                        "在任务栏显示 5 小时和本周剩余额度，关闭后使用托盘图标。",
+                        Toggle("taskbarQuota", m.taskbar_quota),
+                    ),
+                    (
+                        "显示进行中和待处理的会话",
+                        "只读监视活动会话。开启时同时显示任务栏额度。",
+                        Toggle("taskbarSessions", m.monitor_sessions()),
+                    ),
+                    (
+                        "任务栏会话监控",
+                        "未连接时需重启对应实例，审批和输入请回到原窗口。",
+                        Link("监控设置", ("interval", 0)),
+                    ),
+                ],
+            );
+        }
+    }
+    c.t(
+        x,
+        y,
+        w,
+        "开关更改自动保存，仅适用于这台电脑。",
+        12,
+        SUB,
+        false,
+    );
+    y + 32.
+}
+
+pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {
+    let u = &m.units[i];
+    let rect = body(c, ui, 0.);
+    let x = rect.0 + rect.2 - 206.;
+    let mut rows = vec![
+        ("user", "查看账号与额度", "detail"),
+        ("reply", "最近会话", "detailRecent"),
+        ("terminal", "启动 CLI", "unitCli"),
+        ("pen", "编辑实例", "editUnit"),
+        ("globe", "设置代理", "detailProxy"),
+        ("history", "会话恢复", "rule"),
+    ];
+    if u.profile.last_pid.is_some() {
+        rows.extend([
+            ("refresh", "重启实例", "restart"),
+            ("stop", "退出实例", "stop"),
+        ]);
+    }
+    rows.push(("more", "更多操作", "options"));
+    c.hit(
+        Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
+        ("back", 0),
+    );
+    let h = rows.len() as f32 * 37. + 14.;
+    c.fade_round(Rect(x - 3., 93., 212., h + 9.), INK, 12., 0.1);
+    c.panel(Rect(x, 94., 206., h));
+    for (j, (icon, name, key)) in rows.iter().enumerate() {
+        let y = 101. + j as f32 * 37.;
+        let r = Rect(x + 6., y, 194., 37.);
+        c.hit(r, (key, i));
+        if c.over(r) {
+            c.fill(r, LIGHT, 6.);
+        }
+        let ink = if *key == "stop" { RED } else { INK };
+        c.glyph(icon, x + 19., y + 11., 15., ink);
+        c.t(x + 47., y + 5., 140., name, 14, ink, true);
+    }
+}
+
+pub(super) fn spotlight(c: &mut Canvas, m: &Model, ui: &Workbench, step: usize) {
+    let Some((label, description)) = TOUR.get(step) else {
+        return;
+    };
+    let Rect(x, _, w, _) = body(c, ui, 0.);
+    let side = rail(ui);
+    let left = -c.left;
+    let whole = WIDTH + 2. * c.left;
+    let cx = x + w / 2.;
+    let blank = m.units.is_empty() || m.accounts.is_empty();
+    let Rect(fx, fy, fw, fh) = match step {
+        0 if blank => Rect(cx - 151., c.height / 2. + 68., 302., 58.),
+        0 => Rect(left + 8., 169., side - 16., 44.),
+        1 => Rect(x + w - 124., 46., 132., 50.),
+        2 | 3 if blank => {
+            let r = Rect(x, 178., 324., 280.);
+            c.panel(r);
+            c.t(
+                x + 19.,
+                194.,
+                263.,
+                "前端开发   ·   示例数据",
+                16,
+                INK,
+                true,
+            );
+            if step == 2 {
+                for (j, v) in [76, 64, 82].into_iter().enumerate() {
+                    let y = 245. + j as f32 * 58.;
+                    c.t(x + 20., y, 150., METRICS[j], 13, INK, true);
+                    c.right(x + 154., y, 150., &format!("{v}%"), 14, INK, true);
+                    meter(c, Rect(x + 20., y + 34., 284., 6.), Some(v), GREEN);
+                }
+            } else {
+                for (j, t) in ["账号与额度", "最近会话", "会话恢复", "网络代理"]
+                    .iter()
+                    .enumerate()
+                {
+                    c.t(x + 20., 244. + j as f32 * 41., 230., t, 14, BLUE, true);
+                }
+            }
+            r
+        }
+        2 => Rect(x - 6., 172., (w - 32.) / 3. + 12., 448.),
+        3 => Rect(x - 6., 103., 340., 58.),
+        4 => Rect(left + 8., 208., side - 16., 46.),
+        _ => Rect(left + side - 53., 3., 44., 36.),
+    };
+    for r in [
+        Rect(left, 0., whole, fy),
+        Rect(left, fy, fx - left, fh),
+        Rect(fx + fw, fy, left + whole - fx - fw, fh),
+        Rect(left, fy + fh, whole, c.height - fy - fh),
+    ] {
+        c.fade(r, 0x101a30, 0.61);
+    }
+    c.outline(Rect(fx, fy, fw, fh), 0xa5bdff, 10.);
+    c.hits
+        .retain(|(_, a)| crate::frame::is_system(Some(*a)) || a.0 == "caption");
+    let right = fx + fw + 430. < left + whole && step != 3;
+    let px = if right {
+        fx + fw + 23.
+    } else {
+        (fx + fw / 2. - 202.).clamp(left + 10., left + whole - 415.)
+    };
+    let py = (if right {
+        fy + fh / 2. - 102.
+    } else if fy + fh + 234. < c.height {
+        fy + fh + 21.
+    } else {
+        fy - 227.
+    })
+    .clamp(8., c.height - 216.);
+    c.panel(Rect(px, py, 404., 205.));
+    if right {
+        let tip = (fy + fh / 2.).clamp(py + 15., py + 190.);
+        c.poly(px, tip, &[(-10., 0.), (0., -9.), (0., 9.)], PAPER);
+    } else {
+        let tip = (fx + fw / 2.).clamp(px + 20., px + 384.);
+        let dir = if py > fy { -1. } else { 1. };
+        c.poly(
+            tip,
+            if dir < 0. { py } else { py + 205. },
+            &[(-9., 0.), (0., dir * 10.), (9., 0.)],
+            PAPER,
+        );
+    }
+    c.t(
+        px + 22.,
+        py + 15.,
+        151.,
+        &format!("新手教程    {} / 6", step + 1),
+        12,
+        BLUE,
+        true,
+    );
+    c.button(
+        Rect(px + 298., py + 13., 92., 29.),
+        "跳过教程",
+        ("tour", 6),
+        4,
+    );
+    c.t(px + 22., py + 50., 365., label, 20, INK, true);
+    c.wrap(Rect(px + 22., py + 88., 366., 55.), description, 13, SUB);
+    for j in 0..6 {
+        c.dot(
+            px + 26. + j as f32 * 13.,
+            py + 168.,
+            if j == step { 4. } else { 2.7 },
+            if j == step { BLUE } else { LINE },
+        );
+    }
+    if step > 0 {
+        c.button(
+            Rect(px + 187., py + 151., 90., 35.),
+            "上一步",
+            ("tour", step - 1),
+            0,
+        );
+    }
+    c.button(
+        Rect(px + 288., py + 151., 94., 35.),
+        if step == 5 { "完成" } else { "下一步" },
+        ("tour", step + 1),
+        1,
+    );
 }

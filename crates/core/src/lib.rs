@@ -19,3 +19,4 @@ pub mod upstream;
 
 #[cfg(target_os = "macos")]
 mod bridge;
+pub mod workbench;

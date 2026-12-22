@@ -1,5 +1,6 @@
 //! A non-activating, per-pixel transparent strip over the free part of the
 //! primary taskbar. Never reparent Explorer windows or change their sizes.
+mod context;
 mod draw;
 mod flyout;
 mod monitor;
@@ -20,7 +21,7 @@ use windows::{
 };
 
 pub const QUOTA_EVENT: u32 = WM_APP + 46;
-const CELL: i32 = 88;
+const CELL: i32 = 98;
 const PAGE_TIME: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,6 +175,7 @@ pub struct QuotaBar {
     hover: Option<usize>,
     monitor: monitor::Monitor,
     flyout: flyout::Flyout,
+    context: context::Menu,
 }
 
 impl QuotaBar {
@@ -196,6 +198,7 @@ impl QuotaBar {
             self.page_since = None;
             self.flyout.close();
         }
+        self.context.close();
         self.items = items;
         self.redraw();
     }
@@ -243,6 +246,7 @@ impl QuotaBar {
             }
             self.tips = None;
             self.flyout.close();
+            self.context.close();
             self.hover = None;
             self.layout = None;
         }
@@ -265,7 +269,9 @@ impl QuotaBar {
         let now = Instant::now();
         self.first = self.first.min(self.items.len() - layout.count);
         let monitoring = !self.monitor.slots.is_empty();
-        self.hover = if monitoring {
+        self.hover = if self.context.visible() {
+            self.hover
+        } else if monitoring {
             let page = &self.items[self.first..self.first + layout.count];
             self.flyout.track(page, hover, pt, now)
         } else {
@@ -301,7 +307,7 @@ impl QuotaBar {
         } else if !IsWindowVisible(self.hwnd).as_bool() {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
-        if let Some(slot) = self.hover.filter(|_| monitoring) {
+        if let Some(slot) = self.hover.filter(|_| monitoring && !self.context.visible()) {
             if self
                 .flyout
                 .update(

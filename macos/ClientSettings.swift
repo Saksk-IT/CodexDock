@@ -4,6 +4,8 @@ import UserNotifications
 
 struct ClientSettings: View {
     @ObservedObject var workspace: Workspace
+    var embedded = false
+    @State private var tab = 0
     @AppStorage("CODEXDOCK_DESKTOP") private var desktop = ""
     @AppStorage("CODEXDOCK_CLI") private var cli = ""
 
@@ -13,7 +15,7 @@ struct ClientSettings: View {
     @AppStorage("retryQuota") private var retryQuota = false
     @AppStorage("verifyImported") private var verifyImported = false
     @AppStorage("menuAllInstances") private var menuAll = true
-    @AppStorage("menuWeek") private var menuWeek = false
+    @AppStorage("menuWeek") private var menuWeek = true
     @AppStorage("menuSessions") private var menuSessions = false
     @AppStorage("lowQuotaThreshold") private var threshold = 0
     @State private var denied = false
@@ -24,11 +26,30 @@ struct ClientSettings: View {
     @AppStorage("offerForceQuit") private var offerForceQuit = false
 
     var body: some View {
-        TabView {
-            preferences.tabItem { Label("常规", systemImage: "gearshape") }
-            refreshSettings.tabItem { Label("额度与提醒", systemImage: "gauge.with.dots.needle.50percent") }
-            UpdateSettings(workspace: workspace).tabItem { Label("关于与更新", systemImage: "info.circle") }
-        }.frame(width: 550, height: 535).dockControls()
+        VStack(alignment:.leading,spacing:20) {
+            if embedded {
+                HStack {
+                    Text("设置").font(.system(size:26,weight:.bold)).frame(height:35)
+                        #if LAYOUT_TEST
+                        .background(LayoutProbe(name:"settings-title"))
+                        #endif
+                    Spacer()
+                    Button("重看新手教程") { NotificationCenter.default.post(name:.replayDockTour, object:nil) }.buttonStyle(DockButton())
+                    Button("权限引导") { permissions = true }.buttonStyle(DockButton(kind:.main))
+                }
+            }
+            DockTabs(names:["常规","额度与提醒","记录与隐私","关于与更新"],index:$tab)
+                .frame(maxWidth:.infinity,alignment:.leading).background(alignment:.bottom) { DockInk.line.frame(height:1) }
+            Group {
+                switch tab {
+                case 1: refreshSettings
+                case 2: privacy
+                case 3: UpdateSettings(workspace:workspace)
+                default: preferences
+                }
+            }.scrollContentBackground(.hidden)
+        }.padding(.horizontal,embedded ? 32 : 20).padding(.top,13).padding(.bottom,18)
+        .frame(width:embedded ? nil : 600,height:embedded ? nil : 570,alignment:.topLeading).dockControls()
         .sheet(isPresented: $permissions) { AccessGuide() }
         .confirmationDialog("清除此 Mac 上的诊断日志？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清除日志", role: .destructive) {
@@ -82,30 +103,8 @@ struct ClientSettings: View {
         }
     }
 
-    private var preferences: some View {
+    private var privacy: some View {
         Form {
-            Section("常规") {
-                Toggle("在菜单栏显示 5 小时剩余额度", isOn: $showMenuBar)
-                Toggle("分实例显示剩余额度", isOn: $menuAll).disabled(!showMenuBar)
-                if showMenuBar && menuAll {
-                    Text("菜单栏最多并排显示 3 个实例。数值依次为 5 小时和可选的本周剩余，点按可查看全部。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Toggle("同时显示本周剩余", isOn: $menuWeek).disabled(!showMenuBar)
-                Toggle("显示待处理和进行中的会话数", isOn: $menuSessions).disabled(!showMenuBar)
-                if showMenuBar && menuSessions {
-                    Text("每分钟用 CLI 读取运行中实例的最近 50 条会话。菜单栏仅显示计数，实时状态以原窗口为准。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            Section("桌面版") {
-                picker($desktop, bundle: true)
-                if let path = workspace.state?.desktop, let version = Bundle(path: path)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                    ClientUpdateRow(path: path, version: version).id(path + version)
-                }
-                Text("选择含 Codex 的 ChatGPT.app 或 Codex.app。启动时会验证 OpenAI 签名。")
-                    .foregroundStyle(.secondary)
-            }
             Section("权限与诊断") {
                 HStack {
                     Button("权限引导…") { permissions = true }
@@ -127,13 +126,60 @@ struct ClientSettings: View {
                 Text("强制退出可能丢失未保存的工作。自动换号始终只尝试正常退出。")
                     .foregroundStyle(.secondary).font(.callout)
             }
-            Section("Codex CLI") {
-                picker($cli, bundle: false)
-                Text("仅选择来源可信的可执行文件。这个程序会使用所选实例的登录和会话目录。")
-                    .foregroundStyle(.secondary)
+        }.formStyle(.grouped)
+    }
+
+    private func row<Content:View>(_ name:String,_ detail:String,@ViewBuilder control:()->Content)->some View {
+        HStack(spacing:16) {
+            VStack(alignment:.leading,spacing:5) {
+                Text(name).font(.system(size:14,weight:.semibold))
+                Text(detail).font(.system(size:12)).foregroundStyle(DockInk.muted).fixedSize(horizontal:false,vertical:true)
             }
+            Spacer(minLength:0)
+            control()
+        }.frame(minHeight:61)
+    }
+
+    private var preferences: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:20) {
+                VStack(alignment:.leading,spacing:0) {
+                    Text("客户端").font(.system(size:16,weight:.bold)).padding(.bottom,16)
+                    Divider()
+                    row("桌面应用","自动查找 ChatGPT.app 或 Codex.app，启动时验证签名。") {
+                        picker($desktop,bundle:true).frame(maxWidth:embedded ? 265 : 215)
+                    }
+                    if let path = workspace.state?.desktop, let version = Bundle(path:path)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String {
+                        ClientUpdateRow(path:path,version:version).id(path+version)
+                    }
+                    Divider()
+                    row("命令行工具","用于账号验证、额度查询和终端会话。请仅选择可信程序。") {
+                        picker($cli,bundle:false).frame(maxWidth:embedded ? 265 : 215)
+                    }
+                    Divider()
+                    row("在菜单栏显示 CodexDock","关闭工作台后，可从菜单栏重新打开。") {
+                        Toggle("在菜单栏显示",isOn:$showMenuBar).labelsHidden()
+                    }
+                }.padding(.horizontal,22).padding(.top,20).padding(.bottom,8).dockPanel()
+                VStack(alignment:.leading,spacing:0){
+                    Text("菜单栏与权限").font(.system(size:16,weight:.bold)).padding(.bottom,16)
+                    Divider()
+                    row("显示实例额度","最多并排显示 3 个实例，点按可查看全部。") {
+                        Toggle("分实例",isOn:$menuAll).disabled(!showMenuBar)
+                        Toggle("本周剩余",isOn:$menuWeek).disabled(!showMenuBar)
+                    }
+                    Divider()
+                    row("显示运行中和待处理的会话","每分钟用 CLI 读取运行中实例的最近 50 条会话，菜单栏仅显示计数。") {
+                        Toggle("显示会话数",isOn:$menuSessions).labelsHidden().disabled(!showMenuBar)
+                    }
+                    Divider()
+                    row("本机权限","检查窗口定位、系统通知和文件访问等授权。") {
+                        Button("权限引导"){permissions=true}.buttonStyle(DockButton(width:124))
+                    }
+                }.padding(.horizontal,22).padding(.top,20).padding(.bottom,8).dockPanel()
+                Label("更改会自动保存，仅适用于这台 Mac。",systemImage:"info.circle").font(.callout).foregroundStyle(DockInk.muted)
+            }.toggleStyle(.switch)
         }
-        .formStyle(.grouped)
         .onChange(of: desktop) { workspace.run() }
         .onChange(of: cli) { workspace.run() }
         .onChange(of: menuSessions) { workspace.refreshMenuSessions(force: true) }

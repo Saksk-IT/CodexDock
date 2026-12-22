@@ -62,97 +62,139 @@ struct AccessGuide: View {
     @State private var refreshID = UUID()
     @State private var fallback = false
 
+    @State private var page = AccessPane.accessibility
+    private let sections: [AccessPane] = [.accessibility, .automation, .notifications, .files, .apps, .disk]
+    private let titles = ["辅助功能", "自动化", "额度通知", "文件与文件夹", "App 管理", "完全磁盘访问权限"]
+    private let icons = ["accessibility", "macwindow", "bell", "folder", "shippingbox", "lock"]
+    private var index: Int { sections.firstIndex(of: page) ?? 0 }
+    private func status(_ pane: AccessPane) -> String {
+        switch pane {
+        case .accessibility: return trusted ? "已允许" : "未允许"
+        case .automation:
+            return automation == noErr
+                ? "已允许" : (automation == OSStatus(errAEEventWouldRequireUserConsent) ? "待申请" : "待核对")
+        case .notifications:
+            switch notification {
+            case .authorized, .provisional, .ephemeral: return "已允许"
+            case .denied: return "未允许"
+            default: return "待申请"
+            }
+        case .files: return folderStatus == nil ? "未检查" : "查看结果"
+        case .apps: return "手动核对"
+        case .disk: return "按需开启"
+        }
+    }
+    private var guidance: (String, String, String, String) {
+        switch page {
+        case .accessibility:
+            return (
+                "定位窗口时，允许 CodexDock 恢复最小化的窗口，并将它带到前台。",
+                "首次申请时，按系统提示前往上方路径。没有弹出提示时，可手动打开。",
+                "找到 CodexDock，打开右侧开关。没有当前版本时，可用「＋」添加。",
+                "辅助功能允许应用控制电脑。只为可信版本开启，跳过后可手动切换窗口。"
+            )
+        case .automation:
+            return (
+                "仅用于向已运行的 ChatGPT 或 Codex 请求重新显示窗口。",
+                "先启动目标桌面应用，再返回这里点「重新检查」。",
+                "如显示「待申请」，点「申请自动化」，核对系统提示中的目标应用后允许。",
+                "只有实际请求过的目标才会出现在自动化列表中。"
+            )
+        case .notifications:
+            return (
+                "开启低额度提醒后，允许系统显示通知。",
+                "点「申请通知」，或在系统设置的通知列表中选择 CodexDock。",
+                "打开「允许通知」，选择合适的提醒样式。",
+                "通知权限和低额度阈值分别设置。可在「额度与提醒」里选择阈值。"
+            )
+        case .files:
+            return (
+                "项目位于文稿或桌面时，请核对相应的文件夹权限。",
+                "点「检查文稿和桌面」，按需回应两个目录的系统提示。",
+                "在「文件与文件夹」展开 CodexDock，仅开启需要访问的目录。",
+                folderStatus ?? "只检查能否打开目录，不列出文件，也不读取文件内容。"
+            )
+        case .apps:
+            return (
+                "重开实例时，ChatGPT 可能需要更新 Codex Computer Use。",
+                "仅在系统提示阻止修改 App 时打开此项，先确认提示涉及的应用和版本。",
+                "在列表中核对当前版本。需要时允许修改应用，必要时按系统提示验证身份。",
+                "此项需在系统设置中手动核对，完全磁盘访问权限无法替代它。"
+            )
+        case .disk:
+            return (
+                "可选。仅在工作确实需要访问受保护的数据时考虑开启。",
+                "先检查具体文件夹能否授权，确认较小的访问范围无法满足需要。",
+                "核对当前应用后再打开开关，按系统提示重新启动应用。",
+                "此权限可能允许读取其他应用的受保护数据。一般使用可直接跳过。"
+            )
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("本机权限").font(.title.bold())
+        VStack(spacing:0) {
+            HStack(spacing:18) {
+                Text("本机权限").font(.system(size:20,weight:.bold))
+                Text("按需开启，所有权限均可跳过。").foregroundStyle(DockInk.muted)
                 Spacer()
                 Button("重新检查", systemImage: "arrow.clockwise") { refreshID = UUID() }
-                    .disabled(requesting)
-            }
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("在系统设置中选择当前打开的版本").foregroundStyle(.secondary)
-                    Text(Bundle.main.bundleURL.lastPathComponent).fontWeight(.medium)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    .buttonStyle(DockButton(width: 128)).disabled(requesting)
+                if !firstLaunch {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }.buttonStyle(.plain).help("关闭")
                 }
+            }.padding(.horizontal, 26).frame(height: 68)
+            HStack(spacing: 12) {
+                DockLogo(size: 32)
+                Text(Bundle.main.bundleURL.lastPathComponent).bold().lineLimit(1).truncationMode(.middle).textSelection(
+                    .enabled)
+                Text("请在系统设置中核对当前打开的版本").foregroundStyle(DockInk.muted)
                 Spacer()
-                Button("在访达中显示") {
+                Button("在访达中显示",systemImage:"folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                }
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    GroupBox {
-                        VStack(spacing: 12) {
-                            row("App 管理", icon: "app.badge", detail: "重开实例时，ChatGPT 可能更新 Codex Computer Use。若系统提示阻止修改 App，请在这里允许当前版本。") {
-                                Button("打开 App 管理…") { open(.apps) }
-                                    .buttonStyle(.borderedProminent)
-                                    .accessibilityIdentifier("access-apps")
-                            }
-                            Divider()
-                            row("文件与文件夹", icon: "folder", detail: folderStatus ?? "仅检查能否打开这两个目录。系统可能分别询问，不会读取文件内容。") {
-                                Button("检查文稿和桌面") { checkFolders() }
-                                    .accessibilityIdentifier("access-folders")
-                                    .disabled(requesting)
-                                Button("设置…") { open(.files) }.help("打开文件与文件夹设置")
-                            }
-                            Divider()
-                            row("完全磁盘访问权限", icon: "internaldrive", detail: "可选。允许读取其他 App 的数据等受保护文件。仅在有需要时开启，App 管理仍需单独确认。") {
-                                Button("打开磁盘设置…") { open(.disk) }
-                                    .accessibilityIdentifier("access-disk")
-                            }
-                        }.padding(8)
+                }.buttonStyle(.link)
+            }.padding(.horizontal, 26).frame(height: 62).background(DockInk.rail)
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(sections.indices, id: \.self) { i in
+                        if i == 0 || i == 3 {
+                            Text(i == 0 ? "窗口与提醒" : "文件与应用").font(.caption.bold()).foregroundStyle(DockInk.muted)
+                                .padding(.leading, 14).padding(.top, i == 0 ? 0 : 16)
+                        }
+                        Button {
+                            page = sections[i]; fallback = false
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: icons[i]).frame(width: 17)
+                                Text(titles[i]).fontWeight(.medium)
+                                Spacer()
+                                Text(status(sections[i])).font(.caption).foregroundStyle(DockInk.muted)
+                            }.padding(.horizontal, 12).frame(height: 44).contentShape(Rectangle())
+                                .foregroundStyle(i == index ? DockInk.blue : DockInk.text)
+                                .background(
+                                    i == index ? DockInk.tint : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                        }.buttonStyle(.plain).disabled(requesting)
                     }
-                    Text("以上三项请在系统设置中核对。列表中找不到当前版本时，可用“＋”添加（如有）。")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    GroupBox {
-                        VStack(spacing: 11) {
-                            row("辅助功能", icon: "accessibility", detail: "允许工作台恢复最小化的窗口并切到前台。") {
-                                if trusted { allowed("已允许") }
-                                else if askedForAccessibility {
-                                    Button("打开辅助功能…") { open(.accessibility) }
-                                } else {
-                                    Button("申请辅助功能…") { requestAccessibility() }
-                                }
-                            }
-                            Divider()
-                            row("自动化", icon: "macwindow", detail: "仅核对向已运行的 ChatGPT 或 Codex 请求重新显示窗口的权限。") {
-                                if automation == noErr { allowed("可请求重开") }
-                                else if automation == OSStatus(errAEEventWouldRequireUserConsent) {
-                                    Button("申请自动化…") { requestAutomation() }
-                                } else {
-                                    Button("打开自动化设置…") { open(.automation) }
-                                }
-                            }
-                            Divider()
-                            row("额度通知", icon: "bell", detail: "开启低额度提醒后显示系统通知。") {
-                                switch notification {
-                                case .authorized, .provisional, .ephemeral: allowed("已允许")
-                                case .denied: Button("打开通知设置…") { open(.notifications) }
-                                default: Button("申请通知…") { requestNotifications() }
-                                }
-                            }
-                        }.padding(8)
-                    }.disabled(requesting)
-                    Text("私密资料以明文保存在本机，请勿共享数据目录。仅手动迁移旧资料时访问钥匙串。任务回复默认不存档。")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.trailing, 3)
+                    Spacer()
+                    Divider()
+                    Button("打不开系统设置？",systemImage:"info.circle") { fallback.toggle() }.buttonStyle(.link).padding(.leading,12)
+                }.padding(.horizontal,14).padding(.vertical,22).frame(width:285)
+                Divider()
+                instructions
             }
-            if fallback {
-                Text("请手动打开“系统设置”，在“隐私与安全”或“通知”中查找对应项目。")
-                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
+            Divider()
             HStack {
-                Text(firstLaunch ? "可跳过授权，稍后从“设置 → 常规 → 权限引导”重开。" : "返回后会重新检查辅助功能、自动化和通知。")
-                    .foregroundStyle(.secondary).font(.callout)
+                Image(systemName:"info.circle")
+                Text(firstLaunch ? "可跳过授权，之后从「设置 → 常规 → 权限引导」重开。" : "返回后自动检查辅助功能、自动化和通知。")
                 Spacer()
-                Button(firstLaunch ? "进入工作台" : "完成") { dismiss() }.keyboardShortcut(.defaultAction)
-                    .disabled(requesting).accessibilityIdentifier("access-continue")
-            }
-        }
-        .padding(20).frame(width: 620, height: 610)
+                Button(firstLaunch ? "进入工作台" : "完成") { dismiss() }.buttonStyle(DockButton(kind:.main,width:146))
+                    .keyboardShortcut(.defaultAction).disabled(requesting).accessibilityIdentifier("access-continue")
+            }.foregroundStyle(DockInk.muted).padding(.horizontal,26).frame(height:70)
+        }.frame(width:min(980,(NSScreen.main?.visibleFrame.width ?? 1080)-40),height:min(708,(NSScreen.main?.visibleFrame.height ?? 800)-70))
+        .background(DockInk.panel).foregroundStyle(DockInk.ink).tint(DockInk.blue)
         .onAppear { Journal.shared.add("access-guide", "open") }
         .task(id: refreshID) { await refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -160,20 +202,61 @@ struct AccessGuide: View {
         }
     }
 
-    private func row<Content: View>(_ title: String, icon: String, detail: String,
-                                    @ViewBuilder action: () -> Content) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon).font(.title3).foregroundStyle(.secondary).frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            action()
-        }
-    }
-
-    private func allowed(_ title: String) -> some View {
-        Label(title, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+    private var instructions: some View {
+        let guide = guidance
+        let name = titles[index]
+        let route = page == .notifications ? "系统设置  ›  通知  ›  CodexDock" : "系统设置  ›  隐私与安全  ›  " + name
+        let steps = [
+            ("打开「\(name)」", guide.1), ("核对当前应用", guide.2),
+            ("切回 CodexDock，确认状态", index < 3 ? "返回后会自动检查，若状态未更新，请点「重新检查」。" : "请在系统设置中手动核对，返回后再试一次原操作。"),
+        ]
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(name).font(.system(size: 20, weight: .bold))
+                Text(status(page)).font(.caption).foregroundStyle(
+                    status(page) == "已允许" ? DockInk.green : DockInk.orange
+                )
+                .padding(6).background(DockInk.rail, in: RoundedRectangle(cornerRadius: 6))
+            }
+            Text(guide.0).foregroundStyle(DockInk.text)
+            Label(route, systemImage: "slider.horizontal.3").padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(DockInk.rail, in: RoundedRectangle(cornerRadius: 8))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 21) {
+                    ForEach(0..<3) { i in
+                        HStack(alignment: .top, spacing: 12) {
+                            Text("\(i+1)").bold().foregroundStyle(DockInk.blue).frame(width: 24, height: 24).background(
+                                DockInk.tint, in: RoundedRectangle(cornerRadius: 7))
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(steps[i].0).bold()
+                                Text(steps[i].1).foregroundStyle(DockInk.muted).fixedSize(
+                                    horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    Label(fallback ? "请手动打开「\(route)」。可用上方「在访达中显示」核对版本。" : guide.3, systemImage: "checkmark.shield")
+                        .foregroundStyle(DockInk.text).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DockInk.rail, in: RoundedRectangle(cornerRadius: 8))
+                }.padding(.top, 4)
+            }.id(page)
+            HStack {
+                Spacer()
+                Button("打开系统设置") { open(page) }.buttonStyle(DockButton(width: 146))
+                    .accessibilityIdentifier(
+                        page == .apps ? "access-apps" : page == .disk ? "access-disk" : "access-settings")
+                Group {
+                    if page == .accessibility && !trusted && !askedForAccessibility {
+                        Button("申请辅助功能", action: requestAccessibility)
+                    } else if page == .files {
+                        Button("检查文稿和桌面", action: checkFolders).accessibilityIdentifier("access-folders")
+                    } else if page == .automation && automation == OSStatus(errAEEventWouldRequireUserConsent) {
+                        Button("申请自动化", action: requestAutomation)
+                    } else if page == .notifications && status(page) == "待申请" {
+                        Button("申请通知", action: requestNotifications)
+                    }
+                }.buttonStyle(DockButton(kind: .main, width: 154))
+            }.disabled(requesting)
+        }.padding(.horizontal, 30).padding(.vertical, 25)
     }
 
     private func open(_ pane: AccessPane) {

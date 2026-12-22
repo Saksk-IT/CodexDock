@@ -44,7 +44,7 @@ pub(super) fn mark(status: Status, light: bool) -> (&'static str, &'static str, 
     let (symbol, label, day, night) = match status {
         Status::Waiting => ("◆", "待处理", 0xb66400, 0xffc264),
         Status::Failed => ("×", "已失败", 0xbd2637, 0xff8791),
-        Status::Running => ("●", "运行中", 0x0067be, 0x78bfff),
+        Status::Running => ("●", "进行中", 0x3057da, 0x78bfff),
         Status::Done => ("✓", "已完成", 0x067451, 0x5cd9a8),
         Status::Stopped => ("■", "已停止", 0x586579, 0xb7c1cf),
         Status::Unknown => ("?", "待确认", 0x586579, 0xb7c1cf),
@@ -178,7 +178,7 @@ pub(super) unsafe fn paint(
     let light = light_theme();
     let accent = accents(light);
     let (ink, muted, empty) = if light {
-        (0x17191d, 0x494c53, 0xb42318)
+        (0x182337, 0x61718a, 0xb42318)
     } else {
         (0xffffff, 0xd3d6dc, 0xff9287)
     };
@@ -209,12 +209,12 @@ pub(super) unsafe fn paint(
             bottom: mid + bottom,
         };
         if hover == Some(index) {
-            brush.SetColor(&color(ink, 0.09));
+            brush.SetColor(&color(if light { 0xffffff } else { 0x343f52 }, 0.91));
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: rect(2., -mid, width - 2., mid),
-                    radiusX: 5.,
-                    radiusY: 5.,
+                    rect: rect(1., -20., width - 1., 20.),
+                    radiusX: 8.,
+                    radiusY: 8.,
                 },
                 &brush,
             );
@@ -226,9 +226,9 @@ pub(super) unsafe fn paint(
         let slot = monitor.slots.get(&entry.number);
         text(
             if slot.is_some() {
-                rect(3., -16., 29., 3.)
+                rect(7., -17., 33., 2.)
             } else {
-                rect(4., -12., 28., 12.)
+                rect(7., -12., 33., 12.)
             },
             &format!("{:02}", entry.number),
             &number,
@@ -243,14 +243,14 @@ pub(super) unsafe fn paint(
                     Feed::Cli => "—",
                     _ => "?",
                 };
-                text(rect(3., 1., 29., 15.), symbol, &marker, muted);
+                text(rect(7., 1., 33., 15.), symbol, &marker, muted);
             } else {
                 let n = mark_count(rows.len());
                 let overflow = rows.len() - n;
                 let mut left = if overflow == 0 {
-                    16. - n as f32 * 4.
+                    20. - n as f32 * 4.
                 } else {
-                    2.
+                    5.
                 };
                 for row in rows.iter().take(n) {
                     let (symbol, _, rgb) = mark(row.status, light);
@@ -263,22 +263,29 @@ pub(super) unsafe fn paint(
                     } else {
                         format!("+{overflow}")
                     };
-                    text(rect(left - 1., 1., 30., 15.), &extra, &count, muted);
+                    text(rect(left - 1., 1., 36., 15.), &extra, &count, muted);
                 }
             }
         }
         for (row, title) in ["5h", "周"].iter().enumerate() {
             let y = row as f32 * 16. - 8.;
-            text(rect(30., y - 8., 46., y + 8.), title, &label, muted);
+            text(rect(37., y - 8., 55., y + 8.), title, &label, muted);
             let remaining = entry.remaining[row];
             let value = remaining.map_or_else(|| "—".to_owned(), |p| format!("{p}%"));
             let fg = match remaining {
                 Some(..=0) => empty,
+                Some(..=10) => {
+                    if light {
+                        0xb45609
+                    } else {
+                        0xffbc81
+                    }
+                }
                 Some(_) => ink,
                 None => muted,
             };
             text(
-                rect(46., y - 8., CELL as f32 - 7., y + 8.),
+                rect(54., y - 8., CELL as f32 - 9., y + 8.),
                 &value,
                 &percent,
                 fg,

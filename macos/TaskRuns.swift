@@ -103,11 +103,90 @@ struct TaskResultRow: View {
     }
 }
 
+enum HistoryEntry: Identifiable {
+    case event(Activity)
+    case run(TestRun)
+    var id: UUID {
+        switch self {
+        case .event(let e): e.id;
+        case .run(let r): r.id
+        }
+    }
+    var date: Date {
+        switch self {
+        case .event(let e): e.date;
+        case .run(let r): r.active ? .distantFuture : r.events.first?.date ?? .distantPast
+        }
+    }
+    var active: Bool { if case .run(let r) = self { return r.active }; return false }
+    var failed: Bool {
+        switch self {
+        case .event(let e): e.failed;
+        case .run(let r): r.failed > 0
+        }
+    }
+    var replied: Bool {
+        switch self {
+        case .event(let e): e.reply != nil;
+        case .run(let r): r.replies > 0
+        }
+    }
+    func matches(_ query: String, _ tab: Int, _ category: Int) -> Bool {
+        guard SharedCore.taskMatches(tab, active: active, failed: failed, replied: replied) else { return false }
+        let filter = tab == 3 ? 1 : (tab == 2 ? 2 : 0)
+        switch self {
+        case .event(let event): return category != 1 && event.matches(query, filter: filter)
+        case .run(let r):
+            return category != 2
+                && (r.events.contains { $0.matches(query, filter: filter) }
+                    || (filter == 0
+                        && r.pending.contains { query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) }))
+        }
+    }
+}
+
+struct TaskColumns: View {
+    var event: Activity?
+    var open: () -> Void = {}
+    var body: some View {
+        HStack(spacing: 12) {
+            if let event {
+                Label(event.title, systemImage: event.failed ? "exclamationmark.circle" : "checkmark.circle")
+                    .fontWeight(.semibold).frame(width: 160, alignment: .leading)
+                Text(event.name).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(
+                    event.name)
+                Text(event.message).frame(width: 166, alignment: .leading).foregroundStyle(DockInk.muted).help(
+                    event.message)
+                Text(event.failed ? "失败" : event.wasCancelled == true ? "已取消" : "已完成")
+                    .foregroundStyle(
+                        event.failed ? DockInk.orange : event.wasCancelled == true ? DockInk.muted : DockInk.green
+                    )
+                    .frame(width: 94, alignment: .leading)
+                Text(event.date.formatted(.dateTime.hour().minute().second())).monospacedDigit().frame(width: 86)
+                    .foregroundStyle(DockInk.muted)
+                Button(event.reply == nil ? "查看详情" : "查看回复", action: open)
+                    .buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 76)
+            } else {
+                Text("任务").frame(width: 160, alignment: .leading)
+                Text("账号 / 实例").frame(maxWidth: .infinity, alignment: .leading)
+                Text("结果与进度").frame(width: 166, alignment: .leading)
+                Text("状态").frame(width: 94, alignment: .leading)
+                Text("时间  ↓").frame(width: 86)
+                Text("操作").frame(width: 76)
+            }
+        }.padding(.horizontal, 24).lineLimit(1).frame(height: event == nil ? 42 : 52)
+            .font(.system(size: event == nil ? 12 : 13, weight: .medium))
+            .foregroundStyle(event == nil ? DockInk.muted : DockInk.text)
+            .background(event == nil ? DockInk.rail : Color.clear)
+    }
+}
+
 struct RunSummary: View {
     @ObservedObject var workspace: Workspace
     let run: TestRun
     let search: String
     let filter: Int
+    var table = false
     @State private var expanded = false
     @State private var comparing = false
 
@@ -134,6 +213,38 @@ struct RunSummary: View {
                     TaskResultRow(workspace: workspace, event: event, grouped: true)
                 }
             } label: {
+                if table {
+                    HStack(spacing: 12) {
+                        Label("账号测智", systemImage: "flask").fontWeight(.semibold).frame(width: 152, alignment: .leading)
+                        Text(
+                            run.total == 1
+                                ? (run.events.first?.name ?? run.pending.first?.label ?? "") : "\(run.total) 个账号"
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack {
+                            Text("\(run.events.count) / \(run.total) 已返回")
+                            if run.active {
+                                ProgressView(value: Double(run.events.count), total: Double(max(1, run.total))).frame(
+                                    width: 50)
+                            }
+                        }.frame(width: 166, alignment: .leading).foregroundStyle(DockInk.muted)
+                        Text(
+                            run.active
+                                ? "执行中"
+                                : run.failed > 0
+                                    ? "失败 \(run.failed)" : run.cancelled > 0 ? "取消 \(run.cancelled)" : "已完成"
+                        )
+                        .foregroundStyle(run.active ? DockInk.blue : run.failed > 0 ? DockInk.orange : DockInk.green)
+                        .frame(width: 94, alignment: .leading)
+                        Text(run.events.first?.date.formatted(.dateTime.hour().minute().second()) ?? "—")
+                            .monospacedDigit().frame(width: 86).foregroundStyle(DockInk.muted)
+                        Button("汇总查看") {
+                            Journal.shared.add("batch-summary", "open", batch: run.id)
+                            comparing = true
+                        }.buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 76).disabled(
+                            run.events.isEmpty)
+                    }.padding(.trailing, 8).frame(height: 44).lineLimit(1)
+                } else {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
@@ -168,6 +279,7 @@ struct RunSummary: View {
                         comparing = true
                     }.disabled(run.events.isEmpty)
                 }.padding(.vertical, 8)
+                }
             }
             .onAppear { expanded = run.active || !search.isEmpty || filter != 0 }
             .onChange(of: search) { if !search.isEmpty { expanded = true } }

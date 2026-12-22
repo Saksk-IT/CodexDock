@@ -3,13 +3,23 @@ import SwiftUI
 struct DesktopControls: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
+    var edit: (() -> Void)?
     @State private var restart = false
     @State private var quit = false
 
     var body: some View {
         MoreActions(title: "桌面版操作") {
+            if let edit {
+                Button("启动 CLI", systemImage: "terminal") { workspace.run(["terminal",item.id]) }.disabled(workspace.state?.cli == nil)
+                Button("编辑实例", systemImage: "pencil", action: edit)
+                Button("设置代理", systemImage: "network") { workspace.selection = item.id; workspace.detailTab = 3 }
+                Button("会话恢复", systemImage: "arrow.counterclockwise") { workspace.selection = item.id; workspace.detailTab = 2 }
+                Divider()
+            }
+            if item.pid != nil {
             Button("重启桌面版…", systemImage: "arrow.clockwise") { restart = true }
             Button("退出桌面版…", systemImage: "power", role: .destructive) { quit = true }
+            }
         }
         .disabled(workspace.busy || workspace.launching.contains(item.id) || workspace.recoveryTasks[item.id] != nil)
         .confirmationDialog("重启「\(item.name)」？", isPresented: $restart, titleVisibility: .visible) {

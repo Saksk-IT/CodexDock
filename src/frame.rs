@@ -1,68 +1,34 @@
 //! Single Direct2D title bar. Keep WS_OVERLAPPEDWINDOW for system commands,
 //! keyboard shortcuts, snapping, dragging and resizing.
 use super::*;
-use paint::{Action, Canvas, Rect, BLUE, INK, LINE, PAPER, SUB, WIDTH};
+use paint::{Action, Canvas, Rect, BG, INK, SUB, WIDTH};
 use windows::Win32::{
     Graphics::Dwm::DwmExtendFrameIntoClientArea,
     UI::{Controls::MARGINS, Input::KeyboardAndMouse::*},
 };
 
-pub const HEIGHT: f32 = 58.;
-pub const FOOT: f32 = 39.;
-const TAB: u32 = 0x2853d8;
-const BUTTONS: [(&str, &str); 4] = [
-    ("interval", "settings"),
-    ("minimize", "min"),
-    ("maximize", "max"),
-    ("close", "close"),
-];
-
-pub fn title(c: &mut Canvas, page: usize, zoomed: bool, update_ready: bool) {
+pub const HEIGHT: f32 = 40.;
+pub const FOOT: f32 = 56.;
+pub fn title(c: &mut Canvas, zoomed: bool, update_ready: bool) {
     let l = -c.left;
     let right = WIDTH + c.left;
-    let width = right - l;
-    c.fill(Rect(l, 0., width, HEIGHT), PAPER, 0.);
-    c.fill(Rect(l, 57., width, 1.), LINE, 0.);
-    c.hit(Rect(l, 0., width, HEIGHT), ("caption", 0));
-    c.logo(Rect(l + 20., 15.5, 27., 27.));
-    c.t(l + 56., 16., 112., "CodexDock", 18, INK, true);
-    let mut x = l + 147.1 + (width * 0.032).clamp(15., 42.);
-    for (j, (glyph, title)) in [
-        ("grid", "工作台"),
-        ("users", "账号库"),
-        ("history", "会话恢复"),
-        ("alarm", "唤醒任务"),
-        ("lab", "账号测智"),
-        ("chart", "用量统计"),
-        ("globe", "代理管理"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let w = if j < 2 { 63. } else { 76. };
-        let r = Rect(x, 1., w, 56.);
-        let fg = if j == page || c.over(r) { TAB } else { SUB };
-        c.hit(r, ("nav", j));
-        c.glyph(glyph, x + 1., 21., 16., fg);
-        c.t(x + 23., 16., w - 19., title, 13, fg, page == j);
-        if page == j {
-            c.fill(Rect(x + 1., 54., w - 2., 3.), BLUE, 1.5);
-            c.fill(Rect(x + 1., 56., w - 2., 1.), BLUE, 0.);
-        }
-        x += w + (width * 0.016).clamp(12., 26.);
-    }
+    let top = Rect(l, 0., right - l, HEIGHT);
+    c.fill(top, BG, 0.);
+    c.hit(top, ("caption", 0));
     if update_ready {
         c.action(
-            Rect(right - 310., 13., 124., 32.),
+            Rect(right - 282., 4., 124., 32.),
             "refresh",
             "重启并更新",
             ("restartUpdate", 0),
             true,
         );
     }
-    c.fill(Rect(right - 131., 21., 1., 16.), LINE, 0.);
-    for ((key, icon), offset) in BUTTONS.iter().zip([174., 119., 82., 45.]) {
-        let r = Rect(right - offset, 13., 32., 32.);
+    for ((key, icon), offset) in [("minimize", "min"), ("maximize", "max"), ("close", "close")]
+        .iter()
+        .zip([131., 85., 39.])
+    {
+        let r = Rect(right - offset, 4., 32., 32.);
         let action = (*key, 0);
         c.hit(r, action);
         let hot = c.over(r);

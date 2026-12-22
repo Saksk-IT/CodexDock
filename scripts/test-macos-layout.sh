@@ -20,7 +20,7 @@ trap 'rm -rf -- "$host"' EXIT
 app="$host/CodexDock.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$host/test-home"
-/usr/bin/unzip -q "$archive" CodexDock.app/Contents/Info.plist CodexDock.app/Contents/Resources/CodexDock.icns CodexDock.app/Contents/Helpers/codexdock -d "$host"
+/usr/bin/unzip -q "$archive" CodexDock.app/Contents/Info.plist CodexDock.app/Contents/Resources/{CodexDock.icns,logo.png,MenuMark.png,landscapes.png} CodexDock.app/Contents/Helpers/codexdock -d "$host"
 [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$contents/Info.plist")" == "$version" ]]
 [[ -s "$contents/Resources/CodexDock.icns" ]]
 plutil -replace CFBundleIdentifier -string io.github.saksk-it.CodexDock.layout "$contents/Info.plist"

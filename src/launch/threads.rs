@@ -194,3 +194,34 @@ pub(crate) fn monitor(unit: &Unit, account: &Account, root: &Path) -> Result<Vec
     let since = (now() - 900).max(unit.profile.last_launched_at.unwrap_or_default());
     collect(&client, account, &db, since)
 }
+
+/// A deliberate visit to the session page is independent of tray monitoring.
+/// Keep offline rows unobserved. Never infer a completion from local metadata.
+pub(crate) fn list(unit: &Unit, account: &Account, root: &Path) -> Result<Vec<Thread>> {
+    authenticated(unit, account, root)?;
+    let db = state::history(&unit.home(root)).context("无法读取会话索引")?;
+    db.busy_timeout(Duration::from_millis(200))?;
+    if let Ok(client) = Client::open(unit, root) {
+        return collect(&client, account, &db, 0);
+    }
+    let mut result = vec![];
+    let mut query = db.prepare(
+        "SELECT substr(title,1,140),updated_at,cwd FROM threads WHERE id=? AND archived=0",
+    )?;
+    for id in recent(&db, 0)? {
+        let (title, updated, cwd): (String, i64, String) =
+            query.query_row([id.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        result.push(Thread {
+            id,
+            turn: None,
+            title: single_line(&title),
+            project: Path::new(&cwd)
+                .file_name()
+                .map(|p| single_line(&p.to_string_lossy()))
+                .unwrap_or_default(),
+            updated,
+            status: Status::Unknown,
+        });
+    }
+    Ok(result)
+}

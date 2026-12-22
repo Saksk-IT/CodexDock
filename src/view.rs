@@ -192,12 +192,12 @@ fn manual_reason(a: &Account, rule: &Rule) -> (&'static str, u32, u32) {
     }
 }
 fn mark(c: &Canvas, x: f32, y: f32, n: i32, sz: f32) {
-    c.fill(Rect(x, y, sz, sz), TONES[tone(n)], sz * 0.27);
+    c.fill(Rect(x, y, sz, sz), TONES[tone(n)] | FIXED, sz * 0.27);
     c.center(
         Rect(x, y, sz, sz),
         &format!("{n:02}"),
         (sz * 0.46) as u32,
-        PAPER,
+        PAPER | FIXED,
         true,
     )
 }
@@ -908,6 +908,7 @@ impl App {
         }
         let c = &mut self.canvas;
         let m = &self.data;
+        c.dark = Canvas::system_dark();
         c.start();
         let foot = c.height - crate::frame::FOOT;
         let top = crate::frame::HEIGHT - self.scroll;
@@ -917,35 +918,61 @@ impl App {
             WIDTH + 2. * c.left,
             foot - crate::frame::HEIGHT,
         ));
+        use crate::app::workbench::{DETAIL, SESSIONS, SETTINGS, TASKS};
+        let left = workspace::rail(&self.ui) - c.left;
+        let width = WIDTH + c.left - left;
         let end = match self.page {
-            0 => workspace::draw(c, m, top, &self.operations, &self.tasks, &self.desktop),
-            1 => library::draw(
+            0 => workspace::draw(c, m, top, &self.operations, &self.ui),
+            DETAIL => workspace::detail(
                 c,
                 m,
                 top,
-                library::Library {
-                    ids: &mut visible,
-                    tasks: &self.tasks,
-                    authorizations: &self.authorizations,
-                    selected: &self.selected,
-                    filter: &self.filter,
-                    order: self.reset_order,
-                    cards: self.cards_view,
-                },
+                self.scope.unwrap_or(0),
+                &self.ui,
+                &self.operations,
+                &self.tasks,
             ),
-            2 => automation::draw(c, m, top, self.scope, &self.operations, &self.tasks),
-            3 => activity::wake(c, m, top, &visible, &self.selected),
-            4 => activity::tests(
+            SESSIONS => workspace::sessions(c, m, &self.ui, top, false),
+            TASKS => workspace::records(
                 c,
                 m,
+                &self.ui,
                 top,
-                &visible,
-                &self.selected,
-                self.custom_test,
-                &self.tested,
+                &self.tasks,
+                &self.operations,
+                &self.test_batches,
             ),
-            6 => proxy_view::draw(c, m, top, &self.proxy_ui),
-            _ => activity::usage(c, m, top, self.week),
+            5 => activity::usage(c, m, &self.ui, top, self.week),
+            SETTINGS => workspace::settings(c, m, &self.ui, top, &self.desktop),
+            _ => c.in_panel(left, width, |c| match self.page {
+                1 => library::draw(
+                    c,
+                    m,
+                    top,
+                    library::Library {
+                        ids: &mut visible,
+                        tasks: &self.tasks,
+                        authorizations: &self.authorizations,
+                        selected: &self.selected,
+                        filter: &self.filter,
+                        order: self.reset_order,
+                        cards: self.cards_view,
+                    },
+                ),
+                2 => automation::draw(c, m, top, self.scope, &self.operations, &self.tasks),
+                3 => activity::wake(c, m, top, &visible, &self.selected),
+                4 => activity::tests(
+                    c,
+                    m,
+                    top,
+                    &visible,
+                    &self.selected,
+                    self.custom_test,
+                    &self.tested,
+                ),
+                6 => proxy_view::draw(c, m, top, &self.proxy_ui),
+                _ => top,
+            }),
         };
         c.pop();
         self.end = (end + self.scroll - foot).max(0.);
@@ -969,20 +996,21 @@ impl App {
         let modal = self.form.is_some() || self.popup.is_some();
         crate::frame::title(
             c,
-            self.page,
             unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool() },
             self.updater.ready() && !modal,
         );
-        workspace::footer(c, m, foot, &self.tasks);
+        workspace::chrome(c, m, self.page, self.scope, &self.ui, &self.tasks);
         if modal {
             c.hits.retain(|(_, action)| {
                 crate::frame::is_system(Some(*action)) || action.0 == "caption"
             });
-            c.fade(
-                Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
-                0x182845,
-                0.37,
-            );
+            if !matches!(self.popup, Some(Popup::UnitMenu(_))) {
+                c.fade(
+                    Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
+                    0x182845,
+                    0.37,
+                );
+            }
         }
         if let Some(f) = &self.form {
             self.previews.place(None, c);
@@ -1000,6 +1028,29 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::AccountUsage(i, k, full) => activity::account_usage(c, m, i, k, full),
+                Popup::UsageFilter => {
+                    let (x, y) = box_head(c, 380., 240., "统计范围");
+                    for (index, label) in codexdock_core::workbench::SCOPES.iter().enumerate() {
+                        c.button(
+                            Rect(x + 24., y + 80. + index as f32 * 48., 332., 38.),
+                            label,
+                            ("setUsageFilter", index),
+                            if self.ui.usage_filter == index { 3 } else { 0 },
+                        );
+                    }
+                }
+                Popup::NewTask => menu(
+                    c,
+                    "新建任务",
+                    vec![
+                        ("账号测智", "taskTest", 0),
+                        ("提前唤醒", "taskWake", 0),
+                        ("查看测智记录", "history", 0),
+                    ],
+                    0,
+                ),
+                Popup::UnitMenu(i) => workspace::unit_menu(c, m, i, &self.ui),
                 Popup::DesktopUpdates => workspace::desktop_updates(c, m, &self.desktop),
                 Popup::BatchSettings => {
                     self.sheet_end = automation::batch_settings(
@@ -1163,6 +1214,7 @@ impl App {
                 Popup::Options(i) => {
                     let u = &m.units[i];
                     let mut actions = vec![
+                        ("启动 CLI", "unitCli", 0),
                         ("编辑实例", "editUnit", 0),
                         ("实例代理", "proxy", 0),
                         ("会话恢复", "rule", 0),
@@ -1279,6 +1331,9 @@ impl App {
             let r = Rect(238., foot - 64., 644., 46.);
             c.fill(r, INK, 12.);
             c.center(r, &self.notice, 14, PAPER, true);
+        }
+        if let Some(step) = self.ui.tour.filter(|_| !modal) {
+            workspace::spotlight(c, m, &self.ui, step);
         }
         c.finish()
     }

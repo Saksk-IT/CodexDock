@@ -455,7 +455,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     c.hit(bar, ("none", 0));
     let l = 28. - c.left;
     let end = WIDTH - l;
-    c.t(l, top + 24., 78., "账号库", 22, INK, true);
+    c.heading(Rect(l, top + 13., 80., 35.), "账号库", 26, INK);
     let mut subtitle = if !sel.is_empty() {
         format!("已选 {} 个", sel.len())
     } else if n == m.accounts.len() {

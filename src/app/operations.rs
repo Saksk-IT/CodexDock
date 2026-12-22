@@ -795,25 +795,36 @@ impl App {
     }
 
     pub fn operating(&self) -> bool {
-        self.operations.values().any(|op| {
-            op.failure().is_none()
-                && !op
-                    .batch_progress()
-                    .is_some_and(|p| p.tracking() && !p.stopping)
-        })
+        self.ui.terminal.is_some()
+            || self.operations.values().any(|op| {
+                op.failure().is_none()
+                    && !op
+                        .batch_progress()
+                        .is_some_and(|p| p.tracking() && !p.stopping)
+            })
     }
     pub(super) fn reserved(&self, id: &str) -> bool {
-        self.operations.values().any(|op| op.reserves(id))
+        self.ui.terminal.as_ref().is_some_and(|t| t.account == id)
+            || self.operations.values().any(|op| op.reserves(id))
     }
     // Allow normal quota checks once the new account is running the turns.
     // Keep the instance reserved for mutations and overlapping switches.
     pub(super) fn refresh_blocked(&self, id: &str) -> bool {
-        self.operations
-            .values()
-            .any(|op| op.reserves(id) && op.batch_progress().is_none())
+        self.ui.terminal.as_ref().is_some_and(|t| t.account == id)
+            || self
+                .operations
+                .values()
+                .any(|op| op.reserves(id) && op.batch_progress().is_none())
     }
     pub(super) fn check_unit(&self, i: usize) -> Result<()> {
         let u = self.data.units.get(i).context("未找到实例")?;
+        ensure!(
+            self.ui
+                .terminal
+                .as_ref()
+                .is_none_or(|t| t.unit != u.profile.id),
+            "请等待 CLI 启动完成"
+        );
         ensure!(
             self.operations
                 .get(&u.profile.id)

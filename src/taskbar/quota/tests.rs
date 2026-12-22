@@ -49,7 +49,7 @@ fn fits_between_apps_and_tray_in_physical_pixels() {
     assert_eq!(
         layout.rect,
         RECT {
-            left: 2790,
+            left: 2730,
             top: 2072,
             right: 3318,
             bottom: 2152
@@ -57,11 +57,11 @@ fn fits_between_apps_and_tray_in_physical_pixels() {
     );
     assert_eq!(layout.count, 3);
     assert_eq!(layout.hit(-1), None);
-    assert_eq!(layout.hit(175), Some(0));
-    assert_eq!(layout.hit(176), Some(1));
-    assert_eq!(layout.hit(528), None);
+    assert_eq!(layout.hit(195), Some(0));
+    assert_eq!(layout.hit(196), Some(1));
+    assert_eq!(layout.hit(588), None);
     let narrow = RECT {
-        left: -305,
+        left: -325,
         top: 0,
         right: -60,
         bottom: 60,
@@ -97,6 +97,7 @@ fn crowded_bar_rotates_and_keeps_the_hovered_target_stable() {
         tips: None,
         monitor: Default::default(),
         flyout: Default::default(),
+        context: Default::default(),
         items: running().running_quotas(),
         layout: Layout::fit(
             RECT {

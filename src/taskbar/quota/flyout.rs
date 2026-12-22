@@ -7,7 +7,6 @@ use super::{
 };
 use crate::{
     launch::threads::Thread,
-    model::now as timestamp,
     paint::{tone, Canvas, Rect},
 };
 use windows::Win32::Graphics::Dwm::*;
@@ -17,8 +16,8 @@ mod tests;
 const OPEN: Duration = Duration::from_millis(240);
 const GRACE: Duration = Duration::from_millis(420);
 const WIDTH: i32 = 396;
-const HEADER: i32 = 60;
-const FOOT: i32 = 42;
+const HEADER: i32 = 78;
+const FOOT: i32 = 40;
 
 #[derive(Default)]
 struct Hover {
@@ -52,6 +51,7 @@ impl Hover {
 #[derive(Clone, PartialEq, Eq)]
 enum Click {
     Open(Target),
+    Unit(monitor::Source, bool),
     Scope,
     Privacy,
     Prev,
@@ -68,6 +68,7 @@ pub(super) struct Flyout {
     page: usize,
     pages: usize,
     targets: Vec<Target>,
+    source: Option<monitor::Source>,
     pressed: Option<Click>,
     last_draw: Option<Instant>,
     rect: Option<RECT>,
@@ -93,6 +94,7 @@ impl Flyout {
         self.hover = Hover::default();
         self.pressed = None;
         self.targets.clear();
+        self.source = None;
         self.page = 0;
         self.all = false;
         self.last_draw = None;
@@ -131,6 +133,8 @@ impl Flyout {
         let y = (lp.0 >> 16) as i16 as f32 / c.scale;
         match c.which(x, y)? {
             ("open", i) => Some(Click::Open(self.targets.get(i)?.clone())),
+            ("viewUnit", _) => Some(Click::Unit(self.source.clone()?, false)),
+            ("restartUnit", _) => Some(Click::Unit(self.source.clone()?, true)),
             ("scope", _) => Some(Click::Scope),
             ("privacy", _) => Some(Click::Privacy),
             ("prev", _) => Some(Click::Prev),
@@ -149,6 +153,7 @@ impl Flyout {
                 self.all = !self.all;
                 self.page = 0
             }
+            Click::Unit(..) => self.close(),
             Click::Privacy => self.mask = !self.mask,
             Click::Prev => self.page = self.page.saturating_sub(1),
             Click::Next => self.page = (self.page + 1).min(self.pages.saturating_sub(1)),
@@ -212,7 +217,7 @@ impl Flyout {
         let r = geo.rect;
         let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
         if self.hwnd.is_invalid() {
-            self.hwnd = create_popup()?;
+            self.hwnd = create_popup(false)?;
         }
         let moved = self.rect != Some(r);
         if moved {
@@ -257,6 +262,7 @@ impl Flyout {
             pitch: geo.pitch as f32,
         };
         view.draw(c)?;
+        self.source = Some(slot.source.clone());
         self.targets = visible
             .iter()
             .map(|(s, t)| Target {
@@ -300,20 +306,50 @@ struct Geometry {
     limit: usize,
 }
 fn geometry(layout: Layout, index: usize, work: RECT, total: usize, all: bool) -> Geometry {
+    let free = room_for(layout, work);
+    let pitch = 59;
+    let available = free * 96 / layout.dpi as i32 - HEADER - FOOT - 18;
+    let room = (available
+        - if total > 4 || total as i32 * pitch > available {
+            46
+        } else {
+            0
+        })
+        / pitch;
+    let limit = room.clamp(1, 4) as usize;
+    let height = if total == 0 && !all {
+        200
+    } else {
+        HEADER
+            + FOOT
+            + (total.clamp(1, limit) as i32) * pitch
+            + 8
+            + if total > limit { 46 } else { 0 }
+    };
+    Geometry {
+        rect: position(layout, index, work, WIDTH, height),
+        height,
+        pitch,
+        limit,
+    }
+}
+
+fn room_for(layout: Layout, work: RECT) -> i32 {
+    let bar = layout.rect;
+    if bar.top - work.top >= work.bottom - bar.bottom {
+        bar.top.min(work.bottom) - work.top
+    } else {
+        work.bottom - bar.bottom.max(work.top)
+    }
+}
+
+pub(super) fn position(layout: Layout, index: usize, work: RECT, width: i32, height: i32) -> RECT {
     let px = |v: i32| (v * layout.dpi as i32 + 95) / 96;
     let bar = layout.rect;
     let center = bar.left + index as i32 * layout.cell + layout.cell / 2;
     let above = bar.top - work.top >= work.bottom - bar.bottom;
-    let free = if above {
-        bar.top.min(work.bottom) - work.top
-    } else {
-        work.bottom - bar.bottom.max(work.top)
-    };
-    let pitch = if all { 38 } else { 55 };
-    let room = (free * 96 / layout.dpi as i32 - HEADER - FOOT - 18) / pitch;
-    let limit = room.clamp(1, if all { 9 } else { 6 }) as usize;
-    let height = HEADER + FOOT + (total.clamp(1, limit) as i32) * pitch + 8;
-    let width = px(WIDTH).min((work.right - work.left - 8).max(1));
+    let free = room_for(layout, work);
+    let width = px(width).min((work.right - work.left - 8).max(1));
     let h = px(height).min((free - px(8)).max(1));
     let left =
         (center - width / 2).clamp(work.left + 4, (work.right - width - 4).max(work.left + 4));
@@ -322,32 +358,37 @@ fn geometry(layout: Layout, index: usize, work: RECT, total: usize, all: bool) -
     } else {
         bar.bottom.max(work.top) + px(6)
     };
-    Geometry {
-        rect: RECT {
-            left,
-            top,
-            right: left + width,
-            bottom: top + h,
-        },
-        height,
-        pitch,
-        limit,
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + h,
     }
 }
 
-unsafe fn create_popup() -> Result<HWND> {
-    let class = w!("CodexDock.TaskbarSessions");
+pub(super) unsafe fn create_popup(menu: bool) -> Result<HWND> {
+    let class = if menu {
+        w!("CodexDock.TaskbarContext")
+    } else {
+        w!("CodexDock.TaskbarSessions")
+    };
     let module = GetModuleHandleW(None)?;
     RegisterClassW(&WNDCLASSW {
         style: CS_DROPSHADOW,
-        lpfnWndProc: Some(popup_proc),
+        lpfnWndProc: Some(if menu { context::proc } else { popup_proc }),
         hInstance: module.into(),
         hCursor: LoadCursorW(None, IDC_ARROW)?,
         lpszClassName: class,
         ..Default::default()
     });
     let hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW
+            | WS_EX_TOPMOST
+            | if menu {
+                WINDOW_EX_STYLE(0)
+            } else {
+                WS_EX_NOACTIVATE
+            },
         class,
         w!("CodexDock 会话状态"),
         WS_POPUP,
@@ -420,7 +461,19 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 return;
             }
         };
-        if let Some(target) = f.activate(click) {
+        if let Click::Unit(source, restart) = click {
+            f.close();
+            if let Some(i) = app.data.units.iter().position(|u| source.matches(u)) {
+                if app.form.is_none() && app.popup.is_none() && app.ui.tour.is_none() {
+                    app.act(("detail", i));
+                    if restart {
+                        app.act(("restart", i));
+                    }
+                }
+                crate::show_window(app.hwnd);
+                let _ = InvalidateRect(app.hwnd, None, false);
+            }
+        } else if let Some(target) = f.activate(click) {
             app.quotas
                 .monitor
                 .jump(target, &app.data, &app.root, &app.runtime);
@@ -451,7 +504,7 @@ impl View<'_> {
         let light = draw::light_theme();
         let (base, paper, ink, sub, line, hot, blue) = if light {
             (
-                0xf5f8fc, 0xffffff, 0x18212d, 0x596574, 0xdce2e9, 0xe9f1fa, 0x0067be,
+                0xf7f9fd, 0xf7f9fd, 0x192337, 0x617089, 0xdde4ef, 0xe7efff, 0x2954db,
             )
         } else {
             (
@@ -465,19 +518,25 @@ impl View<'_> {
         c.start();
         c.fill(Rect(-c.left, 0., w + 2. * c.left, c.height), base, 0.);
         c.fill(Rect(0., HEADER as f32, w, foot - HEADER as f32), paper, 0.);
-        let id = Rect(15., 12., 36., 36.);
-        let badge = if self.all { blue } else { accent[tone(n)] };
-        c.fill(id, if light { 0xe6eef8 } else { 0x353f4e }, 8.);
+        let id = Rect(19., 18., 28., 28.);
         if self.all {
-            for (x, y) in [(24., 21.), (34., 21.), (24., 31.), (34., 31.)] {
-                c.outline(Rect(x, y, 7., 7.), badge, 1.5);
-            }
+            c.logo(id);
         } else {
-            c.center(id, &format!("{n:02}"), 17, badge, true);
+            let badge = accent[tone(n)];
+            c.fill(
+                id,
+                if light {
+                    crate::paint::PALES[tone(n)]
+                } else {
+                    0x353f4e
+                },
+                8.,
+            );
+            c.center(id, &format!("{n:02}"), 13, badge, true);
         }
         c.t(
-            62.,
-            7.,
+            60.,
+            18.,
             204.,
             if self.all {
                 "全部实例"
@@ -488,6 +547,56 @@ impl View<'_> {
             ink,
             true,
         );
+        if !self.all && matches!(self.slot.feed, Feed::Disconnected | Feed::Unavailable) {
+            c.badge(
+                Rect(299., 15., 76., 25.),
+                "未连接",
+                if light { 0xae5109 } else { 0xffb768 },
+                if light { 0xfff1dd } else { 0x53381c },
+            );
+            c.fill(Rect(18., 55., 360., 1.), line, 0.);
+            c.t(
+                19.,
+                66.,
+                360.,
+                "无法读取当前实例的会话状态。",
+                14,
+                ink,
+                true,
+            );
+            c.t(
+                19.,
+                92.,
+                360.,
+                "请先保存工作，再重启这个实例以建立连接。",
+                12,
+                sub,
+                false,
+            );
+            for (x, key, label, primary) in [
+                (129., "viewUnit", "查看实例", false),
+                (244., "restartUnit", "重启实例", true),
+            ] {
+                let rect = Rect(x, 145., if primary { 130. } else { 106. }, 34.);
+                c.fill(
+                    rect,
+                    if primary {
+                        0x2e53d6
+                    } else if c.over(rect) {
+                        hot
+                    } else {
+                        paper
+                    },
+                    8.,
+                );
+                if !primary {
+                    c.outline(rect, line, 8.);
+                }
+                c.center(rect, label, 13, if primary { 0xffffff } else { ink }, true);
+                c.hit(rect, (key, 0));
+            }
+            return c.finish();
+        }
         let subhead = if self.all && self.connected < self.instances {
             format!(
                 "已读取 {}/{} 个实例 · {} 个会话",
@@ -498,19 +607,42 @@ impl View<'_> {
         } else if self.total == 0 {
             "会话状态".to_owned()
         } else {
-            format!("{} 个会话 · 点击跳转", self.total)
+            {
+                use crate::launch::threads::Status;
+                [
+                    Status::Waiting,
+                    Status::Running,
+                    Status::Unknown,
+                    Status::Failed,
+                    Status::Stopped,
+                    Status::Done,
+                ]
+                .into_iter()
+                .filter_map(|state| {
+                    let count = self
+                        .slot
+                        .feed
+                        .rows()
+                        .iter()
+                        .filter(|row| row.status == state)
+                        .count();
+                    (count > 0).then(|| format!("{} {count}", draw::mark(state, light).1))
+                })
+                .collect::<Vec<_>>()
+                .join("    ")
+            }
         };
-        c.t(62., 28., 216., &subhead, 12, sub, false);
+        c.t(19., 49., 360., &subhead, 12, sub, false);
         let scope = Rect(w - 108., 15., 93., 30.);
         c.hit(scope, ("scope", 0));
         c.fill(scope, if c.over(scope) { hot } else { paper }, 6.);
-        c.outline(scope, line, 6.);
+
         let title = if self.all {
             format!("‹  返回 {n:02}")
         } else {
             "全部实例  ›".to_owned()
         };
-        c.center(scope, &title, 12, ink, false);
+        c.center(scope, &title, 13, blue, true);
         if self.visible.is_empty() {
             let msg = if self.all {
                 "暂无可显示的会话"
@@ -531,8 +663,8 @@ impl View<'_> {
             c.hit(r, ("open", i));
             if c.over(r) {
                 c.fill(r, hot, 6.)
-            } else if i > 0 && !self.all {
-                c.fill(Rect(46., y, w - 64., 1.), line, 0.)
+            } else if i > 0 {
+                c.fill(Rect(17., y, w - 34., 1.), line, 0.)
             }
             let (mark, label, rgb) = draw::mark(row.status, light);
             let title = if self.mask {
@@ -542,45 +674,48 @@ impl View<'_> {
             };
             if self.all {
                 let number = s.source.number;
+                let badge = Rect(17., y + 17., 24., 24.);
+                c.fill(
+                    badge,
+                    if light {
+                        crate::paint::PALES[tone(number)]
+                    } else {
+                        0x353f4e
+                    },
+                    6.,
+                );
                 c.center(
-                    Rect(11., y, 34., self.pitch),
+                    badge,
                     &format!("{number:02}"),
-                    14,
+                    12,
                     accent[tone(number)],
                     true,
                 );
-                c.t(48., y + 6., 230., &title, 13, ink, false);
-                c.center(Rect(w - 104., y, 20., self.pitch), mark, 14, rgb, true);
             } else {
                 c.center(Rect(12., y, 32., self.pitch), mark, 16, rgb, true);
-                c.t(46., y + 4., 242., &title, 14, ink, false);
-                let age = timestamp().saturating_sub(row.updated).max(0);
-                let when = match age {
-                    _ if row.updated <= 0 => "".to_owned(),
-                    0..60 => "刚刚".to_owned(),
-                    60..3600 => format!("{} 分钟前", age / 60),
-                    _ => format!("{} 小时前", age / 3600),
-                };
-                let detail = if self.mask || row.project.is_empty() {
-                    when
-                } else if when.is_empty() {
-                    row.project.clone()
-                } else {
-                    format!("{}  ·  {when}", row.project)
-                };
-                c.t(46., y + 25., 242., &detail, 12, sub, false);
             }
-            c.center(Rect(w - 84., y, 52., self.pitch), label, 12, rgb, true);
-            c.center(Rect(w - 32., y, 20., self.pitch), "›", 17, sub, false);
+            let x = if self.all { 51. } else { 44. };
+            c.t(x, y + 5., 240., &title, 14, ink, true);
+            let when = chrono::DateTime::from_timestamp(row.updated, 0)
+                .filter(|_| row.updated > 0)
+                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                .unwrap_or_default();
+            if !self.mask {
+                c.t(x, y + 27., 235., &row.project, 12, sub, false);
+            }
+            c.right(w - 114., y + 27., 93., &when, 12, sub, false);
+            c.right(w - 96., y + 5., 75., label, 12, rgb, true);
         }
-        c.fill(Rect(0., HEADER as f32 - 1., w, 1.), line, 0.);
-        c.fill(Rect(0., foot, w, 1.), line, 0.);
+        c.fill(Rect(17., HEADER as f32 + 3., w - 34., 1.), line, 0.);
+        c.fill(Rect(17., foot, w - 34., 1.), line, 0.);
         if self.pages > 1 {
+            let foot = foot - 46.;
+            c.fill(Rect(17., foot, w - 34., 1.), line, 0.);
             for (x, label, key, enabled) in [
-                (12., "上一页", "prev", self.page > 0),
-                (137., "下一页", "next", self.page + 1 < self.pages),
+                (16., "上一页", "prev", self.page > 0),
+                (280., "下一页", "next", self.page + 1 < self.pages),
             ] {
-                let r = Rect(x, foot + 6., 58., 30.);
+                let r = Rect(x, foot + 8., 100., 30.);
                 if enabled {
                     c.hit(r, (key, 0));
                     if c.over(r) {
@@ -590,18 +725,19 @@ impl View<'_> {
                 c.center(r, label, 12, if enabled { blue } else { sub }, false);
             }
             c.center(
-                Rect(70., foot, 67., FOOT as f32),
+                Rect(150., foot, 96., 46.),
                 &format!("{} / {}", self.page + 1, self.pages),
                 12,
                 sub,
                 false,
             );
-        } else {
+        }
+        {
             c.t(
                 17.,
                 foot + 8.,
                 254.,
-                "左键打开实例  ·  右键管理",
+                "左键定位窗口   ·   右键管理实例",
                 12,
                 sub,
                 false,

@@ -42,7 +42,7 @@ trap 'rm -rf -- "$stage"' EXIT
 umask 022
 app="$stage/CodexDock.app"
 contents="$app/Contents"
-mkdir -p "$contents"/{MacOS,Helpers,Resources} "$stage/CodexDock.iconset"
+mkdir -p "$contents"/{MacOS,Helpers,Resources}
 
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/build/source"
 cargo build --locked --release --target "$target" -p codexdock-core --lib
@@ -54,7 +54,7 @@ xcrun swiftc $test_swift -parse-as-library -O -warnings-as-errors -target "arm64
 
 # ld emits OSO records with the absolute path of static Rust archive members.
 # Strip debug records before signing. The package test still checks both executables.
-xcrun strip -S "$contents/MacOS/CodexDock"
+xcrun strip -S "$contents/MacOS/CodexDock" "$contents/Helpers/codexdock"
 
 cp macos/Info.plist "$contents/"
 if [[ -n "$test_swift" ]]; then
@@ -66,12 +66,7 @@ for key in CFBundleVersion CFBundleShortVersionString; do
 done
 plutil -lint "$contents/Info.plist"
 cp LICENSE NOTICE.md assets/update.pub "$contents/Resources/"
-for size in 16 32 128 256 512; do
-    icon="$stage/CodexDock.iconset/icon_${size}x${size}"
-    sips -z "$size" "$size" assets/logo.png --out "$icon.png" >/dev/null
-    sips -z "$((size*2))" "$((size*2))" assets/logo.png --out "$icon@2x.png" >/dev/null
-done
-iconutil -c icns "$stage/CodexDock.iconset" -o "$contents/Resources/CodexDock.icns"
+cp assets/CodexDock.icns assets/logo.png assets/MenuMark.png assets/landscapes.png "$contents/Resources/"
 sign=(--force --options runtime --sign - --timestamp=none)
 if $distribution; then
     sign=(--force --options runtime --sign "$MACOS_SIGN_IDENTITY" --timestamp)

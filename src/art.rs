@@ -168,10 +168,8 @@ impl Canvas {
             )
         }
     }
-    pub fn scenery(&self, r: Rect, j: usize, running: bool, pad: f32) {
-        let sy = (j + if running { 0 } else { 3 }) as f32 * 231.;
-        let src = Rect(0., sy, 1026., 231.);
-        let badge = Rect(1029., sy + 0.5, 174., 230.);
+    pub fn scenery(&self, r: Rect, j: usize) {
+        let src = Rect(0., j as f32 * 231., 1026., 231.);
         unsafe {
             self.render.DrawBitmap(
                 &self.art.landscape,
@@ -180,13 +178,6 @@ impl Canvas {
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 Some(&src.d()),
             );
-            self.render.DrawBitmap(
-                &self.art.landscape,
-                Some(&Rect(r.0 + pad - 9.5, r.1, 58., 77.).d()),
-                1.,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                Some(&badge.d()),
-            );
         }
     }
 
@@ -194,7 +185,11 @@ impl Canvas {
         self.hit(r, act);
         let over = self.over(r);
         let (bg, ink, edge) = if primary {
-            (if over { 0x274ec6 } else { BLUE }, PAPER, BLUE)
+            (
+                if over { 0x274ec6 } else { BLUE | super::FIXED },
+                PAPER | super::FIXED,
+                BLUE | super::FIXED,
+            )
         } else {
             (
                 if over { BG } else { PAPER },

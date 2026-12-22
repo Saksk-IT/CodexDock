@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::now as timestamp;
 use crate::{launch::threads::Status, model::Model, tests::account};
 use uuid::Uuid;
 use windows::Win32::{Foundation::SIZE, System::Com::*};
@@ -191,7 +192,14 @@ fn popup_fits_high_dpi_top_and_bottom_taskbars_and_negative_coordinates() {
                     let r = geo.rect;
                     assert!(r.top >= work.top && r.bottom <= work.bottom);
                     assert!(r.left >= work.left && r.right <= work.right);
-                    assert!(geo.limit > 0 && geo.limit <= 9);
+                    assert!((1..=4).contains(&geo.limit));
+                    let menu = position(layout, i, work, 264, 284);
+                    assert!(
+                        menu.left >= work.left
+                            && menu.right <= work.right
+                            && menu.top >= work.top
+                            && menu.bottom <= work.bottom
+                    );
                     assert!(r.top >= bar.bottom || r.bottom <= bar.top);
                 }
             }
@@ -260,7 +268,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
     .unwrap();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
-        let hwnd = create_popup().unwrap();
+        let hwnd = create_popup(false).unwrap();
         let mut c = Canvas::create(hwnd, 1120, 768).unwrap();
         let dc = CreateCompatibleDC(None);
         let mut data = std::ptr::null_mut();
@@ -303,7 +311,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
             draw::paint(dc, size, dpi as u32, &entries, Some(1), &monitor).unwrap();
             snapshot(&format!("strip-{dpi}"));
         }
-        c.bind_test_dc(dc).unwrap();
+        c.bind_test_dc(dc, 1120, 768).unwrap();
         c.left = 0.;
         c.scale = 1.;
         let mut f = Flyout::default();
@@ -327,14 +335,14 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
             View {
                 entry: &entries[1],
                 slot,
-                visible: &rows,
+                visible: &rows[..rows.len().min(geo.limit)],
                 all,
                 mask: false,
                 instances: 3,
                 connected: 3,
                 total: rows.len(),
                 page: 0,
-                pages: 1,
+                pages: rows.len().div_ceil(geo.limit),
                 start: 0,
                 pitch: geo.pitch as f32,
             }
@@ -343,7 +351,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
             snapshot(if all { "all" } else { "unit" });
             assert_eq!(c.which(328., 28.), Some(("scope", 0)));
             assert_eq!(c.which(340., c.height - 17.), Some(("privacy", 0)));
-            assert_eq!(c.which(68., 80.), Some(("open", 0)));
+            assert_eq!(c.which(68., 99.), Some(("open", 0)));
             f.targets = rows
                 .iter()
                 .map(|(s, t)| Target {
@@ -353,8 +361,8 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 .collect();
         }
         f.canvas = Some(c);
-        let first = f.at(LPARAM(68 + (80 << 16))).unwrap();
-        let second = f.at(LPARAM(68 + (118 << 16))).unwrap();
+        let first = f.at(LPARAM(68 + (99 << 16))).unwrap();
+        let second = f.at(LPARAM(68 + (157 << 16))).unwrap();
         let Click::Open(ref target) = second else {
             panic!()
         };

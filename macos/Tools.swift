@@ -283,104 +283,176 @@ struct ActivitiesView: View {
     @State private var saving = false
     @State private var clearing = false
 
-    private var matching: [Activity] {
-        workspace.activities.filter { !$0.isTest && $0.matches(search, filter: filter) }
+    @State private var composing = false
+    @State private var category = 0
+    @State private var regular = false
+
+    private var records: [HistoryEntry] {
+        let pending = Array(workspace.executing.values) + workspace.batch
+        let runs = TestRun.collect(workspace.activities, pending: pending)
+        let other = workspace.activities.filter { !$0.isTest }
+        return (runs.map(HistoryEntry.run) + other.map(HistoryEntry.event)).sorted { $0.date > $1.date }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("任务记录").font(.largeTitle.bold())
-                    #if LAYOUT_TEST
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text("任务记录").font(.system(size: 26, weight: .bold)).frame(height: 35)
+                #if LAYOUT_TEST
                     .background(LayoutProbe(name: "activities-title"))
-                    #endif
-                Spacer()
-                Button("会话总览") { workspace.selection = "sessions" }.help("查看 CLI 和桌面版的对话")
-                MoreActions(title: "任务记录操作") {
-                    Button("导出诊断…", action: diagnostics)
-                    Button("清空记录…", role: .destructive) { clearing = true }.disabled(workspace.activities.isEmpty)
-                }
+                #endif
+            Spacer()
+            Button("导出诊断", systemImage: "square.and.arrow.down", action: diagnostics).buttonStyle(DockButton())
+            MoreActions(title: "任务记录操作") {
+                Button("会话总览") { workspace.selection = "sessions" }
+                Button("清空记录…", role: .destructive) { clearing = true }.disabled(workspace.activities.isEmpty)
             }
-            Toggle("在这台 Mac 上保留最近的账号任务回复", isOn: Binding(
-                get: { workspace.rememberReplies }, set: { _ in saving = true }
-            )).confirmationDialog(workspace.rememberReplies ? "关闭保存并删除已存档的回复？" : "在本机保存任务回复？",
-                                  isPresented: $saving, titleVisibility: .visible) {
+            Button("新建任务", systemImage: "plus") { composing = true }
+                .buttonStyle(DockButton(kind: .main, width: 116)).disabled(workspace.library.isEmpty)
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Label(workspace.rememberReplies ? "任务回复仅保存在本机" : "任务回复仅保留到退出", systemImage: "lock")
+                .foregroundStyle(DockInk.muted)
+            Button("保存设置") { saving = true }
+            Spacer()
+            Button("查看会话正文  ›") { workspace.selection = "sessions" }
+        }.font(.system(size: 12)).buttonStyle(.plain).foregroundStyle(DockInk.blue)
+            .confirmationDialog(
+                workspace.rememberReplies ? "关闭保存并删除已存档的回复？" : "在本机保存任务回复？",
+                isPresented: $saving, titleVisibility: .visible
+            ) {
                 Button(workspace.rememberReplies ? "关闭并删除" : "允许保存") {
                     workspace.setHistory(!workspace.rememberReplies)
                 }
             } message: {
                 Text("账号测智等任务的名称、时间、模型和回复会以明文保存在本机，最多 100 条、4 MB。关闭后删除存档，仅保留本次运行的记录。终端与桌面对话不会写入这里。")
             }
-            HStack {
-                Picker("任务分区", selection: $workspace.showTests) {
-                    Text("测智批次").tag(true)
-                    Text("其他记录").tag(false)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                TextField("搜索账号、任务或回复", text: $search).textFieldStyle(.roundedBorder)
-                Picker("记录类型", selection: $filter) {
-                    Text("全部记录").tag(0)
-                    Text("有回复").tag(1)
-                    Text("失败").tag(2)
-                }.labelsHidden().fixedSize()
-            }
-            let queue = workspace.batch.filter { ($0.action == "test") == workspace.showTests }
-            if !queue.isEmpty {
-                Button("取消此页排队的 \(queue.count) 个任务") { for task in queue { workspace.cancel(task.id) } }
-            }
-            if workspace.showTests {
-                let tasks = Array(workspace.executing.values) + workspace.batch
-                let runs = TestRun.collect(workspace.activities, pending: tasks).filter { run in
-                    run.events.contains { $0.matches(search, filter: filter) } ||
-                    (filter == 0 && run.pending.contains { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) })
+    }
+
+    var body: some View {
+        let rows = records
+        let matching = rows.filter { $0.matches(search, filter, category) }
+        let queue = workspace.batch.filter { $0.action != "test" }
+        let running = workspace.records.filter {
+            workspace.jobs[$0.id] != nil && workspace.executing[$0.id]?.action != "test"
+        }
+        let allowed = (filter == 0 || filter == 1) && category != 1
+        let queued = queue.filter { allowed && (search.isEmpty || $0.label.localizedCaseInsensitiveContains(search)) }
+        let working = running.filter { allowed && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) }
+        let tabs = (0..<4).map { index in
+            let count = rows.filter {
+                SharedCore.taskMatches(index, active: $0.active, failed: $0.failed, replied: $0.replied)
+            }.count
+            let live =
+                SharedCore.taskMatches(index, active: true, failed: false, replied: false)
+                ? queue.count + running.count : 0
+            return "\(SharedCore.workbenchLabel(3,index))  \(count+live)"
+        }
+        VStack(alignment: .leading, spacing: 20) {
+            header
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    DockTabs(names: tabs, index: $filter); Spacer(); controls.frame(width: 422)
                 }
-                if runs.isEmpty { empty }
-                else {
-                    List(runs) { run in
-                        RunSummary(workspace: workspace, run: run, search: search, filter: filter)
-                    }.listStyle(.inset).scrollContentBackground(.hidden)
+                VStack {
+                    DockTabs(names: tabs, index: $filter); controls
                 }
-            } else {
-                let working = workspace.records.filter { workspace.jobs[$0.id] != nil && workspace.executing[$0.id]?.action != "test" }
-                RefreshSummary(workspace: workspace)
-                List {
-                    ForEach(queue) { task in
-                        HStack {
-                            Image(systemName: "clock")
-                            Text(task.label).lineLimit(1)
-                            Spacer()
-                            Text(task.action == "account" ? "等待刷新" : "等待唤醒").foregroundStyle(.secondary)
-                            Button("取消") { workspace.cancel(task.id) }
-                        }.padding(.vertical, 5)
-                    }
-                    ForEach(working) { item in
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text(item.name)
-                            Spacer()
-                            Text(workspace.jobs[item.id] ?? "")
-                            if workspace.jobs[item.id] != "使用重置卡" {
-                                Button("取消") { workspace.cancel(item.id) }
+            }.background(alignment: .bottom) { DockInk.line.frame(height: 1) }
+            if !workspace.batch.isEmpty {
+                Button("取消排队中的 \(workspace.batch.count) 项") { workspace.cancelQueue() }
+            }
+            RefreshSummary(workspace: workspace)
+            VStack(spacing: 0) {
+                if regular { TaskColumns() }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(queued) { task in
+                            HStack {
+                                Image(systemName: "clock"); Text(task.label); Spacer(); Text("排队中")
+                                Button("取消") { workspace.cancel(task.id) }
+                            }.padding(.horizontal, 20).frame(height: 52)
+                            Divider()
+                        }
+                        ForEach(working) { item in
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text(item.name)
+                                Spacer()
+                                Text(workspace.jobs[item.id] ?? "")
+                                if workspace.jobs[item.id] != "使用重置卡" { Button("取消") { workspace.cancel(item.id) } }
+                            }.padding(.horizontal, 20).frame(height: 52)
+                            Divider()
+                        }
+                        ForEach(matching) { entry in
+                            switch entry {
+                            case .run(let run):
+                                RunSummary(
+                                    workspace: workspace, run: run, search: search,
+                                    filter: filter == 3 ? 1 : (filter == 2 ? 2 : 0), table: regular
+                                )
+                                .padding(.horizontal, 16).padding(.vertical, 4)
+                            case .event(let event):
+                                if regular {
+                                    TaskColumns(event: event) { workspace.report = event }
+                                } else {
+                                    TaskResultRow(workspace: workspace, event: event).padding(.horizontal, 16)
+                                }
                             }
+                            Divider().padding(.horizontal, 16)
                         }
                     }
-                    ForEach(matching) { event in TaskResultRow(workspace: workspace, event: event) }
-                }.listStyle(.inset).scrollContentBackground(.hidden)
-                    .overlay { if matching.isEmpty && working.isEmpty && queue.isEmpty { empty } }
-            }
-        }.padding(24)
-        .onChange(of: workspace.showTests) { search = ""; filter = 0 }
+                }.overlay {
+                    if matching.isEmpty && queued.isEmpty && working.isEmpty {
+                        if !search.isEmpty || filter != 0 || category != 0 {
+                            ContentUnavailableView { Label("没有匹配的记录",systemImage:"magnifyingglass") } actions:{
+                                Button("清除筛选"){search="";filter=0;category=0}
+                            }
+                        } else {
+                            ContentUnavailableView("还没有操作记录",systemImage:"clock.arrow.circlepath",
+                                description:Text("启动实例、恢复会话或执行账号任务后，结果会显示在这里。"))
+                        }
+                    }
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
+            footer
+        }.onGeometryChange(for: Bool.self) {
+            $0.size.width >= 820
+        } action: {
+            regular = $0
+        }
+        .pageInset()
+        .onChange(of: workspace.showTests) {
+            search = ""; filter = 0; category = 0
+        }
+        .sheet(isPresented: $composing) {
+            TaskComposer(
+                workspace: workspace, items: workspace.library.filter { !$0.options.archived }, chooseAccounts: true)
+        }
         .confirmationDialog("清空任务记录和本机存档？", isPresented: $clearing, titleVisibility: .visible) {
             Button("清空记录", role: .destructive) { workspace.clearHistory() }
         }
     }
 
-    @ViewBuilder private var empty: some View {
-        if !search.isEmpty || filter != 0 {
-            ContentUnavailableView { Label("没有匹配的记录", systemImage: "magnifyingglass") } actions: { Button("清除筛选") { search = ""; filter = 0 } }
-        } else {
-            ContentUnavailableView(workspace.showTests ? "还没有测智批次" : "还没有操作记录",
-                systemImage: workspace.showTests ? "chart.bar.doc.horizontal" : "clock.arrow.circlepath",
-                description: Text(workspace.showTests ? "在账号库勾选账号，打开批量任务并选择测智。" : "启动客户端、恢复会话或执行账号任务后，操作结果会显示在这里。"))
+    private var controls: some View {
+        HStack(spacing: 10) {
+            Picker("记录类型", selection: $category) {
+                Text("全部类型").tag(0)
+                Text("测智批次").tag(1)
+                Text("其他记录").tag(2)
+            }.labelsHidden().frame(width: 115)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(DockInk.muted)
+                TextField("搜索账号、实例、任务或回复", text: $search).textFieldStyle(.plain)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.horizontal, 10).frame(height: 35).dockPanel(8)
         }
     }
 
@@ -411,77 +483,5 @@ struct ActivitiesView: View {
             Journal.shared.add("diagnostics", "failed", error: error.localizedDescription)
             workspace.error = error.localizedDescription
         }
-    }
-}
-
-struct MenuLabel: View {
-    @ObservedObject var workspace: Workspace
-    @AppStorage("menuWeek") private var menuWeek = false
-    @AppStorage("menuAllInstances") private var menuAll = true
-    var body: some View {
-        let id = workspace.current?.id ?? workspace.active.first(where: { $0.pid != nil })?.id ?? workspace.active.first?.id ?? ""
-        let totals = workspace.sessionBadge
-        let bound = workspace.menuInstances
-        if menuAll && !bound.isEmpty {
-            let names = bound.prefix(3).map { item in
-                let label = String(item.name.prefix(8))
-                let limits = workspace.quotaInfo(item)?.limits
-                return label + " " + percent(limits?.short) + (menuWeek ? "/" + percent(limits?.week) : "")
-            }
-            let extra = bound.count > 3 ? "  +\(bound.count - 3)" : ""
-            Text(names.joined(separator: "  ·  ") + extra + (totals.isEmpty ? "" : " · " + totals))
-        } else if let limits = workspace.accounts[id]?.limits {
-            let quota = menuWeek ? "5h \(percent(limits.short)) · 周 \(percent(limits.week))" : "5h \(percent(limits.short))"
-            Text(totals.isEmpty ? quota : quota + " · " + totals)
-        } else if !totals.isEmpty {
-            Text(totals)
-        } else {
-            Image(systemName: "rectangle.stack").accessibilityLabel("CodexDock")
-        }
-    }
-}
-
-struct DockMenu: View {
-    @ObservedObject var workspace: Workspace
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("显示工作台") { show() }
-        Button("实例总览") { workspace.selection = "overview"; show() }
-        Button("账号库") { workspace.selection = "library"; show() }
-        Button("会话恢复") { workspace.selection = "recovery"; show() }
-        Button("会话总览") { workspace.selection = "sessions"; show() }
-        if workspace.menuTracking {
-            Button("刷新会话状态") { workspace.refreshMenuSessions(force: true) }
-                .disabled(workspace.state?.cli == nil || !workspace.active.contains { $0.pid != nil })
-        }
-        Button("刷新全部额度") { workspace.enqueue(workspace.refreshTargets) }
-            .disabled(workspace.refreshTargets.isEmpty || workspace.state?.cli == nil)
-        Divider()
-        ForEach(workspace.active) { item in
-            Menu(workspace.menuText(item, week: true)) {
-                if let bound = workspace.related(item) { Text("已绑定 · " + bound.name) }
-                if let counts = workspace.counts(for: item) {
-                    Text("待处理 \(counts.waiting)    进行中 \(counts.running)    \(counts.date.formatted(date: .omitted, time: .shortened))")
-                }
-                Button("查看账号与额度") { workspace.selection = item.id; workspace.detailTab = 0; show() }
-                Button("查看会话") { workspace.selection = item.id; workspace.detailTab = 1; show() }
-                Button(item.pid == nil ? "启动桌面版" : "定位窗口") {
-                    workspace.openDesktop(item)
-                }.disabled(workspace.state?.desktop == nil || workspace.busy || workspace.launching.contains(item.id))
-                Button("打开 CLI") { workspace.run(["terminal", item.id]) }
-                    .disabled(workspace.state?.cli == nil || workspace.busy)
-                Button("刷新额度") { workspace.enqueue([item]) }
-                    .disabled(!item.hasLogin || workspace.occupied(item) || workspace.state?.cli == nil)
-            }
-        }
-        Divider()
-        SettingsLink { Text("设置…") }
-        Button("退出 CodexDock") { NSApp.terminate(nil) }.keyboardShortcut("q")
-    }
-
-    private func show() {
-        openWindow(id: "workspace")
-        NSApp.activate()
     }
 }

@@ -42,7 +42,7 @@ impl Source {
             birth: u.birth,
         })
     }
-    fn matches(&self, u: &Unit) -> bool {
+    pub(super) fn matches(&self, u: &Unit) -> bool {
         self.number == u.number
             && self.id == u.profile.id
             && Some(self.account.as_str()) == u.bound()

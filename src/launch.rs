@@ -618,6 +618,43 @@ fn desktop_inventory(data: &Path, tracked: Option<u32>) -> Result<Inventory> {
     })
 }
 
+/// Open an interactive terminal without replacing the tracked desktop PID.
+/// The task must use this instance's current binding and the current route.
+pub(crate) async fn terminal(
+    unit: &Unit,
+    account: &Account,
+    root: &Path,
+    cli: &Path,
+    route: Option<Route>,
+) -> Result<()> {
+    ensure!(
+        account.active()
+            && unit.bound() == Some(account.id.as_str())
+            && unit.home(root) == account.home(root),
+        "请核对当前账号和实例目录"
+    );
+    ensure!(unit.proxy == route.as_ref().map(|r| r.id), "实例代理已更改");
+    let dir = unit.project_dir(root);
+    if unit.profile.working_dir.is_none() {
+        std::fs::create_dir_all(&dir)?;
+    }
+    ensure!(dir.is_dir(), "项目目录不存在，请先编辑实例");
+    crate::transfer::checked_login(account, root)?;
+    let lease = Lease::open_for(route, Some(unit.number)).await?;
+    let mut command = clean_command(cli, &unit.home(root), &dir, lease.endpoint());
+    let child = command
+        .creation_flags(CREATE_NEW_CONSOLE.0)
+        .spawn()
+        .context("无法启动 Codex CLI")?;
+    lease
+        .attach(Started {
+            pid: child.id(),
+            birth: birth(HANDLE(child.as_raw_handle()))?,
+        })
+        .await?;
+    Ok(())
+}
+
 pub async fn start(
     u: &Unit,
     a: &Account,

@@ -40,7 +40,7 @@ struct SessionsOverview: View {
         let visible = rows.filter { ids.contains($0.instance.id) && $0.matches(search, status: status, hidden: hidden) }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("会话总览").font(.largeTitle.bold())
+                Text("会话总览").font(.system(size: 26, weight: .bold)).frame(height: 35)
                     #if LAYOUT_TEST
                     .background(LayoutProbe(name: "sessions-title"))
                     #endif
@@ -100,7 +100,7 @@ struct SessionsOverview: View {
                 List(visible) { entry in row(entry) }.listStyle(.inset)
             }
         }
-        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .pageInset()
         .task(id: request) { if let request { await scan(request) } }
         .onDisappear { stop() }
         .onChange(of: hidden) { search = "" }

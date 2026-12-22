@@ -902,129 +902,295 @@ pub(super) fn wake(
     bottom + 18.
 }
 
-fn trend(c: &Canvas, a: &Account, x: f32, y: f32, ink: u32) {
-    let today = Local::now().date_naive();
-    let week: Vec<_> = (0..7)
-        .rev()
-        .map(|d| {
-            a.daily
-                .get(&(today - chrono::Duration::days(d)).to_string())
-                .copied()
-        })
-        .collect();
+use crate::app::workbench::Workbench;
+use codexdock_core::workbench::{
+    usage_report, usage_share, usage_visible, UsageReport, Week, SCOPES,
+};
+
+fn trend(c: &Canvas, week: &Week, x: f32, y: f32, ink: u32) {
     let max = week.iter().flatten().copied().max().unwrap_or(1).max(1);
     let mut prev = None;
     for (day, value) in week.iter().enumerate() {
         if let Some(value) = value {
-            let px = x + day as f32 * 26.;
-            let py = y + 30. - 30. * (*value as f32 / max as f32);
+            let px = x + day as f32 * 18.;
+            let py = y + 18. - 18. * (*value as f32 / max as f32);
             if let Some((ox, oy)) = prev {
                 c.line(ox, oy, px, py, ink, 1.6);
             }
-            c.dot(px, py, 2.5, ink);
+            c.dot(px, py, 2., ink);
             prev = Some((px, py));
         } else {
-            prev = None
+            prev = None;
         }
     }
 }
 
-pub(super) fn usage(c: &mut Canvas, m: &Model, top: f32, week: bool) -> f32 {
-    c.t(28., top + 23., 280., "用量统计", 22, INK, true);
-    c.fill(Rect(961., top + 19., 131., 37.), LINE, 10.);
-    for (i, txt) in ["今天", "近 7 天"].into_iter().enumerate() {
-        let r = Rect(964. + 62. * i as f32, top + 22., 62., 31.);
-        let chosen = (i == 1) == week;
-        if chosen {
-            c.fill(r, PAPER, 8.);
-        }
-        c.center(r, txt, 13, if chosen { INK } else { SUB }, chosen);
-        c.hit(r, ("week", i));
-    }
-    let mut ids: Vec<_> = m
-        .units
-        .iter()
-        .enumerate()
-        .filter_map(|(i, _)| m.account(i))
-        .collect();
-    ids.extend((0..m.accounts.len()).filter(|&k| m.owner(k).is_none()));
-    let days = if week { 7 } else { 1 };
-    let total = m
-        .accounts
-        .iter()
-        .filter_map(|a| a.total(days))
-        .reduce(u64::saturating_add);
-    let y = top + 74.;
-    let h = 79. + ids.len().max(1) as f32 * 85.;
-    c.panel(Rect(28., y, 1064., h));
-    c.t(51., y + 19., 300., "按当前实例与账号统计", 14, INK, true);
-    c.t(590., y + 19., 158., "近 7 天趋势", 12, SUB, false);
-    c.right(
-        756.,
-        y + 19.,
-        312.,
-        &format!("已返回合计 {} Tokens", tokens(total)),
+fn summary(c: &Canvas, report: &UsageReport, Rect(x, y, w, h): Rect) {
+    use chrono::Datelike;
+    c.panel(Rect(x, y, w, h));
+    let divider = x + w * 0.26;
+    c.t(x + 22., y + 19., 170., "已返回合计", 14, SUB, true);
+    c.heading(
+        Rect(x + 22., y + 54., w * 0.26 - 28., 44.),
+        &tokens(report.total),
+        34,
+        INK,
+    );
+    c.t(x + 22., y + 101., 120., "Tokens", 14, SUB, true);
+    let returned = report.rows.iter().filter(|r| r.1.is_some()).count();
+    let missing = report.rows.len() - returned;
+    c.t(
+        x + 22.,
+        y + 145.,
+        w * 0.26 - 32.,
+        &format!("{returned} 个有数据  ·  {missing} 个未返回"),
         12,
         SUB,
         false,
     );
-    if ids.is_empty() {
-        empty(c, y + 90., "账号通过验证后，刷新即可查看用量。");
-    }
-    for (j, k) in ids.into_iter().enumerate() {
-        let yy = y + 62. + 85. * j as f32;
-        if yy + 85. < crate::frame::HEIGHT || yy > c.height {
-            continue;
+    c.fill(Rect(divider, y + 23., 1., h - 46.), LINE, 0.);
+    c.t(divider + 25., y + 20., 180., "近 7 天用量", 14, INK, true);
+    c.right(x + w - 175., y + 20., 154., "单位  Tokens", 12, SUB, false);
+    let peak = report
+        .trend
+        .iter()
+        .flatten()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let weekday = Local::now().weekday().num_days_from_monday() as usize;
+    let col = (x + w - divider - 32.) / 7.;
+    for (j, n) in report.trend.iter().enumerate() {
+        let px = divider + 16. + col * (j as f32 + 0.5);
+        let height = 78. * n.unwrap_or(0) as f32 / peak as f32;
+        let ink = if j == 6 { BLUE } else { SUB };
+        if height > 0. {
+            c.fill(
+                Rect(px - col * 0.26, y + 151. - height, col * 0.52, height),
+                if j == 6 { BLUE } else { 0xcbd9ff },
+                5.,
+            );
         }
-        let a = &m.accounts[k];
-        c.fill(Rect(50., yy, 1018., 1.), LINE, 0.);
-        let ink = if let Some(i) = m.owner(k) {
-            let u = &m.units[i];
-            mark(c, 50., yy + 23., u.number, 40.);
-            c.t(106., yy + 17., 415., &u.profile.name, 13, INK, true);
-            TONES[tone(u.number)]
+        c.center(
+            Rect(px - col / 2., y + 125. - height, col, 22.),
+            &tokens(*n),
+            12,
+            ink,
+            true,
+        );
+        let label = if j == 6 {
+            "今天"
         } else {
-            c.fill(Rect(50., yy + 23., 40., 40.), LIGHT, 11.);
-            c.glyph("user", 60., yy + 33., 20., BLUE);
-            c.t(
-                106.,
-                yy + 17.,
-                415.,
-                &format!("备用 · {}", name(a)),
-                13,
-                INK,
-                true,
-            );
-            BLUE
+            ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][(weekday + 1 + j) % 7]
         };
-        c.t(106., yy + 40., 407., &a.contact.email, 12, SUB, false);
-        trend(c, a, 590., yy + 27., ink);
-        c.t(766., yy + 18., 132., &tokens(a.total(days)), 19, INK, true);
-        c.t(766., yy + 40., 132., "Tokens", 12, SUB, false);
-        if a.can_verify() {
-            c.tile(
-                Rect(922., yy + 25., 36., 35.),
-                "refresh",
-                ("refreshOne", k),
-                false,
-            );
-        }
-        c.action(
-            Rect(967., yy + 25., 103., 35.),
-            "chart",
-            "用量详情",
-            ("usageDetail", k),
+        c.center(
+            Rect(px - col / 2., y + 157., col, 23.),
+            label,
+            12,
+            SUB,
             false,
         );
     }
+}
+
+pub(super) fn account_usage(c: &mut Canvas, m: &Model, i: usize, k: usize, full: bool) {
+    let (x, y) = box_head(c, 760., 510., "用量统计");
+    if m.units.get(i).is_none() || m.account(i) != Some(k) {
+        c.t(
+            x + 24.,
+            y + 86.,
+            690.,
+            "账号绑定已变化，请重新打开。",
+            14,
+            SUB,
+            false,
+        );
+        return;
+    }
+    let a = &m.accounts[k];
+    let days = workspace::observations(a);
+    let report = usage_report(&[days], full);
     c.t(
-        48.,
-        y + h + 10.,
-        1024.,
-        "用量归属账号，切换实例不会转移历史用量。未返回的数据以“—”标注。",
+        x + 24.,
+        y + 82.,
+        200.,
+        &m.units[i].profile.name,
+        14,
+        INK,
+        true,
+    );
+    c.t(x + 225., y + 82., 480., &a.contact.email, 14, SUB, false);
+    for (j, label) in ["今天", "近 7 天"].iter().enumerate() {
+        workspace::tab(
+            c,
+            Rect(x + 24. + j as f32 * 90., y + 118., 69., 43.),
+            label,
+            full == (j == 1),
+            ("accountWeek", j),
+        );
+    }
+    summary(c, &report, Rect(x + 24., y + 181., 712., 195.));
+    c.t(
+        x + 24.,
+        y + 395.,
+        706.,
+        "仅显示当前绑定账号的用量。切换账号不会转移历史用量。",
+        13,
+        SUB,
+        false,
+    );
+    c.button(Rect(x + 630., y + 449., 105., 36.), "完成", ("back", 0), 1);
+}
+
+pub(super) fn usage(c: &mut Canvas, m: &Model, ui: &Workbench, top: f32, week: bool) -> f32 {
+    let Rect(x, _, w, _) = workspace::body(c, ui, top);
+    let right = x + w;
+    c.heading(Rect(x, top + 13., 300., 35.), "用量统计", 26, INK);
+    c.action(
+        Rect(right - 116., top + 13., 116., 35.),
+        "refresh",
+        "刷新额度",
+        ("refresh", 0),
+        false,
+    );
+    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+    for (i, label) in ["今天", "近 7 天"].into_iter().enumerate() {
+        workspace::tab(
+            c,
+            Rect(
+                x + 56. * i as f32,
+                top + 69.,
+                if i == 0 { 29. } else { 57. },
+                46.,
+            ),
+            label,
+            week == (i == 1),
+            ("week", i),
+        );
+    }
+    let scope = Rect(right - 166., top + 74., 166., 35.);
+    c.button(
+        scope,
+        &format!("{}    ﹀", SCOPES[ui.usage_filter]),
+        ("usageFilter", 0),
+        0,
+    );
+    let ids: Vec<_> = (0..m.accounts.len())
+        .filter(|k| usage_visible(ui.usage_filter, m.owner(*k).is_some()))
+        .collect();
+    let weeks: Vec<_> = ids
+        .iter()
+        .map(|&k| workspace::observations(&m.accounts[k]))
+        .collect();
+    let report = usage_report(&weeks, week);
+    summary(c, &report, Rect(x, top + 139., w, 195.));
+    let mut y = top + 354.;
+    c.panel(Rect(x, y, w, 42. + ids.len().max(1) as f32 * 42.));
+    for (dx, label) in [
+        (20., "账号"),
+        (268., "当前实例"),
+        (460., "近 7 天趋势"),
+        (
+            632.,
+            if week {
+                "近 7 天用量 ↓"
+            } else {
+                "今日用量 ↓"
+            },
+        ),
+        (w - 208., "占比"),
+    ] {
+        c.t(x + dx, y + 8., 145., label, 12, SUB, true);
+    }
+    y += 42.;
+    if ids.is_empty() {
+        c.center(Rect(x, y, w, 42.), "当前范围内没有账号", 13, SUB, false);
+        y += 42.;
+    }
+    for &(index, amount) in &report.rows {
+        let k = ids[index];
+        let a = &m.accounts[k];
+        if y + 42. > crate::frame::HEIGHT && y < c.height {
+            c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
+            let row = Rect(x + 1., y + 1., w - 2., 40.);
+            if c.over(row) {
+                c.fill(row, LIGHT, 4.);
+            }
+            c.hit(row, ("usageDetail", k));
+            c.t(x + 20., y + 8., 232., &a.contact.email, 13, INK, true);
+            let ink = if let Some(i) = m.owner(k) {
+                let u = &m.units[i];
+                workspace::number(c, Rect(x + 268., y + 11., 20., 20.), u.number);
+                c.t(x + 297., y + 8., 148., &u.profile.name, 13, INK, false);
+                TONES[tone(u.number)]
+            } else {
+                c.t(
+                    x + 268.,
+                    y + 8.,
+                    162.,
+                    if a.can_verify() {
+                        "备用"
+                    } else {
+                        "待授权"
+                    },
+                    13,
+                    SUB,
+                    false,
+                );
+                BLUE
+            };
+            if weeks[index].iter().any(Option::is_some) {
+                trend(c, &weeks[index], x + 460., y + 12., ink);
+            } else {
+                c.t(x + 460., y + 8., 110., "—", 13, SUB, false);
+            }
+            c.t(x + 632., y + 8., 120., &tokens(amount), 14, INK, true);
+            let share = amount.map_or(-1, |v| usage_share(v, report.total.unwrap_or_default()));
+            if share >= 0 {
+                c.fill(Rect(right - 208., y + 20., 72., 4.), LINE, 2.);
+                c.fill(
+                    Rect(right - 208., y + 20., 72. * share as f32 / 1000., 4.),
+                    BLUE,
+                    2.,
+                );
+                c.right(
+                    right - 132.,
+                    y + 8.,
+                    66.,
+                    &format!("{:.1}%", share as f32 / 10.),
+                    12,
+                    SUB,
+                    true,
+                );
+            } else {
+                c.t(right - 208., y + 8., 72., "—", 13, SUB, false);
+            }
+            if a.can_verify() {
+                c.tile(
+                    Rect(right - 49., y + 5., 32., 32.),
+                    "refresh",
+                    ("refreshOne", k),
+                    false,
+                );
+            }
+        }
+        y += 42.;
+    }
+    c.t(
+        x,
+        y + 17.,
+        w - 120.,
+        "用量归属账号。切换实例不会转移历史用量，未返回的数据不计入合计。",
         12,
         SUB,
         false,
     );
-    y + h + 54.
+    c.button(
+        Rect(right - 95., y + 11., 95., 34.),
+        "账号库  ›",
+        ("nav", 1),
+        4,
+    );
+    y + 54.
 }

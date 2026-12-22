@@ -139,133 +139,6 @@ struct SkydiveMeter: View {
     }
 }
 
-struct InstanceOverview: View {
-    @ObservedObject var workspace: Workspace
-    let create: () -> Void
-    @State private var search = ""
-    @State private var filter = 0
-    @State private var binding: Instance?
-
-    var body: some View {
-        let all = workspace.active
-        let bound = all.filter { $0.accountId != nil }
-        let visible = all.filter { item in
-            let name = workspace.related(item)?.name ?? ""
-            let mail = workspace.quotaInfo(item)?.email ?? workspace.related(item)?.email ?? ""
-            guard search.isEmpty || [item.name, name, mail].contains(where: { $0.localizedCaseInsensitiveContains(search) })
-                else { return false }
-            switch filter {
-            case 1: return item.pid != nil
-            case 2: return item.accountId == nil
-            case 3: return workspace.quotaInfo(item)?.limits?.low == true
-            default: return true
-            }
-        }
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("实例总览").font(.largeTitle.bold())
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "overview-title"))
-                    #endif
-                Text("\(all.count)").foregroundStyle(.secondary)
-                Spacer()
-                Button("刷新额度", systemImage: "arrow.clockwise") {
-                    workspace.enqueue(all.filter { $0.hasLogin && !$0.options.archived })
-                }.disabled(workspace.state?.cli == nil || !all.contains(where: \.hasLogin))
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "overview-refresh"))
-                    #endif
-                Button("新建实例", action: create).buttonStyle(.borderedProminent)
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "overview-create"))
-                    #endif
-            }
-            if all.isEmpty {
-                ContentUnavailableView("还没有实例", systemImage: "rectangle.stack",
-                    description: Text("新建项目环境后，可以从账号库绑定账号。"))
-            } else {
-                HStack(spacing: 18) {
-                    OverviewMetric(title: "运行中", icon: "macwindow", value: all.filter { $0.pid != nil }.count,
-                                   total: all.count, color: .green)
-                    Divider()
-                    OverviewMetric(title: "已绑定", icon: "link", value: bound.count, total: all.count, color: .accentColor)
-                    Divider()
-                    let low = all.filter { workspace.quotaInfo($0)?.limits?.low == true }.count
-                    OverviewMetric(title: "额度偏低", icon: "gauge.with.dots.needle.0percent", value: low,
-                                   total: all.count, color: low > 0 ? .orange : .secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.vertical, 12)
-                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
-                HStack {
-                    TextField("搜索实例或绑定的账号", text: $search).textFieldStyle(.roundedBorder)
-                    Picker("筛选实例", selection: $filter) {
-                        Text("全部").tag(0)
-                        Text("运行中").tag(1)
-                        Text("未绑定").tag(2)
-                        Text("低额度").tag(3)
-                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
-                RefreshSummary(workspace: workspace)
-                if visible.isEmpty {
-                    ContentUnavailableView("没有匹配的实例", systemImage: "magnifyingglass")
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(visible) { item in row(item) }
-                        }
-                    }
-                }
-            }
-        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .sheet(item: $binding) { BindingSheet(workspace: workspace, unit: $0) }
-    }
-
-    private func row(_ item: Instance) -> some View {
-        let info = workspace.quotaInfo(item)
-        let linked = workspace.related(item)
-        let status = workspace.quotaStatus(item)
-        return GroupBox {
-            VStack(spacing: 10) {
-                HStack(spacing: 14) {
-                    Button { workspace.selection = item.id } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                            Text(info?.email ?? linked?.email ?? linked?.name ?? (item.hasLogin ? "登录待核对" : "未绑定账号"))
-                                .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                                .help(info?.email ?? linked?.name ?? "")
-                            HStack(spacing: 5) {
-                                Circle().fill(item.pid == nil ? Color.secondary : Color.green).frame(width: 7, height: 7)
-                                Text(workspace.desktopStatus(item)).help(workspace.desktopHint(item))
-                                if !status.isEmpty && status != "未绑定" { Text("· " + status).lineLimit(1) }
-                            }.font(.callout)
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("查看实例详情")
-                    if let limits = info?.limits { QuotaPair(limits: limits, skydive: info?.skydive) }
-                }
-                Divider()
-                HStack(spacing: 8) {
-                    Button(item.pid == nil ? "启动桌面版" : "定位窗口") { workspace.openDesktop(item) }
-                        .disabled(workspace.state?.desktop == nil || workspace.launching.contains(item.id))
-                    Button(item.accountId == nil ? "选择账号" : "切换账号") { binding = item }
-                        .disabled(!workspace.readyForSwitch(item))
-                    if item.hasLogin {
-                        Button("恢复会话") { workspace.recoveryID = item.id; workspace.selection = "recovery" }
-                    }
-                    Spacer(minLength: 0)
-                    if item.pid != nil { DesktopControls(workspace: workspace, item: item) }
-                }.disabled(workspace.busy)
-                if let operation = workspace.desktopProgress[item.id] {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(operation.rawValue).font(.callout)
-                        Spacer()
-                    }
-                }
-            }.padding(8)
-        }
-    }
-}
-
 extension Limits {
     var low: Bool { SharedCore.depleted(self, rule: SwitchRule(short: 10, week: 10)) }
 }
@@ -278,7 +151,7 @@ struct RecoveryHub: View {
         let item = choices.first { $0.id == workspace.recoveryID } ?? choices.first { $0.hasLogin } ?? choices.first
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("会话恢复").font(.largeTitle.bold())
+                Text("会话恢复").font(.system(size: 26, weight: .bold)).frame(height: 35)
                     #if LAYOUT_TEST
                     .background(LayoutProbe(name: "restore-title"))
                     #endif
@@ -321,7 +194,7 @@ struct RecoveryHub: View {
                 ContentUnavailableView("没有可恢复的实例", systemImage: "bubble.left.and.bubble.right",
                     description: Text("请先新建实例或从侧栏恢复已归档的实例。"))
             }
-        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.pageInset()
         .onAppear { automatic = workspace.recoveryID == nil }
         .onDisappear { workspace.recoveryID = nil }
     }

@@ -12,16 +12,18 @@ use windows::{
     },
 };
 
-pub const BG: u32 = 0xf4f6fa;
+// Preserve fixed contrast on solid accent buttons and illustrated headers.
+pub const FIXED: u32 = 0x01000000;
+pub const BG: u32 = 0xfafbfd;
 pub const PAPER: u32 = 0xffffff;
-pub const INK: u32 = 0x19233a;
-pub const SUB: u32 = 0x5d687c;
-pub const LINE: u32 = 0xe3e7ee;
-pub const BLUE: u32 = 0x2c58dc;
-pub const LIGHT: u32 = 0xedf3ff;
+pub const INK: u32 = 0x192337;
+pub const SUB: u32 = 0x60718c;
+pub const LINE: u32 = 0xdde4ef;
+pub const BLUE: u32 = 0x2e53d6;
+pub const LIGHT: u32 = 0xe7efff;
 pub const GREEN: u32 = 0x168164;
 pub const RED: u32 = 0xcc443e;
-pub const TONES: [u32; 3] = [0x0b8b84, 0x7865d7, 0xdf813a];
+pub const TONES: [u32; 3] = [0x087f78, 0x6952c4, 0xb56233];
 pub const PALES: [u32; 3] = [0xddf5f1, 0xeeeaff, 0xffefd9];
 pub const WIDTH: f32 = 1120.;
 pub fn tone(n: i32) -> usize {
@@ -58,6 +60,7 @@ pub struct Canvas {
     factory: ID2D1Factory,
     art: art::Artwork,
     dpi_scale: f32,
+    pub dark: bool,
     pub pressed: Option<Action>,
     render: ID2D1RenderTarget,
     write: IDWriteFactory,
@@ -90,6 +93,7 @@ impl Canvas {
                 art: art::Artwork::new(&factory, &render)?,
                 dpi_scale: (windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) as f32 / 96.).max(1.),
                 pressed: None,
+                dark: false,
                 factory,
                 write,
                 render,
@@ -109,7 +113,7 @@ impl Canvas {
         self.dpi_scale = scale.max(1.);
     }
     pub fn resize(&mut self, w: u32, h: u32) -> Result<()> {
-        self.resize_for(w, h, WIDTH, 620.)
+        self.resize_for(w, h, 1280., 680.)
     }
     pub fn resize_for(&mut self, w: u32, h: u32, width: f32, height: f32) -> Result<()> {
         if w == 0 || h == 0 {
@@ -119,7 +123,8 @@ impl Canvas {
             .min(h as f32 / height)
             .min(self.dpi_scale);
         self.height = h as f32 / self.scale;
-        self.left = ((w as f32 / self.scale - width) * 0.5).max(0.);
+        self.left =
+            ((w as f32 / self.scale - if width == 1280. { WIDTH } else { width }) * 0.5).max(0.);
         unsafe {
             self.render
                 .SetTransform(&windows::Foundation::Numerics::Matrix3x2 {
@@ -142,17 +147,84 @@ impl Canvas {
         }
         Ok(())
     }
+    pub fn system_dark() -> bool {
+        unsafe {
+            !windows::Win32::UI::Shell::SHRegGetBoolUSValueW(
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                false,
+                true,
+            )
+            .as_bool()
+        }
+    }
+    fn themed(&self, c: u32) -> u32 {
+        if !self.dark {
+            return c;
+        }
+        match c {
+            BG => 0x101721,
+            0xf3f6fa => 0x141d2b,
+            PAPER => 0x1c2636,
+            LINE | 0xd9dfe9 => 0x344155,
+            0x35435d => 0xd2dced,
+            INK => 0xeff3fb,
+            SUB => 0xa6b6cf,
+            BLUE | 0x2853d8 => 0x85aaff,
+            LIGHT | 0xd4e1ff | 0xdce8ff => 0x253959,
+            0xccdaff | 0xcbd9ff => 0x3e557e,
+            GREEN | 0x087f78 => 0x40ccb2,
+            0x6952c4 => 0xad99ff,
+            0xb56233 | 0xa65312 => 0xffac6a,
+            0xddf5f1 => 0x193f40,
+            0xeeeaff => 0x352f58,
+            0xffefd9 | 0xfff1dd => 0x503522,
+            0xffdedf | 0xffeeee | 0xfbd8db => 0x4f2c39,
+            RED => 0xff8590,
+            _ => c,
+        }
+    }
     fn pen(&self, c: u32, alpha: f32) -> &ID2D1SolidColorBrush {
         unsafe {
-            self.brush.SetColor(&color(c, alpha));
+            self.brush.SetColor(&color(self.themed(c), alpha));
         }
         &self.brush
+    }
+    // Embedded workbench tools keep their native drawing coordinates.
+    // Transform pointer input and registered targets with the same matrix.
+    pub fn in_panel(&mut self, x: f32, width: f32, draw: impl FnOnce(&mut Self) -> f32) -> f32 {
+        let sx = width / WIDTH;
+        let first = self.hits.len();
+        let mouse = self.mouse;
+        self.mouse.0 = (mouse.0 - x) / sx;
+        let transform = |scale, offset| windows::Foundation::Numerics::Matrix3x2 {
+            M11: scale,
+            M22: 1.,
+            M31: offset,
+            ..Default::default()
+        };
+        unsafe {
+            self.render.SetTransform(&transform(sx, self.left + x));
+        }
+        let margin = self.left;
+        self.left = 0.;
+        let bottom = draw(self);
+        self.left = margin;
+        unsafe {
+            self.render.SetTransform(&transform(1., self.left));
+        }
+        self.mouse = mouse;
+        for (r, _) in &mut self.hits[first..] {
+            r.0 = x + r.0 * sx;
+            r.2 *= sx;
+        }
+        bottom
     }
     pub fn start(&mut self) {
         self.hits.clear();
         unsafe {
             self.render.BeginDraw();
-            self.render.Clear(Some(&color(BG, 1.)))
+            self.render.Clear(Some(&color(self.themed(BG), 1.)))
         }
     }
     pub fn finish(&self) -> Result<()> {
@@ -345,6 +417,9 @@ impl Canvas {
     pub fn right(&self, x: f32, y: f32, w: f32, s: &str, z: u32, c: u32, b: bool) {
         self.text(Rect(x, y, w, 26.), s, z, c, b, 2)
     }
+    pub fn heading(&self, r: Rect, s: &str, z: u32, ink: u32) {
+        self.text(r, s, z, ink, true, 0)
+    }
     pub fn center(&self, r: Rect, s: &str, z: u32, c: u32, b: bool) {
         self.text(r, s, z, c, b, 1)
     }
@@ -368,7 +443,11 @@ impl Canvas {
         self.hit(r, a);
         let hover = self.over(r);
         let (bg, fg, edge) = match style {
-            1 => (if hover { 0x1846c4 } else { BLUE }, PAPER, BLUE),
+            1 => (
+                if hover { 0x1846c4 } else { BLUE | FIXED },
+                PAPER | FIXED,
+                BLUE | FIXED,
+            ),
             2 => (if hover { 0xffdedf } else { 0xffeeee }, RED, 0xfbd8db),
             3 => (if hover { 0xdce8ff } else { LIGHT }, BLUE, LIGHT),
             4 => (
@@ -393,7 +472,12 @@ impl Canvas {
 }
 #[cfg(test)]
 impl Canvas {
-    pub unsafe fn bind_test_dc(&mut self, dc: windows::Win32::Graphics::Gdi::HDC) -> Result<()> {
+    pub unsafe fn bind_test_dc(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        width: i32,
+        height: i32,
+    ) -> Result<()> {
         use windows::Win32::{
             Foundation::RECT, Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         };
@@ -413,11 +497,21 @@ impl Canvas {
             &RECT {
                 left: 0,
                 top: 0,
-                right: 1120,
-                bottom: 768,
+                right: width,
+                bottom: height,
             },
         )?;
         self.render = target.cast()?;
+        self.scale = 1.;
+        self.height = height as f32;
+        self.left = ((width as f32 - WIDTH) / 2.).max(0.);
+        self.render
+            .SetTransform(&windows::Foundation::Numerics::Matrix3x2 {
+                M11: 1.,
+                M22: 1.,
+                M31: self.left,
+                ..Default::default()
+            });
         self.art = art::Artwork::new(&self.factory, &self.render)?;
         self.brush = self.render.CreateSolidColorBrush(&color(INK, 1.), None)?;
         Ok(())

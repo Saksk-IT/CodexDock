@@ -178,3 +178,63 @@ extension SharedCore {
         Int(cd_next_failure(UInt32(clamping: previous)))
     }
 }
+
+extension SharedCore {
+    static func workbenchLabel(_ group: UInt8, _ index: Int) -> String {
+        label(cd_workbench_label(group, UInt(index)))
+    }
+
+    static func matches(_ filter: Int, _ running: Bool, _ low: Bool, _ fields: String, _ query: String) -> Bool {
+        var value = fields
+        var term = query
+        return value.withUTF8 { a in
+            term.withUTF8 { b in
+                cd_instance_matches(
+                    UInt(filter), running, low, a.baseAddress, UInt(a.count), b.baseAddress, UInt(b.count))
+            }
+        }
+    }
+
+    static func taskMatches(_ filter: Int, active: Bool, failed: Bool, replied: Bool) -> Bool {
+        cd_task_matches(UInt(clamping: filter), active, failed, replied)
+    }
+    static func usageShare(_ tokens: Int?, total: Int) -> Double? {
+        guard let tokens, tokens >= 0, total > 0 else { return nil }
+        let value = cd_usage_share(UInt64(tokens), UInt64(total))
+        return value < 0 ? nil : Double(value) / 10
+    }
+    static func usageVisible(_ scope: Int, bound: Bool) -> Bool {
+        cd_usage_visible(UInt(clamping: scope), bound)
+    }
+
+    static func week(_ days: [UsageDay]?) -> [Int?]? {
+        guard let days, !days.isEmpty else { return nil }
+        var result = [Int?](repeating: nil, count: 7)
+        for day in days where day.tokens >= 0 {
+            var date = day.date
+            let slot = date.withUTF8 { Int(cd_week_slot($0.baseAddress, UInt($0.count))) }
+            if result.indices.contains(slot) { result[slot] = day.tokens }
+        }
+        return result.contains { $0 != nil } ? result : nil
+    }
+
+    struct UsageReport {
+        var total: Int?
+        var trend: [Int?]?
+        var rows: [(index: Int, amount: Int?)] = []
+    }
+
+    static func usageReport(_ weeks: [[Int?]?], fullWeek: Bool) -> UsageReport {
+        guard !weeks.isEmpty else { return UsageReport() }
+        let data = weeks.flatMap { week in (0..<7).map { Int64(week?[$0] ?? -1) } }
+        var out = [Int64](repeating: -1, count: 8 + 2 * weeks.count)
+        guard cd_usage_report(data, UInt(weeks.count), fullWeek, &out) else { return UsageReport() }
+        func amount(_ v: Int64) -> Int? { v < 0 ? nil : Int(v) }
+        let chart = out[1...7].map(amount)
+        return UsageReport(
+            total: amount(out[0]), trend: chart.contains { $0 != nil } ? chart : nil,
+            rows: weeks.indices.map {
+                (Int(out[8 + 2 * $0]), amount(out[9 + 2 * $0]))
+            })
+    }
+}

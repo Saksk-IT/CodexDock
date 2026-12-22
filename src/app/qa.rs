@@ -309,11 +309,56 @@ impl App {
             will_reset: Some(true),
         });
         let refresh = ("refreshOne", 2);
-        for (page, cards, name) in [
-            (0, true, "skydive-workspace"),
-            (1, true, "skydive-cards"),
-            (1, false, "skydive-list"),
+        self.go(0);
+        snapshot(self, "skydive-workspace");
+        self.click_visible(("detail", 0));
+        assert_eq!(self.data.account(0), Some(2));
+        snapshot(self, "detail-quota");
+        for action in [
+            ("edit", 2),
+            ("unitMenu", 0),
+            ("pick", 0),
+            ("editUnit", 0),
+            ("unitClient", 0),
+            ("unitFolders", 0),
+            ("usageDetail", 2),
         ] {
+            self.click_visible(action);
+            assert!(self.form.is_some() || self.popup.is_some(), "{action:?}");
+            if action.0 == "edit" {
+                assert_eq!(self.form.as_ref().unwrap().key, action);
+            } else if action.0 == "usageDetail" {
+                assert!(matches!(self.popup, Some(Popup::AccountUsage(0, 2, true))));
+                snapshot(self, "detail-usage");
+                self.click_visible(("accountWeek", 0));
+                assert!(matches!(self.popup, Some(Popup::AccountUsage(0, 2, false))));
+            }
+            assert_eq!(
+                (self.page, self.scope, self.ui.tab),
+                (workbench::DETAIL, Some(0), 0)
+            );
+            self.dismiss();
+            self.draw().unwrap();
+        }
+        assert!(self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, k)| *k == ("refreshUnit", 0)));
+        for tab in [1, 3, 2, 0] {
+            self.click_visible(("detailTab", tab));
+            snapshot(self, &format!("instance-tab-{tab}"));
+            assert_eq!(
+                (self.page, self.scope, self.ui.tab),
+                (workbench::DETAIL, Some(0), tab)
+            );
+        }
+        self.click_visible(("unitMenu", 0));
+        snapshot(self, "instance-menu");
+        self.click_visible(("detailProxy", 0));
+        assert_eq!(self.ui.tab, 3);
+        assert_eq!(self.scope, Some(0));
+        for (page, cards, name) in [(1, true, "skydive-cards"), (1, false, "skydive-list")] {
             self.go(page);
             self.cards_view = cards;
             snapshot(self, name);
@@ -325,9 +370,6 @@ impl App {
                     self.canvas.which(r.0 + r.2 / 2., r.1 + r.3 / 2.),
                     Some(refresh)
                 );
-                if page == 0 {
-                    assert!(r.0 < WIDTH / 3.);
-                }
             } else {
                 assert!(button(refresh).is_none());
             }
@@ -440,7 +482,7 @@ impl App {
         self.data.accounts[2].quota = None;
         self.data.accounts[2].updated = 0;
         snapshot(self, "library-reset-states");
-        self.click_visible(("riskList", 0));
+        self.click_visible(("quality", 1));
         assert_eq!(self.visible_accounts(), [5]);
         self.click_visible(("quality", 0));
         assert_eq!(self.visible_accounts().len(), accounts.len());

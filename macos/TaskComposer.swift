@@ -3,6 +3,8 @@ import SwiftUI
 struct TaskComposer: View {
     @ObservedObject var workspace: Workspace
     let items: [Instance]
+    var chooseAccounts = false
+    @State private var selection = Set<String>()
     @Environment(\.dismiss) private var dismiss
     @State private var mode = 0
     @State private var model = ""
@@ -10,7 +12,9 @@ struct TaskComposer: View {
     @State private var prompt = SharedCore.defaultPrompt
     @State private var confirming = false
 
-    private var ready: [Instance] {
+    private var ready: [Instance] { available.filter { !chooseAccounts || selection.contains($0.id) } }
+
+    private var available: [Instance] {
         items.filter { item in
             guard !item.options.archived, workspace.jobs[item.id] == nil,
                   !workspace.batch.contains(where: { $0.id == item.id }),
@@ -59,8 +63,13 @@ struct TaskComposer: View {
             Text("可发送 \(ready.count) 个，跳过 \(items.count - ready.count) 个").font(.headline)
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(ready) { item in
+                    ForEach(available) { item in
                         HStack {
+                            if chooseAccounts {
+                                Toggle(item.name,isOn:Binding(get:{selection.contains(item.id)},set:{ selected in
+                                    if selected {selection.insert(item.id)} else {selection.remove(item.id)}
+                                })).toggleStyle(.checkbox).labelsHidden()
+                            }
                             Text(item.name).lineLimit(1)
                             Spacer()
                             Text(workspace.accounts[item.id]?.email ?? "").foregroundStyle(.secondary).lineLimit(1)
