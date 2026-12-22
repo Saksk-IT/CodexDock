@@ -200,7 +200,7 @@ struct SessionsOverview: View {
                 }.padding(.top, 24)
             }
             Spacer(minLength: 8)
-            footer(selected.count)
+            footer(selected.count).padding(.bottom, 9)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .pageInset()

@@ -116,7 +116,7 @@ struct SessionTable<Actions: View>: View {
             .background { if selected { LayoutProbe(name: "session-selected-" + session.id) } }
             #endif
             .overlay(alignment: .top) { DockInk.line.frame(height: 1) }
-            .padding(.horizontal, margin).background(selected ? DockInk.tint.opacity(0.6) : .clear)
+            .padding(.horizontal, margin).background { if selected { DockInk.tint.opacity(0.6) } }
             #if LAYOUT_TEST
             .background(LayoutProbe(name: (local ? "recent-row-" : "sessions-row-") + session.id))
             #endif

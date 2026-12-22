@@ -256,7 +256,8 @@ struct RecoveryInstanceRow: View {
                 Text(item.name).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(item.name)
                     .frame(minWidth: width > 850 ? (expanded ? 74 : 99) : 40, alignment: .leading)
                 if width > 570 {
-                    RecoveryBadge(rule?.options.mode.badgeTitle ?? "已关闭", active: rule?.options.mode.sends == true)
+                    RecoveryBadge(rule?.options.mode.badgeTitle ?? "已关闭", active: rule?.options.mode.sends == true, secondary: true)
+                        .padding(.trailing, expanded && width > 920 ? 42 : 0)
                 }
                 if width > 845 {
                     let source = independent ? "独立规则" : "跟随全局"

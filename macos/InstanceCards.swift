@@ -16,7 +16,8 @@ extension Workspace {
                 let (name, mail, short, week, sky, minutes, hours, trend) = row
                 let id = "tour-\(i)", email = mail + ".studio@example.com"
                 let sample = Instance(id: id, name: name, project: "web-client", home: "", workdir: "web-client",
-                                      pid: i == 2 ? nil : Int32(100 + i), options: Options(), hasLogin: true, email: email)
+                                      pid: i == 2 ? nil : Int32(100 + i), options: Options(), hasLogin: true,
+                                      accountId: step == 4 ? "tour-account-\(i)" : nil, email: email)
                 items.append(sample)
                 let quota = Limits(short: Double(short), week: Double(week),
                                    shortReset: minutes == 0 ? nil : now + Double(minutes * 60),
@@ -34,16 +35,25 @@ extension Workspace {
         }
         demo.state = Snapshot(instances: items, desktop: nil, desktopError: nil, cli: nil, cliError: nil, models: [], efforts: [])
         if step == 4 {
+            // Build an in-memory batch only. The tutorial never enqueues work.
+            let run = UUID()
             demo.activities = [
-                Activity(name: "自定义 · 3 个账号", title: "账号测智", message: "已生成 SVG", reply: "示例回复"),
-                Activity(name: "alex.studio@example.com", title: "提前唤醒", message: "已完成"),
+                Activity(name: "lin.studio@example.com", title: "账号测智", message: "已生成 SVG", reply: "示例回复",
+                         runID: run, ordinal: 0, total: 3, accountID: items[0].accountId),
+                Activity(name: "remy.studio@example.com", title: "账号测智", message: "已生成 SVG", reply: "示例回复",
+                         runID: run, ordinal: 1, total: 3, accountID: items[1].accountId),
                 Activity(name: "evan.studio@example.com", title: "刷新额度", message: "登录已失效", failed: true),
                 Activity(name: "前端开发 · 3 个项目", title: "会话恢复", message: "3 个项目"),
                 Activity(name: "noah.studio@example.com", title: "账号授权", message: "身份已核对"),
-                Activity(name: "jo.studio@example.com", title: "提前唤醒", message: "已完成"),
+                Activity(name: "jo.studio@example.com", title: "提前唤醒", message: "已收到回复", reply: "示例回复"),
                 Activity(name: "接口服务", title: "启动实例", message: "已打开桌面版"),
-                Activity(name: "前端开发", title: "账号测智", message: "发送前已取消", wasCancelled: true)
+                Activity(name: "前端开发", title: "账号测智", message: "发送前已取消", details: "鹈鹕测试", wasCancelled: true)
             ]
+            let task = QueuedTask(id: items[2].id, action: "test", parameters: ["prompt": "示例任务"],
+                                  runID: run, ordinal: 2, total: 3, label: "mika.studio@example.com", accountID: items[2].accountId)
+            demo.executing = [task.id: task]
+            demo.jobs = [task.id: "账号测智"]
+            demo.batch = [QueuedTask(id: "tour-queued", action: "wake", parameters: [:], label: "alex.studio@example.com")]
             for i in demo.activities.indices { demo.activities[i].date = Date(timeIntervalSince1970: now - Double(i * 83)) }
             demo.selection = "activities"
         } else if step == 3 { demo.selection = items.first?.id }

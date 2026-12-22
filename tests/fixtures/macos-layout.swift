@@ -1471,13 +1471,48 @@ enum LayoutTest {
         }
         try await click(settingsTabs, dx: 12)
         try await captureCompact(view, "preferences")
-        let originalActivities = workspace.activities
-        workspace.activities = Workspace.tourExample(step: 4).activities
-        workspace.selection = "activities"
-        try await Task.sleep(for: .milliseconds(350))
-        try capture(view, page: "activities-eight")
-        try await captureCompact(view, "activities")
-        workspace.activities = originalActivities
+        do {
+            let saved = (workspace.activities, workspace.jobs, workspace.batch, workspace.executing)
+            defer {
+                (workspace.activities, workspace.jobs, workspace.batch, workspace.executing) = saved
+            }
+            let example = Workspace.tourExample(step: 4)
+            guard var waiting = example.executing.values.first, let queued = example.batch.first else {
+                throw LaunchError(message: "缺少测试批次")
+            }
+            var events = example.activities
+            events[0].accountID = units[0].accountId
+            events[1].accountID = units[1].accountId
+            waiting.accountID = units[2].accountId
+            events.swapAt(0, 1)
+            workspace.activities = events
+            workspace.jobs = example.jobs
+            workspace.executing = [waiting.id: waiting]
+            workspace.batch = [queued]
+            workspace.selection = "activities"
+            try await Task.sleep(for: .milliseconds(470))
+            let members = (0..<3).compactMap { frames["task-member-\($0)"] }
+            let queueKey = "task-live-" + queued.label
+            guard let disclosure = frames["task-disclosure-" + waiting.runID.uuidString],
+                  let queue = frames[queueKey], members.count == 3,
+                  members.enumerated().allSatisfy({ index, member in
+                    abs(member.height - 42) < 1 && abs(member.minY - disclosure.maxY - 42 * CGFloat(index)) < 1
+                  }), abs(queue.minY - members[2].maxY) < 1 else {
+                throw LaunchError(message: "任务批次的行高、顺序或队列位置不正确 \(members)")
+            }
+            try capture(view, page: "activities-eight")
+            try await click(view, dx: disclosure.midX, top: disclosure.midY)
+            guard let collapsed = frames[queueKey], abs(collapsed.minY - disclosure.maxY) < 1 else {
+                throw LaunchError(message: "任务批次无法收起")
+            }
+            try await click(view, dx: disclosure.midX, top: disclosure.midY)
+            guard frames[queueKey] == queue, workspace.batch.count == 1,
+                  workspace.executing[waiting.id]?.runID == waiting.runID else {
+                throw LaunchError(message: "展开任务批次改变了排队或执行中的任务")
+            }
+            try await captureCompact(view, "activities")
+            print("PASS task batch reply order, pending account, collapse and expand")
+        }
         print("PASS native account wall, list switch and four settings tabs")
         let titles = ["修复购物车数量更新", "补充下单流程测试", "检查接口兼容性", "修正日报汇总",
                       "核对退款逻辑", "检查请求超时策略", "导出回归测试报告", "整理组件文档"]

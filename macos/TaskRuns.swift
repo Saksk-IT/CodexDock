@@ -158,7 +158,7 @@ private struct TaskTitle: View {
         case "账号测智": return ("flask", DockInk.palette[1])
         case "唤醒", "提前唤醒": return ("alarm", DockInk.orange)
         case "刷新额度": return ("arrow.triangle.2.circlepath", DockInk.blue)
-        case "账号绑定", "切换账号", "浏览器授权": return ("key", DockInk.palette[1])
+        case "账号授权", "账号绑定", "切换账号", "浏览器授权": return ("key", DockInk.blue)
         case "恢复会话", "会话恢复": return ("arrow.counterclockwise", DockInk.palette[0])
         case "启动 CLI", "终端登录", "终端退出登录": return ("terminal", DockInk.palette[0])
         default: return ("desktopcomputer", DockInk.palette[0])
@@ -168,7 +168,7 @@ private struct TaskTitle: View {
         HStack(spacing: 10) {
             Image(systemName: icon.0).foregroundStyle(icon.1).frame(width: 27, height: 27)
                 .background(icon.1.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-            Text(name).fontWeight(.semibold)
+            Text(name == "唤醒" ? "提前唤醒" : name).fontWeight(.semibold)
         }.foregroundStyle(DockInk.ink)
     }
 }
@@ -185,42 +185,218 @@ private struct TaskStatus: View {
     }
 }
 
+// Keep task rows, batch headers and individual replies on the same six column edges.
+// Only the account column flexes when the sidebar changes width.
+private struct TaskLine<Title: View, Result: View, Status: View, Action: View>: View {
+    let subject: String
+    let time: String
+    var height: CGFloat = 49
+    var heading = false
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let result: () -> Result
+    @ViewBuilder let status: () -> Status
+    @ViewBuilder let action: () -> Action
+
+    var body: some View {
+        HStack(spacing: 0) {
+            title().frame(width: 210, alignment: .leading)
+            Text(subject).truncationMode(.middle).padding(.trailing, 12)
+                .frame(maxWidth: .infinity, alignment: .leading).help(subject)
+            result().padding(.trailing, 8).frame(width: 177, alignment: .leading)
+            status().frame(width: 118, alignment: .leading)
+            Text(time).monospacedDigit().foregroundStyle(DockInk.muted).frame(width: 100, alignment: .leading)
+            action().buttonStyle(.plain).frame(width: 109, alignment: .leading)
+        }
+        .frame(height: height).lineLimit(1)
+        .font(.system(size: heading ? 12 : 13, weight: heading ? .medium : .regular))
+        .foregroundStyle(heading ? DockInk.muted : DockInk.text)
+        .overlay(alignment: .bottom) {
+            if height != 42 || heading {
+                DockInk.line.frame(height: 1).padding(.horizontal, heading ? 0 : 16)
+            }
+        }
+    }
+}
+
+private func taskTime(_ date: Date) -> String {
+    date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
+}
+
+private struct ActivityStatus: View {
+    let event: Activity
+
+    var body: some View {
+        if event.wasCancelled == true {
+            TaskStatus(title: "已取消", symbol: "minus.circle", tint: DockInk.muted)
+        } else if event.failed {
+            TaskStatus(title: "失败", symbol: "xmark.circle", tint: .red)
+        } else {
+            TaskStatus(title: "已完成", symbol: "checkmark.circle", tint: DockInk.green)
+        }
+    }
+}
+
 struct TaskColumns: View {
     var event: Activity?
     var open: () -> Void = {}
+
     var body: some View {
-        HStack(spacing: 12) {
-            if let event {
-                TaskTitle(name: event.title).padding(.leading, 20).frame(width: 160, alignment: .leading)
-                Text(event.name).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(
-                    event.name)
-                Text(event.message).frame(width: 166, alignment: .leading)
-                    .foregroundStyle(event.failed ? Color.red : DockInk.muted).help(event.message)
-                if event.wasCancelled == true {
-                    TaskStatus(title: "已取消", symbol: "minus.circle", tint: DockInk.muted)
-                } else if event.failed {
-                    TaskStatus(title: "失败", symbol: "xmark.circle", tint: .red)
-                } else {
-                    TaskStatus(title: "已完成", symbol: "checkmark.circle", tint: DockInk.green)
-                }
-                Text(event.date.formatted(.dateTime.hour().minute().second())).monospacedDigit().frame(width: 86)
-                    .foregroundStyle(DockInk.muted)
+        if let event {
+            TaskLine(subject: event.name, time: taskTime(event.date)) {
+                TaskTitle(name: event.title).padding(.leading, 43)
+            } result: {
+                Text(event.message).foregroundStyle(event.failed ? Color.red : DockInk.muted).help(event.message)
+            } status: {
+                ActivityStatus(event: event)
+            } action: {
                 Button(event.reply != nil ? "查看回复" : event.failed ? "查看原因" : "查看详情", action: open)
-                    .buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 76)
-            } else {
-                Text("任务").padding(.leading, 20).frame(width: 160, alignment: .leading)
-                Text("账号 / 实例").frame(maxWidth: .infinity, alignment: .leading)
-                Text("结果与进度").frame(width: 166, alignment: .leading)
-                Text("状态").frame(width: 94, alignment: .leading)
-                Text("时间  ↓").frame(width: 86)
-                Text("操作").frame(width: 76)
+                    .foregroundStyle(DockInk.blue)
             }
-        }.padding(.horizontal, 24).lineLimit(1).frame(height: event == nil ? 42 : 52)
-            .font(.system(size: event == nil ? 12 : 13, weight: .medium))
-            .foregroundStyle(event == nil ? DockInk.muted : DockInk.text)
-            .background(event == nil ? DockInk.rail : Color.clear)
+        } else {
+            TaskLine(subject: "账号 / 实例", time: "时间  ↓", height: 42, heading: true) {
+                Text("任务").padding(.leading, 46)
+            } result: {
+                Text("结果与进度")
+            } status: {
+                Text("状态")
+            } action: {
+                Text("操作")
+            }.background(DockInk.rail)
+        }
     }
 }
+
+struct LiveTaskRow: View {
+    let title: String
+    let subject: String
+    let running: Bool
+    let cancel: (() -> Void)?
+    @State private var showQueue = false
+
+    var body: some View {
+        TaskLine(subject: subject, time: "—") {
+            TaskTitle(name: title).padding(.leading, 43)
+        } result: {
+            Text(running ? "正在执行" : "等待可用通道").foregroundStyle(DockInk.muted)
+        } status: {
+            TaskStatus(title: running ? "执行中" : "排队中", symbol: running ? "arrow.triangle.2.circlepath" : "clock",
+                       tint: running ? DockInk.blue : DockInk.muted)
+        } action: {
+            if let cancel {
+                if running {
+                    Button("取消任务", action: cancel).foregroundStyle(DockInk.muted)
+                } else {
+                    Button("查看队列") { showQueue = true }.foregroundStyle(DockInk.blue)
+                        .popover(isPresented: $showQueue) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(title).font(.headline)
+                                Text(subject).lineLimit(1).truncationMode(.middle).help(subject)
+                                HStack {
+                                    Text("等待可用通道").foregroundStyle(DockInk.muted)
+                                    Spacer()
+                                    Button("取消任务") { showQueue = false; cancel() }
+                                }
+                            }.padding(16).frame(width: 280)
+                        }
+                }
+            }
+        }
+        #if LAYOUT_TEST
+        .background(LayoutProbe(name: "task-live-" + subject))
+        #endif
+    }
+}
+
+// A result may arrive before a lower-numbered account. Keep its original slot
+// while the batch is running, and never infer the owner from a duplicate name.
+private enum RunMember: Identifiable {
+    case reply(Activity)
+    case waiting(QueuedTask)
+
+    var id: String {
+        switch self {
+        case .reply(let event): return event.id.uuidString
+        case .waiting(let task): return task.id
+        }
+    }
+    var ordinal: Int {
+        switch self {
+        case .reply(let event): return event.ordinal ?? 0
+        case .waiting(let task): return task.ordinal
+        }
+    }
+    var account: String? {
+        switch self {
+        case .reply(let event): return event.accountID
+        case .waiting(let task): return task.accountID
+        }
+    }
+}
+
+private struct RunMemberRow: View {
+    @ObservedObject var workspace: Workspace
+    let member: RunMember
+    let last: Bool
+
+    private var identity: some View {
+        let owner = member.account.flatMap { id in workspace.active.first { $0.accountId == id } }
+        return HStack(spacing: 0) {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 0))
+                path.addLine(to: CGPoint(x: 0, y: last ? 21 : 42))
+                path.move(to: CGPoint(x: 0, y: 21))
+                path.addLine(to: CGPoint(x: 17, y: 21))
+            }.stroke(DockInk.blue.opacity(0.2), lineWidth: 1).frame(width: 28, height: 42)
+            Text(String(format: "%02d", member.ordinal + 1)).font(.system(size: 12))
+                .foregroundStyle(DockInk.muted).frame(width: 33, alignment: .leading)
+            Text(owner?.name ?? "—").fontWeight(.medium).truncationMode(.middle).padding(.trailing, 8)
+                .help(owner.map { "当前绑定实例 · " + $0.name } ?? "没有对应的绑定实例")
+        }.padding(.leading, 58)
+    }
+
+    var body: some View {
+        Group {
+            switch member {
+            case .reply(let event):
+                TaskLine(subject: event.name, time: taskTime(event.date), height: 42) {
+                    identity
+                } result: {
+                    Text(event.message).foregroundStyle(event.failed ? Color.red : DockInk.muted).help(event.message)
+                } status: {
+                    ActivityStatus(event: event)
+                } action: {
+                    Button(event.reply != nil ? "查看回复" : event.failed ? "查看原因" : "查看详情") {
+                        workspace.report = event
+                    }.foregroundStyle(DockInk.blue)
+                }
+            case .waiting(let task):
+                let running = workspace.executing[task.id]?.runID == task.runID
+                TaskLine(subject: task.label, time: "—", height: 42) {
+                    identity
+                } result: {
+                    Text(running ? "正在等待回复" : "等待可用通道").foregroundStyle(DockInk.muted)
+                } status: {
+                    TaskStatus(title: running ? "执行中" : "排队中", symbol: running ? "arrow.triangle.2.circlepath" : "clock",
+                               tint: running ? DockInk.blue : DockInk.muted)
+                } action: {
+                    Button("取消任务") {
+                        guard workspace.executing[task.id]?.runID == task.runID ||
+                                workspace.batch.contains(where: { $0.id == task.id && $0.runID == task.runID }) else { return }
+                        workspace.cancel(task.id)
+                    }.foregroundStyle(DockInk.muted)
+                }
+            }
+        }
+        .background { DockInk.rail.opacity(0.78) }
+        .overlay(alignment: .bottom) {
+            if last { DockInk.line.frame(height: 1).padding(.horizontal, 16) }
+        }
+        #if LAYOUT_TEST
+        .background(LayoutProbe(name: "task-member-\(member.ordinal)"))
+        #endif
+    }
+}
+
 
 struct RunSummary: View {
     @ObservedObject var workspace: Workspace
@@ -235,95 +411,130 @@ struct RunSummary: View {
         run.events.filter { $0.matches(search, filter: filter) }.sorted { ($0.ordinal ?? 0) < ($1.ordinal ?? 0) }
     }
 
+    private var subject: String {
+        let kind = run.pending.first.map { $0.parameters["prompt"] == nil ? "鹈鹕测试" : "自定义" }
+            ?? run.events.compactMap(\.details).first?.components(separatedBy: " · ").last
+        let label = kind == "自定义测智" ? "自定义" : kind
+        if let label, !label.isEmpty { return "\(label)  ·  \(run.total) 个账号" }
+        return run.total == 1 ? (run.events.first?.name ?? "1 个账号") : "\(run.total) 个账号"
+    }
+
+    @ViewBuilder private var state: some View {
+        if run.active {
+            TaskStatus(title: "执行中", symbol: "arrow.triangle.2.circlepath", tint: DockInk.blue)
+        } else if run.failed > 0 {
+            TaskStatus(title: run.total == 1 ? "失败" : "失败 \(run.failed)", symbol: "xmark.circle", tint: .red)
+        } else if run.cancelled > 0 {
+            TaskStatus(title: run.total == 1 ? "已取消" : "取消 \(run.cancelled)", symbol: "minus.circle", tint: DockInk.muted)
+        } else {
+            TaskStatus(title: "已完成", symbol: "checkmark.circle", tint: DockInk.green)
+        }
+    }
+
+    private func compare() {
+        Journal.shared.add("batch-summary", "open", batch: run.id)
+        comparing = true
+    }
+
+    private func tableRows(_ matches: [Activity], _ tasks: [QueuedTask]) -> some View {
+        let members = (matches.map(RunMember.reply) + (filter == 0 ? tasks.map(RunMember.waiting) : []))
+            .sorted { $0.ordinal < $1.ordinal }
+        return VStack(spacing: 0) {
+            TaskLine(subject: subject, time: run.events.first.map { taskTime($0.date) } ?? "—") {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 0) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11)).foregroundStyle(DockInk.blue).frame(width: 43)
+                        TaskTitle(name: "账号测智")
+                    }.frame(height: 49).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起测智批次" : "展开测智批次")
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "task-disclosure-" + run.id.uuidString))
+                    #endif
+            } result: {
+                HStack(spacing: 14) {
+                    if run.total == 1, let event = run.events.first {
+                        Text(event.message).help(event.message)
+                    } else {
+                        Text("\(run.replies) / \(run.total) 已回复")
+                    }
+                    if run.active {
+                        MeterLine(value: Double(run.events.count) * 100 / Double(max(1, run.total)), tone: DockInk.blue, height: 5)
+                            .frame(width: 62)
+                    }
+                }.foregroundStyle(DockInk.muted)
+            } status: {
+                state
+            } action: {
+                Button(run.total == 1 && run.replies == 0 ? "查看详情" : "汇总查看", action: compare)
+                    .foregroundStyle(DockInk.blue).disabled(run.events.isEmpty)
+            }.background { if expanded { DockInk.tint.opacity(0.6) } }
+            if expanded {
+                ForEach(members) { member in
+                    RunMemberRow(workspace: workspace, member: member, last: member.id == members.last?.id)
+                }
+            }
+        }
+    }
+
     var body: some View {
         let matches = results
         let tasks = run.pending.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) }
         if !matches.isEmpty || (filter == 0 && !tasks.isEmpty) {
-            DisclosureGroup(isExpanded: $expanded) {
-                if filter == 0 {
-                    ForEach(tasks) { task in
-                        HStack {
-                            Text(task.label).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Text(workspace.jobs[task.id] == nil ? "排队中" : "测智中").foregroundStyle(.secondary)
-                            Button("取消") { workspace.cancel(task.id) }
-                        }
-                    }
-                }
-                ForEach(matches) { event in
-                    TaskResultRow(workspace: workspace, event: event, grouped: true)
-                }
-            } label: {
+            Group {
                 if table {
-                    HStack(spacing: 12) {
-                        TaskTitle(name: "账号测智").frame(width: 152, alignment: .leading)
-                        Text(
-                            run.total == 1
-                                ? (run.events.first?.name ?? run.pending.first?.label ?? "") : "\(run.total) 个账号"
-                        )
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        HStack {
-                            Text("\(run.events.count) / \(run.total) 已返回")
-                            if run.active {
-                                MeterLine(value: Double(run.events.count) * 100 / Double(max(1, run.total)), tone: DockInk.blue, height: 5)
-                                    .frame(width: 48)
-                            }
-                        }.frame(width: 166, alignment: .leading).foregroundStyle(DockInk.muted)
-                        if run.active {
-                            TaskStatus(title: "执行中", symbol: "arrow.triangle.2.circlepath", tint: DockInk.blue)
-                        } else if run.failed > 0 {
-                            TaskStatus(title: "失败 \(run.failed)", symbol: "xmark.circle", tint: .red)
-                        } else if run.cancelled > 0 {
-                            TaskStatus(title: "取消 \(run.cancelled)", symbol: "minus.circle", tint: DockInk.muted)
-                        } else {
-                            TaskStatus(title: "已完成", symbol: "checkmark.circle", tint: DockInk.green)
-                        }
-                        Text(run.events.first?.date.formatted(.dateTime.hour().minute().second()) ?? "—")
-                            .monospacedDigit().frame(width: 86).foregroundStyle(DockInk.muted)
-                        Button("汇总查看") {
-                            Journal.shared.add("batch-summary", "open", batch: run.id)
-                            comparing = true
-                        }.buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 76).disabled(
-                            run.events.isEmpty)
-                    }.padding(.trailing, 8).frame(height: 44).lineLimit(1)
+                    tableRows(matches, tasks)
                 } else {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(run.total == 1 ? (run.events.first?.name ?? "账号测智") : "测智 · \(run.total) 个账号")
-                                .font(.headline).lineLimit(1).truncationMode(.middle)
-                            if let date = run.events.last?.date {
-                                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    DisclosureGroup(isExpanded: $expanded) {
+                        if filter == 0 {
+                            ForEach(tasks) { task in
+                                HStack {
+                                    Text(task.label).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text(workspace.jobs[task.id] == nil ? "排队中" : "测智中").foregroundStyle(.secondary)
+                                    Button("取消") { workspace.cancel(task.id) }
+                                }
                             }
                         }
-                        if let model = run.events.first?.details {
-                            Text(model).lineLimit(1).foregroundStyle(.secondary)
+                        ForEach(matches) { event in
+                            TaskResultRow(workspace: workspace, event: event, grouped: true)
                         }
-                        if run.total == 1, let event = matches.first, !expanded {
-                            QualityControls(workspace: workspace, event: event)
-                        } else {
-                            HStack(spacing: 10) {
-                                if run.active {
-                                    ProgressView(value: Double(run.events.count), total: Double(max(1, run.total)))
-                                        .progressViewStyle(.linear).frame(width: 80)
-                                    Text("\(run.events.count)/\(run.total)")
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(run.total == 1 ? (run.events.first?.name ?? "账号测智") : "测智 · \(run.total) 个账号")
+                                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                                    if let date = run.events.last?.date {
+                                        Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary).fixedSize()
+                                    }
                                 }
-                                Label("回复 \(run.replies)", systemImage: "bubble.left")
-                                if run.failed > 0 { Text("失败 \(run.failed)").foregroundStyle(.orange) }
-                                if run.cancelled > 0 { Text("取消 \(run.cancelled)") }
-                                if !run.active && run.events.count < run.total { Text("仅显示保留的记录") }
-                            }.font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                        }
+                                if let model = run.events.first?.details {
+                                    Text(model).lineLimit(1).foregroundStyle(.secondary)
+                                }
+                                if run.total == 1, let event = matches.first, !expanded {
+                                    QualityControls(workspace: workspace, event: event)
+                                } else {
+                                    HStack(spacing: 10) {
+                                        if run.active {
+                                            ProgressView(value: Double(run.events.count), total: Double(max(1, run.total)))
+                                                .progressViewStyle(.linear).frame(width: 80)
+                                            Text("\(run.events.count)/\(run.total)")
+                                        }
+                                        Label("回复 \(run.replies)", systemImage: "bubble.left")
+                                        if run.failed > 0 { Text("失败 \(run.failed)").foregroundStyle(.orange) }
+                                        if run.cancelled > 0 { Text("取消 \(run.cancelled)") }
+                                        if !run.active && run.events.count < run.total { Text("仅显示保留的记录") }
+                                    }.font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button("汇总查看", action: compare).disabled(run.events.isEmpty)
+                        }.padding(.vertical, 8)
                     }
-                    Spacer()
-                    Button("汇总查看") {
-                        Journal.shared.add("batch-summary", "open", batch: run.id)
-                        comparing = true
-                    }.disabled(run.events.isEmpty)
-                }.padding(.vertical, 8)
+                        .padding(.horizontal, 16).padding(.vertical, 4)
                 }
             }
-            .background(table && expanded ? DockInk.tint.opacity(0.42) : Color.clear)
             .onAppear { expanded = run.active || !search.isEmpty || filter != 0 }
             .onChange(of: search) { if !search.isEmpty { expanded = true } }
             .onChange(of: filter) { if filter != 0 { expanded = true } }

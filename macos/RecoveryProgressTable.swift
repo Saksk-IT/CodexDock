@@ -14,9 +14,14 @@ extension RecoveryMode {
 struct RecoveryBadge: View {
     let title: String
     let active: Bool
-    init(_ title: String, active: Bool) { self.title = title; self.active = active }
+    let secondary: Bool
+    init(_ title: String, active: Bool, secondary: Bool = false) {
+        self.title = title
+        self.active = active
+        self.secondary = secondary
+    }
     var body: some View {
-        let reminder = title == RecoveryMode.notify.badgeTitle
+        let reminder = !secondary && title == RecoveryMode.notify.badgeTitle
         Text(title).font(.system(size: 12, weight: .medium))
             .foregroundStyle(active ? DockInk.palette[0] : (reminder ? DockInk.blue : DockInk.muted))
             .padding(.horizontal, 8).frame(height: 22)
@@ -83,8 +88,16 @@ struct RecoveryProgressTable: View {
         return HStack(spacing: 0) {
             Group {
                 if same {
-                    Image(systemName: "arrow.turn.down.right").foregroundStyle(DockInk.line)
-                        .padding(.leading, 6).accessibilityLabel("同一项目")
+                    Path { path in
+                        let end = rowHeight / 2
+                        path.move(to: CGPoint(x: 7, y: 0))
+                        path.addLine(to: CGPoint(x: 7, y: end - 6))
+                        path.addQuadCurve(to: CGPoint(x: 13, y: end), control: CGPoint(x: 7, y: end))
+                        path.addLine(to: CGPoint(x: 23, y: end))
+                    }
+                    .stroke(DockInk.line, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .frame(width: 25, height: rowHeight)
+                    .accessibilityLabel("同一项目")
                 } else {
                     HStack(spacing: 10) {
                         Image(systemName: "folder").foregroundStyle(DockInk.muted)

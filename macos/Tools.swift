@@ -93,7 +93,8 @@ struct SessionView: View {
                 Button { workspace.detailTab = 2 } label: {
                     HStack { Text("查看恢复进度"); Image(systemName: "chevron.right").font(.caption) }
                 }
-            }.font(.system(size: 12)).buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(height: 42)
+            }.font(.system(size: 13)).buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(height: 42)
+                .padding(.bottom, 17)
         }.contextMenu {
             Button("刷新会话") { Task { await load() } }.disabled(loading)
             Button("手动恢复与筛选…") { manual = true }
@@ -393,12 +394,16 @@ struct ActivitiesView: View {
                     .background(LayoutProbe(name: "activities-title"))
                 #endif
             Spacer()
-            Button("导出诊断", systemImage: "arrow.down.to.line", action: workspace.exportDiagnostics).buttonStyle(DockButton(width: 114))
+            Button("导出诊断", systemImage: "arrow.down.to.line", action: workspace.exportDiagnostics).buttonStyle(DockButton(width: 110))
             MoreActions(title: "任务记录操作") {
+                if !workspace.batch.isEmpty {
+                    Button("取消排队中的 \(workspace.batch.count) 项") { workspace.cancelQueue() }
+                    Divider()
+                }
                 Button("会话总览") { workspace.selection = "sessions" }
                 Button("清空记录…", role: .destructive) { clearing = true }.disabled(workspace.activities.isEmpty)
             }
-            .frame(width: 36, height: 35).dockPanel(8)
+            .frame(width: 38, height: 35).dockPanel(8)
             Button("新建任务", systemImage: "plus") { composing = true }
                 .buttonStyle(DockButton(kind: .main, width: 116)).disabled(workspace.library.isEmpty)
         }
@@ -427,6 +432,7 @@ struct ActivitiesView: View {
     var body: some View {
         let rows = records
         let matching = rows.filter { $0.matches(search, filter, category) }
+        let lastActive = matching.last(where: \.active)?.id
         let queue = workspace.batch.filter { $0.action != "test" }
         let running = workspace.records.filter {
             workspace.jobs[$0.id] != nil && workspace.executing[$0.id]?.action != "test"
@@ -452,32 +458,13 @@ struct ActivitiesView: View {
                 VStack {
                     DockTabs(names: tabs, index: $filter); controls
                 }
-            }.background(alignment: .bottom) { DockInk.line.frame(height: 1) }
-            if !workspace.batch.isEmpty {
-                Button("取消排队中的 \(workspace.batch.count) 项") { workspace.cancelQueue() }
-            }
+            }.background(alignment: .bottom) { DockInk.line.frame(height: 1) }.padding(.bottom, 4)
             RefreshSummary(workspace: workspace)
             VStack(spacing: 0) {
                 if regular { TaskColumns() }
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(queued) { task in
-                            HStack {
-                                Image(systemName: "clock"); Text(task.label); Spacer(); Text("排队中")
-                                Button("取消") { workspace.cancel(task.id) }
-                            }.padding(.horizontal, 20).frame(height: 52)
-                            Divider()
-                        }
-                        ForEach(working) { item in
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Text(item.name)
-                                Spacer()
-                                Text(workspace.jobs[item.id] ?? "")
-                                if workspace.jobs[item.id] != "使用重置卡" { Button("取消") { workspace.cancel(item.id) } }
-                            }.padding(.horizontal, 20).frame(height: 52)
-                            Divider()
-                        }
+                        if lastActive == nil { liveRows(queued, working) }
                         ForEach(matching) { entry in
                             switch entry {
                             case .run(let run):
@@ -485,7 +472,6 @@ struct ActivitiesView: View {
                                     workspace: workspace, run: run, search: search,
                                     filter: filter == 3 ? 1 : (filter == 2 ? 2 : 0), table: regular
                                 )
-                                .padding(.horizontal, 16).padding(.vertical, 4)
                             case .event(let event):
                                 if regular {
                                     TaskColumns(event: event) { workspace.report = event }
@@ -493,7 +479,7 @@ struct ActivitiesView: View {
                                     TaskResultRow(workspace: workspace, event: event).padding(.horizontal, 16)
                                 }
                             }
-                            Divider().padding(.horizontal, 16)
+                            if entry.id == lastActive { liveRows(queued, working) }
                         }
                     }
                 }.overlay {
@@ -509,7 +495,7 @@ struct ActivitiesView: View {
                     }
                 }
             }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
-            footer
+            footer.padding(.bottom, 7)
         }.onGeometryChange(for: Bool.self) {
             $0.size.width >= 820
         } action: {
@@ -528,6 +514,40 @@ struct ActivitiesView: View {
         }
         .confirmationDialog("清空任务记录和本机存档？", isPresented: $clearing, titleVisibility: .visible) {
             Button("清空记录", role: .destructive) { workspace.clearHistory() }
+        }
+    }
+
+    @ViewBuilder
+    private func liveRows(_ queued: [QueuedTask], _ working: [Instance]) -> some View {
+        ForEach(queued) { task in
+            let cancel = {
+                if workspace.batch.contains(where: { $0.id == task.id && $0.runID == task.runID }) {
+                    workspace.cancel(task.id)
+                }
+            }
+            if regular {
+                LiveTaskRow(title: Workspace.taskTitle(task.action), subject: task.label, running: false, cancel: cancel)
+            } else {
+                HStack {
+                    Image(systemName: "clock"); Text(task.label); Spacer(); Text("排队中")
+                    Button("取消", action: cancel)
+                }.padding(.horizontal, 20).frame(height: 52)
+            }
+        }
+        ForEach(working) { item in
+            let title = workspace.jobs[item.id] ?? ""
+            if regular {
+                LiveTaskRow(title: title, subject: item.name, running: true,
+                            cancel: title == "使用重置卡" ? nil : { workspace.cancel(item.id) })
+            } else {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(item.name)
+                    Spacer()
+                    Text(title)
+                    if title != "使用重置卡" { Button("取消") { workspace.cancel(item.id) } }
+                }.padding(.horizontal, 20).frame(height: 52)
+            }
         }
     }
 

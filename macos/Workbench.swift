@@ -112,7 +112,7 @@ struct DockTabs: View {
                 Button {
                     index = i
                 } label: {
-                    Text(names[i]).font(.system(size: 14, weight: index == i ? .semibold : .medium))
+                    Text(names[i]).font(.system(size: 14, weight: index == i ? .semibold : .regular))
                         .foregroundStyle(index == i ? DockInk.blue : DockInk.muted)
                         .lineLimit(1).frame(height: 46).contentShape(Rectangle())
                         .overlay(alignment: .bottom) {
@@ -183,8 +183,10 @@ struct DockRow: View {
             Circle().fill(running ? DockInk.green : DockInk.muted.opacity(0.4)).frame(width: 7, height: 7)
         }
         if badge > 0 {
-            Text("\(badge)").font(.system(size: 12, weight: .bold)).foregroundStyle(DockInk.blue)
-                .padding(.horizontal, 6).frame(height: 20).background(DockInk.blue.opacity(0.16), in: Capsule())
+            Text("\(badge)").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(selected ? Color.white : DockInk.blue)
+                .padding(.horizontal, 6).frame(minWidth: 24, minHeight: 20)
+                .background(selected ? DockInk.fill : DockInk.blue.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
         }
     }
 }
