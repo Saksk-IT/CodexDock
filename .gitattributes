@@ -1,1 +1,7 @@
 scripts/*.sh text eol=lf
+
+# Preserve the original font license text, including the copies embedded in the offline canvas.
+docs/design/*.html text eol=lf whitespace=-blank-at-eol
+docs/design/**/*-OFL.txt text eol=lf whitespace=-blank-at-eol
+docs/design/**/*.json text eol=lf
+docs/design/*.sketch binary
