@@ -119,7 +119,13 @@ struct TranscriptDrawing: View {
 struct ReplyView: View {
     let event: Activity
     @Environment(\.dismiss) private var dismiss
-    @State private var showText = false
+    @State private var showText: Bool
+
+    init(event: Activity, showText: Bool = false) {
+        self.event = event
+        _showText = State(initialValue: showText)
+    }
+
     @State private var play = false
     @State private var copied = false
 

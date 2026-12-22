@@ -351,6 +351,18 @@ impl App {
         for tab in [1, 3, 2, 0] {
             self.click_visible(("detailTab", tab));
             snapshot(self, &format!("instance-tab-{tab}"));
+            if tab == 2 {
+                self.click_visible(("scope", 1));
+                assert!(self.ui.rules_open && self.scope == Some(0));
+                self.draw().unwrap();
+                assert!(self
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, key)| *key == ("recoveryLog", 0)));
+                self.click_visible(("detailTab", 2));
+                assert!(!self.ui.rules_open);
+            }
             assert_eq!(
                 (self.page, self.scope, self.ui.tab),
                 (workbench::DETAIL, Some(0), tab)

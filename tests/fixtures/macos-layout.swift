@@ -533,7 +533,24 @@ enum LayoutTest {
               QualityMark.resolve(run.events[0], in: Array(accounts.dropFirst())) == nil else {
             throw LaunchError(message: "标记时间或旧版账号识别失败")
         }
-        try await panel(RunReplies(workspace: workspace, run: run), page: "drawings-batch", size: NSSize(width: 750, height: 550))
+        let size = NSSize(width: 996, height: 678)
+        try await panel(RunReplies(workspace: workspace, run: run), page: "drawings-batch", size: size)
+        let pair = Array(run.events.prefix(2))
+        let prompt = "用 SVG 画两张风景图，表现海面、远山和帆船。只返回完整的 SVG 代码。"
+        let pending = QueuedTask(id: "pending", action: "test",
+                                 parameters: ["model": "", "effort": "medium", "prompt": prompt],
+                                 runID: run.id, ordinal: 2, total: 3, label: "自动化测试")
+        let running = TestRun(id: run.id, events: pair, pending: [pending])
+        guard running.total == 3, running.replies == 2, running.active else {
+            throw LaunchError(message: "汇总查看的等待计数错误")
+        }
+        try await panel(RunReplies(workspace: workspace, run: running), page: "reply-comparison", size: size)
+        let cards = pair.compactMap { frames["reply-card-" + $0.id.uuidString] }
+        guard cards.count == 2, abs(cards[0].minY - cards[1].minY) < 1,
+              abs(cards[1].minX - cards[0].maxX - 22) < 2, cards[0].height >= 384 else {
+            throw LaunchError(message: "汇总查看的双列卡片尺寸错误 \(cards)")
+        }
+        print("PASS two reply cards, a pending account and live-only prompt")
     }
 
     static func verifyCallbacks() async throws {
@@ -1222,6 +1239,30 @@ enum LayoutTest {
         try capture(view, page: "compact-" + page)
     }
 
+    static func verifyInstanceActions(_ click: () async throws -> Void) async throws {
+        // Inspect the system menu attached to the fixture without invoking a command.
+        @MainActor final class Contents { var titles = [String]() }
+        let actual = Contents()
+        let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                           object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                RunLoop.main.perform(inModes: [.eventTracking, .default]) {
+                    MainActor.assumeIsolated {
+                        actual.titles = menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map(\.title)
+                        menu.cancelTrackingWithoutAnimation()
+                    }
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        try await click()
+        guard actual.titles == ["启动 CLI", "编辑实例", "设置代理", "会话恢复", "重启实例", "退出实例"] else {
+            throw LaunchError(message: "实例菜单文字或顺序不符 \(actual.titles)")
+        }
+        print("PASS instance menu order and titles \(actual.titles.joined(separator: " / "))")
+    }
+
     static func verifyInstanceList(_ view: NSView, _ workspace: Workspace) async throws {
         let prefs = UserDefaults.standard
         let previous = prefs.object(forKey: "overviewList")
@@ -1268,6 +1309,7 @@ enum LayoutTest {
         defer { for (key, value) in zip(keys, original) { prefs.set(value, forKey: key) } }
         for (name, options) in [("full", [true, true, true, true]), ("quota", [true, true, true, false]),
                                 ("icon", [false, false, false, false]), ("one", [true, true, false, false]),
+                                ("one-short", [true, false, false, false]),
                                 ("short", [true, false, true, false])] {
             for (key, flag) in zip(keys, options) { prefs.set(flag, forKey: key) }
             try await panel(MenuLabel(workspace: model), page: "menu-label-" + name, size: NSSize(width: 620, height: 32))
@@ -1305,6 +1347,11 @@ enum LayoutTest {
         preferences.set(true, forKey: "showMenuBar")
         preferences.set(true, forKey: "menuSessions")
         preferences.set(true, forKey: "keepRunning")
+        let priorGlobal = try RecoveryPlan.load(RecoveryPlan.global)
+        defer {
+            if let priorGlobal { try? priorGlobal.save(RecoveryPlan.global) }
+            else { try? RecoveryPlan.remove(RecoveryPlan.global) }
+        }
         let ids = ["proof-front", "proof-apis", "proof-tests"]
         let names = ["前端开发", "接口服务", "自动化测试"]
         let units = ids.enumerated().map { i, id in
@@ -1382,7 +1429,7 @@ enum LayoutTest {
                                 allowed: true, credits: 1, expiry: nil)
             let trial = SkydiveQuota.Trial(remaining: sky[n], exhausted: false, minutes: Int((sky[n] * 0.6).rounded()), resetAt: nil, willReset: true)
             workspace.accounts[id] = Account(email: mail, plan: "plus", workspace: nil, updated: now, limits: limits,
-                                             warning: nil, message: nil, reply: nil, binding: "proof", skydive: .init(endsAt: now + 900000, trial: trial))
+                                             warning: nil, message: nil, reply: nil, binding: "proof", loginKey: id, skydive: .init(endsAt: now + 900000, trial: trial))
         }
         workspace.state?.library = library
         UserDefaults.standard.set(true, forKey: "libraryCards")
@@ -1452,6 +1499,8 @@ enum LayoutTest {
         let batch = RecoveryBatch(previous: "example", incoming: "sample-5", entries: entries, switched: true)
         try RecoveryPlan(targets: [], backups: [], logins: [], short: 5, week: 10, prompt: RecoveryPlan.standardPrompt,
                          quitDesktop: false, policy: RecoveryPolicy(mode: .multi, parallel: 3, serialDirectory: true, automaticPool: true)).save(ids[0])
+        try RecoveryPlan(targets: [], backups: [], logins: [], short: 5, week: 10, prompt: RecoveryPlan.standardPrompt,
+                         quitDesktop: false, policy: RecoveryPolicy(mode: .notify, automaticPool: true)).save(RecoveryPlan.global)
         workspace.recoveryLog[ids[0]] = [batch]
         workspace.recoveryTasks[ids[0]] = Task {}
         workspace.selection = "sessions"
@@ -1500,6 +1549,17 @@ enum LayoutTest {
         workspace.detailTab = 2
         try await Task.sleep(for: .milliseconds(400))
         try await captureCompact(view, "instance-recovery")
+        for (i, name) in [(1, "recovery-idle"), (2, "recovery-stopped")] {
+            workspace.selection = ids[i]
+            workspace.detailTab = 2
+            try await Task.sleep(for: .milliseconds(450))
+            try capture(view, page: name)
+            guard let panel = frames["recovery-empty-" + ids[i]], abs(panel.width - table.width) < 3,
+                  abs(panel.height - 303) < 1, abs(panel.minY - 371) < 4 else {
+                throw LaunchError(message: "恢复空状态布局异常 \(name) \(String(describing: frames["recovery-empty-" + ids[i]]))")
+            }
+        }
+        print("PASS active and stopped instances without a recovery batch")
         workspace.recoveryTasks[ids[0]] = nil
         try await panel(RecoverySettings(workspace: workspace, item: units[0], selected: []),
                         page: "instance-rule", size: NSSize(width: 742, height: 692))
@@ -1590,9 +1650,14 @@ enum LayoutTest {
         try await captureCompact(view, "overview")
         try await Task.sleep(for: .milliseconds(300))
         try await verifyInstanceList(view, workspace)
+        frames.removeValue(forKey: "instance-actions")
         workspace.selection = ids[0]
         try await Task.sleep(for: .milliseconds(400))
         try capture(view, page: "unit-bound")
+        guard let actions = frames["instance-actions"], actions.width == 39, actions.height == 35 else {
+            throw LaunchError(message: "找不到实例操作菜单")
+        }
+        try await verifyInstanceActions { try await click(view, dx: actions.midX, top: actions.midY) }
         try await captureCompact(view, "unit")
         try await verifyNetworkViews(workspace, units, nodes: sampleNodes, view: view)
         try await verifyMenuVariants(workspace.state)

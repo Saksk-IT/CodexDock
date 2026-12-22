@@ -1210,7 +1210,7 @@ pub(super) fn local(
     tasks: &Tasks,
 ) -> f32 {
     let count = spare_count(m, m.rule(i), ops, tasks);
-    c.panel(Rect(28., y, 242., 166.));
+    c.panel(Rect(28., y, 242., 206.));
     c.t(48., y + 14., 200., "实例恢复规则", 16, INK, true);
     c.t(48., y + 52., 200., &m.units[i].profile.name, 14, SUB, false);
     c.button(
@@ -1219,6 +1219,308 @@ pub(super) fn local(
         ("recoveryLog", 0),
         0,
     );
+    c.button(
+        Rect(48., y + 150., 198., 36.),
+        "返回恢复进度",
+        ("detailTab", 2),
+        4,
+    );
     let bottom = settings(c, m, Some(i), y);
     instances(c, m, &[i], count, ops, tasks, bottom + 16.) + 18.
+}
+
+/// Only read an already available snapshot here. All controls that affect a batch
+/// go through the progress dialog, which validates the current batch and row.
+pub(super) fn local_progress(
+    c: &mut Canvas,
+    m: &Model,
+    Rect(x, y, w, _): Rect,
+    i: usize,
+    ops: &Operations,
+    tasks: &Tasks,
+) -> f32 {
+    let unit = &m.units[i];
+    let rule = m.rule(i);
+    let end = x + w;
+    let op = ops.get(&unit.profile.id);
+    let live = op
+        .and_then(|o| o.live.as_ref())
+        .and_then(|v| v.try_lock().ok());
+    let batch = live.as_deref().filter(|v| !v.rows.is_empty());
+    let mode = if rule.batch(unit) {
+        "多会话"
+    } else if rule.auto_resume {
+        "单会话"
+    } else {
+        rule.mode()
+    };
+    let suffix = if rule.batch(unit) {
+        format!("时，最多并行恢复 {} 条会话。", rule.parallel)
+    } else if rule.auto_resume {
+        "时触发。".into()
+    } else {
+        "时提醒，当前不会自动切换账号。".into()
+    };
+    let note = if rule.auto_resume || rule.quota_alert {
+        format!(
+            "5 小时剩余 ≤ {}% 或本周剩余 ≤ {}% {suffix}",
+            rule.hourly, rule.weekly
+        )
+    } else {
+        format!("可为「{}」单独设置恢复条件。", unit.profile.name)
+    };
+    c.panel(Rect(x, y, w, 110.));
+    c.fill(Rect(x + 22., y + 31., 48., 48.), LIGHT, 12.);
+    c.glyph("history", x + 34., y + 43., 24., BLUE);
+    c.t(x + 90., y + 22., 80., "自动恢复", 16, INK, true);
+    let (ink, fill) = if rule.auto_resume {
+        (GREEN, 0xe5f6ef)
+    } else if rule.quota_alert {
+        (BLUE, LIGHT)
+    } else {
+        (SUB, BG)
+    };
+    c.badge(Rect(x + 170., y + 24., 54., 22.), mode, ink, fill);
+    c.t(
+        x + 252.,
+        y + 22.,
+        118.,
+        if unit.custom.is_some() {
+            "独立规则"
+        } else {
+            "跟随全局"
+        },
+        12,
+        SUB,
+        false,
+    );
+    c.t(x + 90., y + 60., w - 260., &note, 13, SUB, false);
+    c.action(
+        Rect(end - 154., y + 38., 132., 35.),
+        "settings",
+        "实例规则",
+        ("scope", i + 1),
+        false,
+    );
+    c.t(
+        x,
+        y + 145.,
+        88.,
+        if batch.is_some() {
+            "本批进度"
+        } else {
+            "恢复进度"
+        },
+        16,
+        INK,
+        true,
+    );
+
+    let top = y + 194.;
+    let bottom = if let Some(v) = batch {
+        let projects = v
+            .rows
+            .iter()
+            .map(|r| r.project_no)
+            .max()
+            .unwrap_or_default();
+        let caption = format!(
+            "批次 {}   ·   {projects} 个项目   ·   {} 条会话",
+            v.batch,
+            v.rows.len()
+        );
+        c.t(x + 86., y + 146., w - 252., &caption, 12, SUB, false);
+        c.action(
+            Rect(end - 131., y + 138., 131., 35.),
+            "history",
+            "查看进度",
+            ("progress", i),
+            false,
+        );
+        local_rows(c, Rect(x, top, w, 0.), i, v)
+    } else {
+        let stopped = unit.profile.last_pid.is_none();
+        let (state, tone) = readiness(m, i, spare_count(m, rule, ops, tasks), op, tasks);
+        let mut detail = state.to_owned();
+        let (title, action, key, icon) = if op.is_some() {
+            ("实例操作", "查看进度", "progress", "history")
+        } else if let Some(k) = m.account(i) {
+            let a = &m.accounts[k];
+            if !a.active() {
+                ("账号待处理", "切换账号", "pick", "swap")
+            } else if let Some(issue) = unit.process_issue {
+                detail = issue.into();
+                ("需要处理", "最近会话", "detailRecent", "reply")
+            } else if stopped {
+                detail = format!(
+                    "启动{}后，可在这里查看该实例的恢复进度。",
+                    unit.profile.name
+                );
+                ("实例已停止", "启动实例", "run", "play")
+            } else {
+                let at = now() as f64;
+                if let Some((value, _)) = a.remaining(false).filter(|_| {
+                    rule.quota_alert
+                        && !rule.auto_resume
+                        && !rule.hit(a)
+                        && tone == SUB
+                        && a.limits().current(at)
+                        && codexdock_core::quota::fresh(at, a.updated as f64, 0.)
+                }) {
+                    detail = format!(
+                        "5 小时剩余 {}，尚未达到 {}% 的提醒阈值。",
+                        crate::diagnostics::recovery::Percent(Some(value)),
+                        rule.hourly
+                    );
+                }
+                ("当前没有恢复任务", "最近会话", "detailRecent", "reply")
+            }
+        } else {
+            ("未绑定账号", "绑定账号", "pick", "unbound")
+        };
+        let mid = x + w / 2.;
+        c.panel(Rect(x, top, w, 303.));
+        c.fill(Rect(mid - 29., top + 52., 58., 58.), BG, 15.);
+        if key == "run" {
+            for dx in [-5., 5.] {
+                c.line(mid + dx, top + 71., mid + dx, top + 91., SUB, 2.);
+            }
+        } else {
+            c.glyph("guard", mid - 14., top + 67., 28., SUB);
+        }
+        c.center(
+            Rect(x + 22., top + 127., w - 44., 31.),
+            title,
+            18,
+            INK,
+            true,
+        );
+        c.center(
+            Rect(x + 22., top + 166., w - 44., 26.),
+            &detail,
+            14,
+            if stopped { SUB } else { tone },
+            false,
+        );
+        c.action(
+            Rect(mid - 66., top + 214., 132., 35.),
+            icon,
+            action,
+            (key, i),
+            false,
+        );
+        top + 303.
+    };
+    let footer = (bottom + 16.).max(y + c.height - crate::frame::FOOT - 214.);
+    c.glyph("guard", x + 1., footer + 4., 16., GREEN);
+    c.t(
+        x + 24.,
+        footer,
+        w - 156.,
+        &format!(
+            "恢复操作仅适用于「{}」，不会向未确认的会话重复发送指令。",
+            unit.profile.name
+        ),
+        12,
+        SUB,
+        false,
+    );
+    c.button(
+        Rect(end - 105., footer - 4., 105., 32.),
+        "最近会话  ›",
+        ("detailRecent", i),
+        4,
+    );
+    footer + 32.
+}
+
+fn local_rows(c: &mut Canvas, Rect(x, y, w, _): Rect, i: usize, v: &View) -> f32 {
+    let h = 44. + v.rows.len() as f32 * 59.;
+    let left = x + 20.;
+    let width = w - 40.;
+    let thread = left + width * 0.196;
+    let state = left + width * 0.46;
+    let reason = left + width * 0.61;
+    c.panel(Rect(x, y, w, h));
+    c.fill(Rect(x + 1., y + 1., w - 2., 43.), BG, 12.);
+    for (dx, label) in [
+        (left, "项目"),
+        (thread, "原会话"),
+        (state, "当前状态"),
+        (reason, "原因与下一步"),
+        (x + w - 130., "操作"),
+    ] {
+        c.t(dx, y + 9., 108., label, 12, SUB, true);
+    }
+    for (index, row) in v.rows.iter().enumerate() {
+        let top = y + 44. + 59. * index as f32;
+        if top + 59. < crate::frame::HEIGHT || top > c.height {
+            continue;
+        }
+        c.fill(Rect(left, top, width, 1.), LINE, 0.);
+        if index == 0 || v.rows[index - 1].project_no != row.project_no {
+            c.glyph("folder", left, top + 20., 17., SUB);
+            c.t(
+                left + 26.,
+                top + 16.,
+                thread - left - 36.,
+                &row.project_name(),
+                13,
+                INK,
+                true,
+            );
+        } else {
+            c.line(left + 8., top - 10., left + 8., top + 29., LINE, 1.);
+            c.line(left + 8., top + 29., left + 21., top + 29., LINE, 1.);
+        }
+        c.t(
+            thread,
+            top + 16.,
+            36.,
+            &format!("#{}", row.number),
+            12,
+            SUB,
+            false,
+        );
+        c.t(
+            thread + 33.,
+            top + 16.,
+            state - thread - 44.,
+            if row.title.is_empty() {
+                "未命名会话"
+            } else {
+                &row.title
+            },
+            13,
+            INK,
+            true,
+        );
+        let ink = dialogs::status_ink(v, row);
+        c.dot(state + 4., top + 29., 3., ink);
+        c.t(
+            state + 16.,
+            top + 16.,
+            reason - state - 27.,
+            v.display_stage(row).label(),
+            13,
+            ink,
+            true,
+        );
+        c.t(
+            reason,
+            top + 16.,
+            x + w - 142. - reason,
+            &dialogs::status_text(v, row),
+            13,
+            SUB,
+            false,
+        );
+        c.button(
+            Rect(x + w - 144., top + 12., 72., 34.),
+            "查看",
+            ("progress", i),
+            4,
+        );
+    }
+    y + h
 }

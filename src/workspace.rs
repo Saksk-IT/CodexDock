@@ -1029,11 +1029,12 @@ pub(super) fn detail(
     let y = top + 136.;
     match ui.tab {
         1 => return sessions(c, m, ui, y, true),
-        2 => {
+        2 if ui.rules_open => {
             return c.in_panel(x - 26., w + 52., |c| {
                 automation::local(c, m, y, i, ops, tasks)
             })
         }
+        2 => return automation::local_progress(c, m, Rect(x, y, w, 0.), i, ops, tasks),
         3 => return proxy(c, m, ui, y, i),
         _ => {}
     }

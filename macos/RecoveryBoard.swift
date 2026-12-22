@@ -130,11 +130,11 @@ struct RecoveryBoard: View {
                 HStack(spacing:12) {
                     Text("自动恢复").font(.system(size:16,weight:.bold))
                     RecoveryBadge(mode, active: plan?.options.mode.sends == true).padding(.trailing, 16)
-                    Text(scope == item.id ? "独立规则" : "跟随全局规则").font(.system(size:12)).foregroundStyle(DockInk.muted)
+                    Text(scope == item.id ? "独立规则" : "跟随全局").font(.system(size:12)).foregroundStyle(DockInk.muted)
                 }
                 if let plan {
                     let suffix = plan.options.mode == .multi ? "时，最多并行恢复 \(plan.limit) 条会话。" :
-                        (plan.options.mode == .notify ? "时提醒。" : "时触发。")
+                        (plan.options.mode == .notify ? "时提醒，当前不会自动切换账号。" : "时触发。")
                     Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% " + suffix).foregroundStyle(DockInk.muted)
                 } else {
                     Text(loadIssues[scope] ?? "可为「\(item.name)」单独设置恢复条件。").foregroundStyle(DockInk.muted)

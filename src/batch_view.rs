@@ -142,7 +142,17 @@ pub(in crate::view) fn batch_settings(
     end
 }
 
-fn status_text(v: &View, row: &Row) -> String {
+pub(super) fn status_ink(v: &View, row: &Row) -> u32 {
+    match v.display_stage(row) {
+        Stage::Done | Stage::Finished | Stage::Running => GREEN,
+        Stage::Failed | Stage::Missing | Stage::Unknown | Stage::Policy => RED,
+        Stage::Approval | Stage::Waiting | Stage::Depleted => AMBER,
+        Stage::Quota | Stage::Submitted | Stage::Queued => BLUE,
+        _ => SUB,
+    }
+}
+
+pub(super) fn status_text(v: &View, row: &Row) -> String {
     if let Some(status) = v.later_turn(row) {
         return match status {
             Status::Running => "新一轮 · 执行中",
@@ -430,13 +440,7 @@ pub(in crate::view) fn batch_dialog(
                 false,
             );
             c.t(l + 62., yy + 8., 351., label, 13, INK, false);
-            let color = match v.display_stage(row) {
-                Stage::Done | Stage::Finished | Stage::Running => GREEN,
-                Stage::Failed | Stage::Missing | Stage::Unknown | Stage::Policy => RED,
-                Stage::Approval | Stage::Waiting | Stage::Depleted => AMBER,
-                Stage::Quota | Stage::Submitted | Stage::Queued => BLUE,
-                _ => SUB,
-            };
+            let color = status_ink(v, row);
             c.dot(l + 429., yy + 21., 3., color);
             c.t(
                 l + 438.,

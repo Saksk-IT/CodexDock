@@ -358,62 +358,162 @@ struct RunReplies: View {
     let run: TestRun
     @Environment(\.dismiss) private var dismiss
     @State private var detail: Activity?
+    @State private var source = false
     @State private var copied = false
     @State private var original = false
-    var body: some View {
-        let events = run.events.sorted { ($0.ordinal ?? 0) < ($1.ordinal ?? 0) }
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("测智结果").font(.title2.bold())
-                Text("已返回 \(run.replies) / \(run.total)").foregroundStyle(.secondary)
-                Spacer()
-                Picker("显示方式", selection: $original) {
-                    Text("预览").tag(false)
-                    Text("原文").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                Button(copied ? "已复制" : "复制全部") {
-                    let text = events.map { "\($0.name)\n\($0.reply ?? $0.message)" }.joined(separator: "\n\n")
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(text, forType: .string)
-                    Journal.shared.add("batch-copy", copied ? "ok" : "failed", batch: run.id)
-                }.help("复制本批账号名称、回复和失败原因")
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+    @State private var summary = false
+
+    private var events: [Activity] { run.events.sorted { ($0.ordinal ?? 0) < ($1.ordinal ?? 0) } }
+    private var pending: QueuedTask? { run.pending.min { $0.ordinal < $1.ordinal } }
+
+    private var metadata: some View {
+        let fields = pending?.parameters
+        let first = events.first
+        let details = first?.details?.components(separatedBy: " · ") ?? []
+        let kind = fields.map { $0["prompt"] == nil ? "鹈鹕测试" : "自定义测智" } ?? details.last ?? "账号测智"
+        let options = fields.map { [$0["model"]?.isEmpty == false ? $0["model"] : "默认模型", $0["effort"]].compactMap { $0 } }
+            ?? details.dropLast().filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 26) {
+                Text(kind).font(.system(size: 15, weight: .semibold))
+                if let date = events.map(\.date).min() {
+                    let time = date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
+                    let day = Calendar.current.isDateInToday(date) ? "今天" : date.formatted(date: .numeric, time: .omitted)
+                    Text(([day + " " + time] + options).joined(separator: "    ·    "))
+                        .foregroundStyle(DockInk.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text("已回复 \(run.replies) / \(run.total)")
+                    .foregroundStyle(DockInk.blue).fontWeight(.medium).padding(.horizontal, 9).frame(height: 26)
+                    .background(DockInk.tint, in: RoundedRectangle(cornerRadius: 6))
+            }.padding(.top, 18)
+            // The archive deliberately omits prompts. Only a live job may supply one.
+            if let text = fields?["prompt"], !text.isEmpty {
+                Text(text).font(.system(size: 14)).foregroundStyle(DockInk.text)
+                    .lineLimit(1).truncationMode(.tail).textSelection(.enabled).help(text).padding(.top, 14)
             }
-            QualitySummary(events: events, library: workspace.library)
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top),
-                                         count: !original && events.count > 1 ? 2 : 1), spacing: 14) {
-                    ForEach(events) { event in
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text(event.name).font(.headline).lineLimit(1).truncationMode(.middle).help(event.name)
-                                    Spacer()
-                                    if event.reply != nil {
-                                        Button { detail = event } label: {
-                                            Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 16, height: 16)
-                                        }.accessibilityLabel("查看回复").help("放大查看回复")
-                                    }
-                                }.frame(height: 24)
-                                if !original, let reply = event.reply, let preview = ReplyImage.document(reply) {
-                                    DrawingDisplay(document: preview)
-                                        .frame(height: events.count == 1 ? 320 : 188)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .allowsHitTesting(false)
-                                } else {
-                                    Text(event.reply ?? event.message).lineLimit(original ? nil : 8).textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                HStack {
-                                    QualityControls(workspace: workspace, event: event)
-                                    Spacer(minLength: 0)
-                                }.frame(height: 24)
-                            }.padding(8)
+        }.padding(.bottom, 19)
+    }
+
+    private var options: some View {
+        Menu {
+            Button(original ? "绘图预览" : "原文") { original.toggle() }
+            Button("复制全部") {
+                let text = events.map { "\($0.name)\n\($0.reply ?? $0.message)" }.joined(separator: "\n\n")
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(text, forType: .string)
+                Journal.shared.add("batch-copy", copied ? "ok" : "failed", batch: run.id)
+            }.help("复制本批账号名称、回复和失败原因")
+            if events.count > 1, events.contains(where: { QualityMark.resolve($0, in: workspace.library) != nil }) {
+                Button("当前标记") { summary = true }
+            }
+        } label: {
+            Image(systemName: "ellipsis").foregroundStyle(DockInk.muted).frame(width: 24, height: 24)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("汇总操作")
+            .popover(isPresented: $summary) {
+                QualitySummary(events: events, library: workspace.library).padding(18).frame(width: 450)
+            }
+    }
+
+    private var status: some View {
+        HStack(spacing: 10) {
+            Image(systemName: pending == nil ? "info.circle" : "clock")
+            if copied {
+                Text("已复制全部回复。")
+            } else if let pending {
+                Text(run.pending.count == 1 ? "\(pending.label)仍在等待回复，收到后加入本批次。" :
+                        "还有 \(run.pending.count) 个账号在等待回复，收到后加入本批次。")
+            } else {
+                Text("已回复 \(run.replies) / \(run.total)   ·   失败 \(run.failed)   ·   取消 \(run.cancelled)")
+            }
+            Spacer(minLength: 8)
+            options
+        }.lineLimit(1).foregroundStyle(DockInk.muted).frame(height: 54)
+    }
+
+    var body: some View {
+        let replies = events
+        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 22, alignment: .top),
+                            count: !original && replies.count > 1 ? 2 : 1)
+        let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
+        return VStack(spacing: 0) {
+            DockSheetHeader(title: "汇总查看")
+            VStack(spacing: 0) {
+                metadata
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 16) {
+                        ForEach(replies) { event in
+                            ReplyComparisonCard(workspace: workspace, event: event, original: original) { raw in
+                                source = raw
+                                detail = event
+                            }
                         }
                     }
                 }
+                status
+            }.padding(.horizontal, 28)
+            DockInk.line.frame(height: 1)
+            HStack(spacing: 10) {
+                Spacer()
+                Button("返回") { dismiss() }.buttonStyle(DockButton(width: 76)).keyboardShortcut(.cancelAction)
+                Button("完成") { dismiss() }.buttonStyle(DockButton(kind: .main, width: 90)).keyboardShortcut(.defaultAction)
+            }.padding(.horizontal, 24).frame(height: 67)
+        }.frame(width: min(996, screen.width - 32), height: min(678, screen.height - 54))
+            .font(.system(size: 13)).foregroundStyle(DockInk.ink).background(DockInk.panel)
+            .sheet(item: $detail) { ReplyView(event: $0, showText: source) }
+    }
+}
+
+private struct ReplyComparisonCard: View {
+    @ObservedObject var workspace: Workspace
+    let event: Activity
+    let original: Bool
+    let open: (Bool) -> Void
+    @State private var copied = false
+
+    private var preview: some View {
+        Group {
+            if !original, let reply = event.reply, let preview = ReplyImage.document(reply) {
+                DrawingDisplay(document: preview).id(event.id).clipShape(RoundedRectangle(cornerRadius: 9))
+                    .allowsHitTesting(false)
+                    .overlay {
+                        Button { open(false) } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("放大查看回复").help("放大查看回复")
+                    }
+            } else {
+                ScrollView {
+                    Text(event.reply ?? event.message).font(original ? .system(.body, design: .monospaced) : .body)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }.background(DockInk.rail, in: RoundedRectangle(cornerRadius: 9))
             }
-        }.padding(20).frame(width: 750, height: 550).dockControls()
-        .sheet(item: $detail) { ReplyView(event: $0) }
+        }.frame(height: 202)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                if let order = event.ordinal, order >= 0, order < Int.max { UnitNumber(number: order + 1, size: 24) }
+                Text(event.name).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(event.name)
+                Spacer(minLength: 0)
+                Text(event.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)))
+                    .font(.system(size: 12)).foregroundStyle(DockInk.muted)
+            }.frame(height: 24).padding(.bottom, 13)
+            preview
+            HStack {
+                Button("查看原文", systemImage: "chevron.left.forwardslash.chevron.right") { open(true) }.foregroundStyle(DockInk.blue)
+                Spacer()
+                Button(copied ? "已复制" : "复制回复", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(event.reply ?? event.message, forType: .string)
+                }.foregroundStyle(DockInk.muted)
+            }.buttonStyle(.plain).fontWeight(.medium).padding(.horizontal, 10).frame(height: 48)
+            DockInk.line.frame(height: 1)
+            QualityControls(workspace: workspace, event: event, comparison: true)
+                .padding(.top, 10).frame(minHeight: 62, alignment: .top)
+        }.padding(16).frame(minHeight: 384, alignment: .top).dockPanel()
+        #if LAYOUT_TEST
+        .background(LayoutProbe(name: "reply-card-" + event.id.uuidString))
+        #endif
     }
 }

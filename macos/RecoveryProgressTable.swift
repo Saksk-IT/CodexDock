@@ -16,9 +16,11 @@ struct RecoveryBadge: View {
     let active: Bool
     init(_ title: String, active: Bool) { self.title = title; self.active = active }
     var body: some View {
-        Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(active ? DockInk.palette[0] : DockInk.muted)
+        let reminder = title == RecoveryMode.notify.badgeTitle
+        Text(title).font(.system(size: 12, weight: .medium))
+            .foregroundStyle(active ? DockInk.palette[0] : (reminder ? DockInk.blue : DockInk.muted))
             .padding(.horizontal, 8).frame(height: 22)
-            .background(active ? DockInk.green.opacity(0.1) : DockInk.rail, in: RoundedRectangle(cornerRadius: 5))
+            .background(active ? DockInk.green.opacity(0.1) : (reminder ? DockInk.tint : DockInk.rail), in: RoundedRectangle(cornerRadius: 5))
             .fixedSize()
     }
 }

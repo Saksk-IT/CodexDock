@@ -98,6 +98,8 @@ struct RecoveryInstanceRow: View {
                                                       scoped: scoped, serial: rule?.options.serialDirectory == true)
                     if scoped { table.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel() }
                     else { table.padding(.bottom, 4) }
+                } else if result == nil && idle {
+                    idlePanel
                 } else if result == nil {
                     HStack {
                         Text(busy || checking ? display.detail : "暂无恢复记录").foregroundStyle(DockInk.muted)
@@ -143,6 +145,50 @@ struct RecoveryInstanceRow: View {
         .onChange(of: busy) { if busy { confirmation = nil } }
     }
 
+    // Keep the original actions visible for binding, failed checks and pending handoffs.
+    private var idle: Bool {
+        scoped && recent == nil && !busy && !checking && !needsRestart &&
+            item.accountId != nil && item.hasLogin && display.tone == .neutral
+    }
+
+    private var idleDetail: String {
+        if item.pid == nil {
+            return "启动\(item.name)后，可在这里查看该实例的恢复进度。"
+        }
+        if let rule, rule.options.mode == .notify,
+           let account = workspace.quotaInfo(item), let limits = account.limits,
+           rule.permits(account), !rule.depleted(account), let short = limits.short {
+            return "5 小时剩余 \(percent(short))，尚未达到 \(rule.short)% 的提醒阈值。"
+        }
+        return display.detail
+    }
+
+    private var idlePanel: some View {
+        let stopped = item.pid == nil
+        return VStack(spacing: 0) {
+            Image(systemName: stopped ? "pause" : "checkmark.shield")
+                .font(.system(size: 24)).foregroundStyle(DockInk.muted)
+                .frame(width: 58, height: 58).background(DockInk.rail, in: RoundedRectangle(cornerRadius: 15))
+            Text(stopped ? "实例已停止" : "当前没有恢复任务")
+                .font(.system(size: 18, weight: .bold)).frame(height: 26).padding(.top, 20)
+            Text(idleDetail).font(.system(size: 14)).foregroundStyle(DockInk.muted)
+                .multilineTextAlignment(.center).padding(.top, 12)
+            Group {
+                if stopped {
+                    Button("启动实例", systemImage: "play") { workspace.openInstance(item) }
+                        .disabled(unavailable || !workspace.canOpenInstance(item))
+                } else {
+                    Button("最近会话", systemImage: "text.bubble") { workspace.detailTab = 1 }
+                }
+            }.buttonStyle(DockButton(width: 132)).padding(.top, 26)
+        }
+        .padding(.horizontal, 22).frame(maxWidth: .infinity, minHeight: 303).dockPanel()
+        .contextMenu { actions }
+        #if LAYOUT_TEST
+        .background(LayoutProbe(name: "recovery-empty-" + item.id))
+        #endif
+    }
+
     private var scopedHeading: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { batchTitle.fixedSize(); Spacer(minLength: 0); batchTools }
@@ -152,7 +198,7 @@ struct RecoveryInstanceRow: View {
 
     private var batchTitle: some View {
         HStack(spacing: 12) {
-            Text("本批进度").font(.system(size: 16, weight: .bold))
+            Text(recent == nil ? "恢复进度" : "本批进度").font(.system(size: 16, weight: .bold))
             if let recent {
                 let projects = Set(recent.entries.map(\.target.project)).count
                 Text("批次 \(recent.id.uuidString.prefix(6))   ·   \(projects) 个项目   ·   \(recent.entries.count) 条会话")
@@ -161,16 +207,26 @@ struct RecoveryInstanceRow: View {
         }.frame(minHeight: 35)
     }
 
+    private var status: RecoveryDisplay {
+        guard recent == nil, display.tone == .neutral, display.title == RecoveryMode.notify.rawValue,
+              let rule, rule.options.mode == .notify else { return display }
+        if item.pid == nil { return .init(.neutral, "已停止", "等待实例启动") }
+        guard let account = workspace.quotaInfo(item), rule.permits(account), !rule.depleted(account),
+              account.limits?.short != nil, account.limits?.week != nil else { return display }
+        return .init(.success, "监测中", "尚未达到提醒阈值")
+    }
+
     private var heading: some View {
-        HStack(spacing: 12) {
+        let status = self.status
+        return HStack(spacing: 12) {
             identity.frame(maxWidth: .infinity, alignment: .leading)
             if !expanded {
                 HStack(spacing: 7) {
                     Circle().frame(width: 7, height: 7)
-                    Text(display.title).fontWeight(.medium)
-                }.foregroundStyle(display.tone.color).frame(width: width >= 700 ? width * 0.13 : 80, alignment: .leading)
+                    Text(status.title).fontWeight(.medium)
+                }.foregroundStyle(status.tone == .success ? DockInk.green : status.tone.color).frame(width: width >= 700 ? width * 0.13 : 80, alignment: .leading)
                 if width >= 700 {
-                    Text(display.detail).foregroundStyle(DockInk.muted).help(display.detail)
+                    Text(status.detail).foregroundStyle(DockInk.muted).help(status.detail)
                         .frame(width: width * 0.24, alignment: .leading)
                 }
             }

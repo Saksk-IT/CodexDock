@@ -630,7 +630,7 @@ private struct InstanceView: View {
                 .buttonStyle(DockButton(width: headingWidth >= 625 ? 103 : 39)).disabled(state.cli == nil).help("启动 CLI")
             Button(item.accountId == nil ? "选择账号" : "切换账号", systemImage: "arrow.left.arrow.right") { picking = true }
                 .buttonStyle(DockButton(width: headingWidth >= 625 ? 119 : 39)).disabled(!workspace.readyForSwitch(item)).help("切换账号")
-            Button(item.pid == nil ? "启动实例" : "定位窗口", systemImage: "macwindow") {
+            Button(item.pid == nil ? "启动实例" : "定位窗口", systemImage: item.pid == nil ? "play" : "viewfinder") {
                 if item.pid == nil { workspace.openInstance(item) }
                 else { workspace.openDesktop(item) { showResult(.located) } }
             }
@@ -639,6 +639,9 @@ private struct InstanceView: View {
                 )
                 .help(item.pid == nil ? "启动实例" : "定位窗口")
             DesktopControls(workspace: workspace, item: item, edit: edit).frame(width: 39, height: 35).dockPanel(8)
+                #if LAYOUT_TEST
+                .background(LayoutProbe(name: "instance-actions"))
+                #endif
         }
     }
 
