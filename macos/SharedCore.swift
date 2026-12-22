@@ -34,6 +34,10 @@ enum SharedCore {
         }
     }
 
+    static func accountSortKey(_ value: Double?, reset: Bool = false, descending: Bool = true, now: Double = 0) -> Double {
+        cd_account_sort_key(value ?? .nan, reset, descending, now)
+    }
+
     static func precedes(_ lhs: Limits?, _ rhs: Limits?) -> Bool {
         cd_precedes(observation(lhs), observation(rhs))
     }
@@ -80,6 +84,11 @@ enum SharedCore {
 
     private static func label(_ text: CDStaticText) -> String {
         String(decoding: UnsafeBufferPointer(start: text.bytes, count: Int(text.length)), as: UTF8.self)
+    }
+
+    static func accountCardHint(_ value: Double?, reset: Double?, now: Date, wakeable: Bool = false) -> String {
+        var hint = cd_account_card_hint(value ?? .nan, reset ?? .nan, now.timeIntervalSince1970, wakeable)
+        return withUnsafeBytes(of: &hint.bytes) { String(decoding: $0.prefix(Int(hint.length)), as: UTF8.self) }
     }
 
     static func skydiveHints(_ trial: SkydiveQuota.Trial) -> (percent: String, estimate: String, reset: String) {
@@ -216,6 +225,12 @@ extension SharedCore {
             if result.indices.contains(slot) { result[slot] = day.tokens }
         }
         return result.contains { $0 != nil } ? result : nil
+    }
+
+    static func dailyAverage(_ week: [Int?]?) -> Int? {
+        guard let week, week.count == 7 else { return nil }
+        let average = cd_daily_average(week.map { Int64($0 ?? -1) })
+        return average < 0 ? nil : Int(average)
     }
 
     struct UsageReport {

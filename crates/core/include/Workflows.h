@@ -47,7 +47,7 @@ uint32_t cd_discovery_delay(const uint8_t *reason, uintptr_t length, uint32_t fa
 
 typedef enum {
     CDSessionUnknown, CDSessionWaiting, CDSessionRunning,
-    CDSessionError, CDSessionIdle, CDSessionUnloaded
+    CDSessionError, CDSessionIdle, CDSessionUnloaded, CDSessionCompleted
 } CDSessionState;
 typedef struct { CDSessionState state; bool active; } CDSession;
 CDSession cd_session(const uint8_t *status, uintptr_t length, bool waiting);

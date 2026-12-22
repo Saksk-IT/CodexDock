@@ -66,7 +66,7 @@ pub enum Popup {
     UnitMenu(usize),
     NewTask,
     UsageFilter,
-    AccountUsage(usize, usize, bool),
+    AccountUsage(usize, usize),
     Proxy(Target),
     Recover(usize),
     CheckSession(usize),
@@ -1212,10 +1212,6 @@ impl App {
             self.dismiss();
             return Ok(());
         }
-        if let (Some(Popup::AccountUsage(i, account, _)), "accountWeek") = (self.popup, key) {
-            self.popup = Some(Popup::AccountUsage(i, account, k == 1));
-            return Ok(());
-        }
         if key == "desktopUpdates" {
             self.desktop.rescan();
             self.popup = Some(Popup::DesktopUpdates);
@@ -1972,7 +1968,7 @@ impl App {
                 if self.page == workbench::DETAIL {
                     let i = self.scope.context("实例已变化")?;
                     ensure!(self.data.account(i) == Some(k), "实例绑定已变化，请重试");
-                    self.popup = Some(Popup::AccountUsage(i, k, true));
+                    self.popup = Some(Popup::AccountUsage(i, k));
                     return Ok(());
                 }
                 let mut days = a

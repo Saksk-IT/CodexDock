@@ -34,6 +34,7 @@ struct AccountEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: Draft
     @ObservedObject var workspace: Workspace
+    var unit: Instance?
     @State private var tagText = ""
     @State private var custom = false
     @State private var problem: String?
@@ -41,50 +42,95 @@ struct AccountEditor: View {
     private var row: Instance? { workspace.library.first { $0.id == draft.original } }
     private var email: String { (draft.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    @State private var editingTags = false
+    @State private var editingDetails = false
+    @State private var editingSecrets = false
+    @State private var authorize = true
+    private var adding: Bool { draft.original == nil }
+    private var groups: [String] {
+        Set(workspace.library.map(\.options.group).filter { !$0.isEmpty }).sorted()
+    }
+
+    private var inheritedRoute: String {
+        guard let unit else { return "跟随绑定实例" }
+        let task = unit.options.taskProxy
+        let route = task.isEmpty ? unit.options.proxy : task
+        let label = route.isEmpty ? "默认网络" : (route == "direct" ? "直连" : ProxyEngine.label(route))
+        return "跟随实例  ·  " + label
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(draft.original == nil ? "添加账号" : "编辑账号", systemImage: "person.crop.circle")
-                .font(.title2.bold())
-            Text("账号保存在账号库。完成授权后，可以将它绑定到一个实例。")
-                .foregroundStyle(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
-                GridRow {
-                    Text("邮箱").frame(width: 64, alignment: .leading)
-                    TextField("登录邮箱", text: Binding(get: { draft.email ?? "" }, set: { draft.email = $0 }))
-                        .autocorrectionDisabled().disabled(row?.hasLogin == true && row?.email != nil)
-                }
-                GridRow { Text("别名"); TextField("留空使用邮箱", text: $draft.name) }
-                GridRow { Text("分组"); TextField("可选", text: $draft.options.group) }
-                GridRow { Text("备注"); TextField("可选", text: $draft.options.note, axis: .vertical).lineLimit(2...4) }
-            }.textFieldStyle(.roundedBorder)
-            HStack {
-                Toggle("置顶", isOn: $draft.options.favorite)
-                Toggle("标记降智", isOn: $draft.options.flagged)
-            }.padding(.leading, 78)
-            TagEditor(tags: $draft.options.tags, text: $tagText).padding(.leading, 78)
-            Divider()
-            RouteEditor(title: "账号代理", inherit: "跟随实例或系统", address: $draft.options.taskProxy, custom: $custom)
-            Text("用于账号授权、刷新和后台任务。桌面版和终端继续使用实例的客户端代理。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(draft.original == nil ? "添加账号" : "保存") {
-                    draft.email = email.lowercased()
-                    draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    draft.options.taskProxy = draft.options.taskProxy.trimmingCharacters(in: .whitespacesAndNewlines)
-                    draft.options.proxy = ""
-                    workspace.configure(draft) { message in
-                        if let message { problem = message } else { dismiss() }
-                    }
-                }.keyboardShortcut(.defaultAction)
-                    .disabled(!email.contains("@") || !tagText.isEmpty || (custom && draft.options.taskProxy.isEmpty))
+        let title = unit.map { "账号资料  ·  " + $0.name } ?? "账号资料"
+        DockEditor(title: adding ? "添加账号" : title,
+                   submit: adding ? (authorize ? "添加并授权" : "添加账号") : "保存资料",
+                   disabled: !email.contains("@") || !tagText.isEmpty || (custom && draft.options.taskProxy.isEmpty),
+                   message: problem, warning: true, notice: "私密资料可能以明文保存在本机，请勿共享。", save: save) {
+            DockField("登录邮箱") {
+                TextField("登录邮箱", text: Binding(get: { draft.email ?? "" }, set: { draft.email = $0 }))
+                    .autocorrectionDisabled().disabled(row?.hasLogin == true && row?.email != nil).dockInput()
             }
-        }
-        .padding(22).frame(width: 500).disabled(workspace.busy).interactiveDismissDisabled(workspace.busy)
-        .onAppear {
-            if draft.options.taskProxy.isEmpty { draft.options.taskProxy = draft.options.proxy }
+            DockField("显示名称") {
+                TextField("留空使用邮箱", text: $draft.name).dockInput()
+            }
+            DockField("账号分组") {
+                HStack {
+                    TextField("未分组", text: $draft.options.group)
+                    Menu {
+                        Button("未分组") { draft.options.group = "" }
+                        ForEach(groups, id: \.self) { group in Button(group) { draft.options.group = group } }
+                    } label: {
+                        Image(systemName: "chevron.down").font(.caption).foregroundStyle(DockInk.muted)
+                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("选择分组")
+                }.dockInput()
+            }
+            DockField("标签") {
+                Button { editingTags = true } label: {
+                    HStack {
+                        Text(draft.options.tags.isEmpty ? "添加标签" : draft.options.tags.joined(separator: "、")).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "tag").foregroundStyle(DockInk.muted)
+                    }.dockInput().contentShape(Rectangle())
+                }.buttonStyle(.plain).popover(isPresented: $editingTags) {
+                    TagEditor(tags: $draft.options.tags, text: $tagText).padding(16).frame(width: 358)
+                }
+            }
+            DockField("账号代理") {
+                DockRouteField(inherit: inheritedRoute, forward: unit != nil, address: $draft.options.taskProxy, custom: $custom)
+            }
+            HStack {
+                Button("本机私密资料", systemImage: "lock") { editingSecrets = true }
+                    .disabled(!email.contains("@")).padding(.leading, 8)
+                Spacer()
+                Button { editingDetails = true } label: {
+                    Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(Rectangle())
+                }.help("备注、置顶和标记").accessibilityLabel("更多账号选项").popover(isPresented: $editingDetails) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField("备注", text: $draft.options.note, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
+                        Toggle("置顶", isOn: $draft.options.favorite)
+                        Toggle("标记降智", isOn: $draft.options.flagged)
+                        if adding { Toggle("添加后打开授权窗口", isOn: $authorize) }
+                    }.padding(18).frame(width: 335)
+                }
+            }.buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(height: 37)
+        } extra: { EmptyView() }
+        .disabled(workspace.busy).interactiveDismissDisabled(workspace.busy)
+        .sheet(isPresented: $editingSecrets) { LoginFieldEditor(email: email.lowercased()) }
+        .onAppear { if draft.options.taskProxy.isEmpty { draft.options.taskProxy = draft.options.proxy } }
+    }
+
+    private func save() {
+        draft.email = email.lowercased()
+        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.options.taskProxy = draft.options.taskProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.options.proxy = ""
+        let previous = Set(workspace.library.map(\.id))
+        workspace.configure(draft) { message in
+            if let message { problem = message; return }
+            dismiss()
+            guard adding && authorize, let created = workspace.library.first(where: {
+                !previous.contains($0.id) && $0.email?.lowercased() == draft.email && !$0.hasLogin
+            }) else { return }
+            Task { @MainActor in workspace.openLogin(created) }
         }
     }
 }

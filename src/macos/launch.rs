@@ -286,6 +286,15 @@ fn open_desktop(
             if let Some(link) = link {
                 link.remember(home, pid, started)?;
             }
+            // Only the workbench requests this transient receipt on its private pipe.
+            // The configured route can change without changing this running process.
+            if env::var_os("CODEXDOCK_LAUNCH_RECEIPT").as_deref() == Some(std::ffi::OsStr::new("1"))
+            {
+                println!(
+                    "{}",
+                    serde_json::json!({"pid": pid, "started": started, "proxy": proxy})
+                );
+            }
             return Ok(());
         }
         last = current;

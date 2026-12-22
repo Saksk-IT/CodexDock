@@ -53,6 +53,7 @@ pub enum Snapshot {
     Error,
     Idle,
     Unloaded,
+    Completed,
 }
 
 impl Snapshot {
@@ -63,6 +64,7 @@ impl Snapshot {
             Some("systemError") => Self::Error,
             Some("idle") => Self::Idle,
             Some("notLoaded") => Self::Unloaded,
+            Some("completed") if !waiting => Self::Completed,
             _ => Self::Unknown,
         }
     }
@@ -82,6 +84,7 @@ impl Snapshot {
             Self::Waiting => Status::Waiting,
             Self::Running => Status::Running,
             Self::Error => Status::Failed,
+            Self::Completed => Status::Done,
             Self::Unknown | Self::Idle | Self::Unloaded => Status::Unknown,
         }
         .active()
@@ -121,5 +124,13 @@ mod tests {
             assert!(snapshot.idle() && !snapshot.active());
         }
         assert!(!Snapshot::from_wire(None, false).idle());
+        // A completion label is display-only. It must not bypass recovery's
+        // separate idle-state and turn checks.
+        let done = Snapshot::from_wire(Some("completed"), false);
+        assert_eq!(done, Snapshot::Completed);
+        assert!(!done.idle() && !done.active());
+        for state in ["idle", "notLoaded", "systemError"] {
+            assert_ne!(Snapshot::from_wire(Some(state), false), done);
+        }
     }
 }

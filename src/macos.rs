@@ -289,21 +289,26 @@ pub(super) fn run() -> Result<()> {
                 json!({"message":format!("已更新 {} 条记录。",ids.len())})
             );
         }
-        "import" | "contacts" | "export" if args.len() == 1 => {
+        "import" | "preview-import" | "contacts" | "export" if args.len() == 1 => {
             let req = input()?;
             let result = if args[0] == "contacts" {
                 transfer::contacts(&mut store, req["text"].as_str().context("请填写邮箱")?)?
-            } else if args[0] == "import" {
+            } else if matches!(args[0].as_str(), "import" | "preview-import") {
                 let paths: Vec<PathBuf> = if let Some(file) = req["path"].as_str() {
                     vec![PathBuf::from(file)]
                 } else {
                     serde_json::from_value(req["paths"].clone())?
                 };
-                transfer::import(&mut store, &paths)?
+                if args[0] == "preview-import" {
+                    transfer::preview_import(&paths)?
+                } else {
+                    transfer::import(&mut store, &paths)?
+                }
             } else {
                 let file = Path::new(req["path"].as_str().context("请选择文件")?);
                 let ids: Vec<Uuid> = serde_json::from_value(req["ids"].clone())?;
-                transfer::export(&store, &ids, req.get("credentials"), file)?
+                let include_details = req["includeDetails"].as_bool().unwrap_or(true);
+                transfer::export(&store, &ids, req.get("credentials"), include_details, file)?
             };
             println!("{result}");
         }

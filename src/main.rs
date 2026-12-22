@@ -322,8 +322,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.scroll_by(-((wp.0 >> 16) as i16) as f32 * 0.78);
             }
             WM_KEYDOWN => match wp.0 {
-                27 if a.ui.tour.is_some() && a.form.is_none() && a.popup.is_none() => {
-                    a.act(("tour", 6))
+                13 | 27 | 37 | 39 | 219
+                    if a.ui.tour.is_some() && a.form.is_none() && a.popup.is_none() =>
+                {
+                    let step = a.ui.tour.unwrap_or_default();
+                    match wp.0 {
+                        27 => a.act(("tour", 6)),
+                        37 => a.act(("tour", step.saturating_sub(1))),
+                        13 | 39 => a.act(("tour", step + 1)),
+                        219 if step == 5 => a.act(("rail", 0)),
+                        _ => return false,
+                    }
                 }
                 27 => a.dismiss(),
                 33 => a.scroll_by(-383.),

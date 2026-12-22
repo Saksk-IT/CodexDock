@@ -116,7 +116,7 @@ enum ReleaseReader {
 final class Updates: ObservableObject {
     static let shared = Updates()
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-    @Published var message = "仅检查 Apple Silicon 正式发布的应用包。"
+    @Published var message = ""
     @Published private(set) var release: Release?
     var tag: String? { release.map { "v" + $0.version } }
     @Published var busy = false
@@ -224,38 +224,25 @@ final class Updates: ObservableObject {
 
 struct UpdateSettings: View {
     @ObservedObject var workspace: Workspace
-    @AppStorage("autoInstallMac") private var autoInstall = false
+    @Binding var autoCheck: Bool
+    @Binding var autoInstall: Bool
     @State private var confirming = false
     @ObservedObject private var updates = Updates.shared
-    @AppStorage("autoCheck") private var autoCheck = false
 
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 68, height: 68)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("CodexDock").font(.title.bold())
-                        Text("版本 \(Updates.version)  ·  Apple Silicon").foregroundStyle(.secondary)
-                    }
+        HStack(spacing: 22) {
+            DockLogo(size: 82)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("CodexDock").font(.system(size: 24, weight: .bold))
+                Text("macOS  ·  Apple Silicon  ·  v\(Updates.version)").foregroundStyle(DockInk.muted)
+                if !updates.message.isEmpty {
+                    Text(updates.message).foregroundStyle(DockInk.muted).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                Link("macOS 使用指南", destination: URL(string: "https://github.com/Saksk-IT/CodexDock/blob/main/docs/macOS.md")!)
-                Link("项目与许可", destination: URL(string: "https://github.com/Saksk-IT/CodexDock")!)
             }
-            Section("软件更新") {
-                Toggle("启动时及每小时自动检查更新", isOn: $autoCheck)
-                    .onChange(of: autoCheck) { if autoCheck { updates.check() } else { autoInstall = false } }
-                Toggle("自动下载并在正常退出时安装", isOn: $autoInstall)
-                    .disabled(!autoCheck)
-                    .onChange(of: autoInstall) { if autoInstall { updates.check() } }
-                Text("仅安装发布签名、版本和应用签名均通过校验的 Apple Silicon 包。仍有任务时跳过。")
-                    .font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    Text(updates.message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if updates.busy { ProgressView().controlSize(.small) }
-                    Button("检查更新") { updates.check() }.disabled(updates.busy)
-                }
+            Spacer(minLength: 0)
+            VStack(spacing: 6) {
+                if updates.busy { ProgressView().controlSize(.small) }
+                Button("检查更新") { updates.check() }.buttonStyle(DockButton(kind: .main, width: 123)).disabled(updates.busy)
                 if updates.prepared != nil {
                     Button("退出并安装…") { confirming = true }.disabled(updates.busy)
                         .confirmationDialog("保存好工作并退出 CodexDock？", isPresented: $confirming, titleVisibility: .visible) {
@@ -266,9 +253,33 @@ struct UpdateSettings: View {
                 } else if updates.tag != nil {
                     Button("下载并验证") { updates.download() }.disabled(updates.busy)
                 }
-                let path = updates.tag.map { "/tag/" + $0 } ?? ""
-                Link("在 GitHub 查看发布与下载", destination: URL(string: ReleaseReader.web + path)!)
             }
-        }.formStyle(.grouped)
+        }.padding(.leading, 34).padding(.trailing, 22).padding(.vertical, 16).frame(minHeight: 162).dockPanel()
+            #if LAYOUT_TEST
+            .background(LayoutProbe(name: "settings-panel-版本"))
+            #endif
+        SettingsPanel("更新偏好") {
+            SettingsLine("自动检查新版本", "检查适用于当前平台的正式版。") {
+                Toggle("自动检查新版本", isOn: $autoCheck).labelsHidden().onChange(of: autoCheck) {
+                    if !autoCheck { autoInstall = false }
+                }.help("启动时及每小时自动检查更新")
+            }
+            SettingsLine("自动下载并在退出时安装", "仅在下载完成并通过签名校验后安装。") {
+                Toggle("自动下载并在退出时安装", isOn: $autoInstall).labelsHidden().disabled(!autoCheck)
+                    .help("仅安装通过发布签名、版本和应用签名校验的 Apple Silicon 包。仍有任务时跳过。")
+            }
+        }
+        SettingsPanel("帮助") {
+            SettingsLine("使用手册", "查看账号、实例、代理及会话恢复的操作说明。") {
+                Menu {
+                    Link("macOS 使用指南", destination: URL(string: "https://github.com/Saksk-IT/CodexDock/blob/main/docs/macOS.md")!)
+                    Link("项目与许可", destination: URL(string: "https://github.com/Saksk-IT/CodexDock")!)
+                    let path = updates.tag.map { "/tag/" + $0 } ?? ""
+                    Link("在 GitHub 查看发布与下载", destination: URL(string: ReleaseReader.web + path)!)
+                } label: {
+                    Text("打开手册").fontWeight(.semibold).foregroundStyle(DockInk.text).frame(width: 123, height: 35).dockPanel(8)
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            }
+        }
     }
 }

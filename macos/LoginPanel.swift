@@ -367,7 +367,7 @@ struct LoginPage: View {
     }
 }
 
-private struct LoginFieldEditor: View {
+struct LoginFieldEditor: View {
     let email: String
     @Environment(\.dismiss) private var dismiss
     @State private var fields = LoginFields()

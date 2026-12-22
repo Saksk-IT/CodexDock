@@ -15,6 +15,7 @@ struct NodeManager: View {
     }
 
     var entry: Entry = .settings
+    var onMeasurement: (String, Int) -> Void = { _, _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var state = EngineStatus()
     @State private var working = false
@@ -164,7 +165,9 @@ struct NodeManager: View {
                 state = next
                 info = message
                 onSuccess?()
-                Journal.shared.add(kind, request: request, elapsed: ProcessInfo.processInfo.systemUptime - start)
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                if kind == "node-check", let node = selection { onMeasurement(node.route, Int(elapsed * 1000)) }
+                Journal.shared.add(kind, request: request, elapsed: elapsed)
             } catch {
                 info = error.localizedDescription
                 Journal.shared.add(kind, "failed", error: info, request: request,

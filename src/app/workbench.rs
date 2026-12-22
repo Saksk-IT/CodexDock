@@ -38,17 +38,6 @@ pub(super) struct TerminalLaunch {
     pub result: Receiver<Result<()>>,
 }
 
-struct TourOrigin {
-    page: usize,
-    rules_open: bool,
-    scope: Option<String>,
-    tab: usize,
-    scroll: f32,
-    collapsed: bool,
-    filter: usize,
-    search: String,
-}
-
 #[derive(Default)]
 pub struct Workbench {
     pub collapsed: bool,
@@ -59,7 +48,7 @@ pub struct Workbench {
     pub tab: usize,
     pub rail_start: usize,
     pub tour: Option<usize>,
-    before_tour: Option<TourOrigin>,
+    before_tour: Option<bool>,
     pub settings_tab: usize,
     pub rules_open: bool,
     pub recovery_checked: bool,
@@ -76,6 +65,37 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    pub fn tutorial(step: usize, collapsed: bool) -> Self {
+        let mut ui = Self {
+            tour: Some(step),
+            collapsed,
+            ..Self::default()
+        };
+        if step == 4 {
+            let examples = [
+                ("自定义 · 3 个账号", "账号测智", "进行中"),
+                ("alex.studio@example.com", "提前唤醒", "进行中"),
+                ("evan.studio@example.com", "刷新额度", "失败"),
+                ("前端开发 · 3 个项目", "会话恢复", "已完成"),
+                ("noah.studio@example.com", "账号授权", "已完成"),
+                ("jo.studio@example.com", "提前唤醒", "已完成"),
+                ("接口服务", "启动实例", "已完成"),
+                ("前端开发", "账号测智", "已取消"),
+            ];
+            ui.records = examples
+                .into_iter()
+                .enumerate()
+                .map(|(i, (who, title, state))| Record {
+                    stamp: now() - 83 * i as i64,
+                    title: title.into(),
+                    who: who.into(),
+                    state,
+                    message: String::new(),
+                })
+                .collect();
+        }
+        ui
+    }
     pub fn load(root: &Path) -> Self {
         Self {
             collapsed: root.join("sidebar-collapsed").is_file(),
@@ -238,61 +258,24 @@ impl App {
     pub(super) fn show_tour(&mut self, step: usize) -> Result<()> {
         if step >= codexdock_core::workbench::TOUR.len() {
             self.ui.tour = None;
-            if let Some(origin) = self.ui.before_tour.take() {
-                self.ui.collapsed = origin.collapsed;
-                self.ui.search = origin.search;
-                self.ui.filter = origin.filter;
-                self.ui.tab = origin.tab;
-                let scope = origin
-                    .scope
-                    .and_then(|id| self.data.units.iter().position(|u| u.profile.id == id));
-                if origin.page == DETAIL {
-                    if let Some(i) = scope {
-                        self.detail(i, origin.tab)?;
-                    } else {
-                        self.go(0);
-                    }
-                } else {
-                    self.go(origin.page);
-                    self.ui.rules_open = origin.rules_open;
-                    self.scope = scope;
-                }
-                self.scroll = origin.scroll;
+            if let Some(collapsed) = self.ui.before_tour.take() {
+                self.ui.collapsed = collapsed;
             }
             return self.remember("tour-complete", true);
         }
-        if self.ui.before_tour.is_none() {
-            self.ui.before_tour = Some(TourOrigin {
-                page: self.page,
-                rules_open: self.ui.rules_open,
-                scope: self
-                    .scope
-                    .and_then(|i| self.data.units.get(i))
-                    .map(|u| u.profile.id.clone()),
-                tab: self.ui.tab,
-                scroll: self.scroll,
-                collapsed: self.ui.collapsed,
-                search: std::mem::take(&mut self.ui.search),
-                filter: self.ui.filter,
-            });
-        }
+        // Replaying the tour must not navigate, clear a selection, or read real sessions.
+        self.ui.before_tour.get_or_insert(self.ui.collapsed);
         self.ui.collapsed = false;
-        self.ui.filter = 0;
         self.ui.tour = Some(step);
-        match step {
-            3 if !self.data.units.is_empty() && !self.data.accounts.is_empty() => {
-                self.detail(0, 0)?
-            }
-            4 => self.go(TASKS),
-            _ => self.go(0),
-        }
         Ok(())
     }
     pub(super) fn workbench_action(&mut self, key: &'static str, k: usize) -> Result<()> {
         match key {
             "rail" => {
                 self.ui.collapsed = !self.ui.collapsed;
-                self.remember("sidebar-collapsed", self.ui.collapsed)?;
+                if self.ui.tour.is_none() {
+                    self.remember("sidebar-collapsed", self.ui.collapsed)?;
+                }
             }
             "railStart" => self.ui.rail_start = k,
             "overviewList" => {

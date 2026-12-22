@@ -17,21 +17,59 @@ struct RecoveryBoard: View {
     @State private var results = [String: RecoveryCheck]()
     @State private var checking = Set<String>()
 
-    private var totals: String {
-        var result = RecoveryDisplay.Counts()
-        for row in items {
-            if let batch = workspace.recoveryLog[row.id]?.first {
-                result.add(batch, dispatchFailed: workspace.dispatchFailed(batch))
-            }
-        }
-        return result.summary
-    }
+    private var batches: [RecoveryBatch] { items.compactMap { workspace.recoveryLog[$0.id]?.first } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            if !scoped { toolbar }
+        VStack(alignment: .leading, spacing: 0) {
+            if !scoped { toolbar.padding(.bottom, 27) }
             board
+            footer.padding(.top, 8)
         }
+        .sheet(isPresented: $history) {
+            VStack(spacing: 16) {
+                HStack {
+                    Text("恢复日志").font(.system(size: 20, weight: .bold))
+                    Spacer()
+                    Button { history = false } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("关闭")
+                }
+                Divider()
+                ScrollView { RecoveryHistory(workspace: workspace, items: items) }
+                Divider()
+                HStack {
+                    Button("导出诊断") { workspace.exportDiagnostics() }.buttonStyle(DockButton())
+                    Spacer()
+                    Button("完成") { history = false }.buttonStyle(DockButton(kind: .main, width: 102))
+                        .keyboardShortcut(.defaultAction)
+                }
+            }.padding(24).frame(width: 710, height: 540).background(DockInk.panel)
+        }
+        .sheet(isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })) {
+            if let editor, let target = editor == RecoveryPlan.global ? item : items.first(where: { $0.id == editor }) {
+                RecoverySettings(workspace: workspace, item: target, selected: [], global: editor == RecoveryPlan.global)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 7) {
+            Image(systemName: scoped ? "checkmark.shield" : "info.circle")
+                .foregroundStyle(scoped ? DockInk.green : DockInk.muted)
+            if scoped {
+                Text("恢复操作仅适用于「\(item.name)」，不会向未确认的会话重复发送指令。")
+            } else {
+                Text("检查操作只读取会话状态。自动恢复默认关闭。")
+            }
+            Spacer(minLength: 0)
+            Button {
+                if scoped { workspace.detailTab = 1 } else { workspace.selection = "activities" }
+            } label: {
+                HStack(spacing: 7) {
+                    Text(scoped ? "最近会话" : "全部任务记录").font(.system(size: 13, weight: .medium))
+                    Image(systemName: "chevron.right").font(.system(size: 10))
+                }
+            }.buttonStyle(.plain).foregroundStyle(DockInk.blue).fixedSize()
+        }.font(.system(size: 12)).foregroundStyle(DockInk.muted).frame(minHeight: scoped ? 40 : 24)
     }
 
     private var toolbar: some View {
@@ -41,15 +79,12 @@ struct RecoveryBoard: View {
                 .background(LayoutProbe(name: "restore-title"))
                 #endif
             Spacer(minLength: 0)
-            if let openManual {
-                Button("手动恢复", action: openManual).buttonStyle(.plain).foregroundStyle(DockInk.blue)
-                    .padding(.trailing, 8).fixedSize()
-            }
-            Button(history ? "收起日志" : "恢复日志", systemImage: "clock.arrow.circlepath") { history.toggle() }
-                .buttonStyle(DockButton()).fixedSize()
+            Button("恢复日志", systemImage: "clock.arrow.circlepath") { history = true }
+                .buttonStyle(DockButton(width: 116)).fixedSize()
             if checking.isEmpty {
                 Button("检查全部", systemImage: "checkmark") { start(items) }
-                    .buttonStyle(DockButton(kind: .main)).fixedSize()
+                    .buttonStyle(DockButton(kind: .main, width: 116)).fixedSize()
+                    .contextMenu { if let openManual { Button("手动恢复", action: openManual) } }
                     .help("只检查各实例的会话，不会切换账号或发送消息")
             } else {
                 ProgressView().controlSize(.small)
@@ -59,23 +94,18 @@ struct RecoveryBoard: View {
     }
 
     private var board: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if scoped { scopedBanner.id("rules") } else { banner.id("rules") }
-                    if showPool { pool }
-                    if let editor, let target = editor == RecoveryPlan.global ? item : items.first(where: { $0.id == editor }) {
-                        RecoverySettings(workspace: workspace, item: target, selected: [],
-                                         global: editor == RecoveryPlan.global, onClose: { self.editor = nil })
-                            .id(editor)
-                            .disabled(editor != RecoveryPlan.global && workspace.recoveryTasks[editor] != nil)
-                    }
-                    header.padding(.top, scoped ? 6 : 16)
-                    if history { RecoveryHistory(workspace: workspace, items: items) }
-                    list(proxy)
-                }.padding(.trailing, 3).padding(.bottom, 8)
-            }.onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
-        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if scoped {
+                    scopedBanner.padding(.bottom, 27)
+                } else {
+                    banner
+                    if showPool { pool.padding(.top, 12) }
+                    header.padding(.top, 26).padding(.bottom, 19)
+                }
+                list
+            }
+        }.onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
         .task(id: workspace.recoveryRevision) { load() }
         .onChange(of: items.map(\.id)) {
             load()
@@ -92,32 +122,33 @@ struct RecoveryBoard: View {
     private var scopedBanner: some View {
         let scope = RecoveryPlan.scope(item.id)
         let plan = rules[scope]
-        let mode = plan?.options.mode.rawValue ?? (loadIssues[scope] == nil ? "已关闭" : "待迁移")
-        return HStack(spacing:18) {
+        let mode = plan?.options.mode.badgeTitle ?? (loadIssues[scope] == nil ? "已关闭" : "待迁移")
+        return HStack(spacing:20) {
             Image(systemName:"arrow.counterclockwise").font(.title2).foregroundStyle(DockInk.blue)
                 .frame(width:48,height:48).background(DockInk.tint,in:RoundedRectangle(cornerRadius:12))
-            VStack(alignment:.leading,spacing:10) {
+            VStack(alignment:.leading,spacing:16) {
                 HStack(spacing:12) {
                     Text("自动恢复").font(.system(size:16,weight:.bold))
-                    Text(mode).fontWeight(.semibold).foregroundStyle(DockInk.green)
-                    Text(scope == item.id ? "独立规则" : "跟随全局规则").foregroundStyle(DockInk.muted)
+                    RecoveryBadge(mode, active: plan?.options.mode.sends == true).padding(.trailing, 16)
+                    Text(scope == item.id ? "独立规则" : "跟随全局规则").font(.system(size:12)).foregroundStyle(DockInk.muted)
                 }
                 if let plan {
-                    Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% 时触发。").foregroundStyle(DockInk.muted)
+                    let suffix = plan.options.mode == .multi ? "时，最多并行恢复 \(plan.limit) 条会话。" :
+                        (plan.options.mode == .notify ? "时提醒。" : "时触发。")
+                    Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% " + suffix).foregroundStyle(DockInk.muted)
                 } else {
                     Text(loadIssues[scope] ?? "可为「\(item.name)」单独设置恢复条件。").foregroundStyle(DockInk.muted)
                 }
             }
             Spacer(minLength:0)
-            Button(editor == nil ? "实例规则" : "收起设置",systemImage:"slider.horizontal.3") {
-                editor = editor == nil ? item.id : nil
-            }.buttonStyle(DockButton())
-        }.padding(22).frame(minHeight:108).dockPanel()
+            Button("实例规则", systemImage: "slider.horizontal.3") { editor = item.id }
+                .buttonStyle(DockButton(width: 132))
+        }.font(.system(size: 13)).padding(.horizontal, 22).padding(.vertical, 12).frame(minHeight: 110).dockPanel()
     }
 
     private var banner: some View {
         let plan = rules[RecoveryPlan.global]
-        let mode = plan?.options.mode.rawValue ?? (loadIssues[RecoveryPlan.global] == nil ? "已关闭" : "待迁移")
+        let mode = plan?.options.mode.badgeTitle ?? (loadIssues[RecoveryPlan.global] == nil ? "已关闭" : "待迁移")
         return HStack(spacing: 14) {
             if viewport.width >= 490 {
                 Image(systemName: "arrow.counterclockwise").font(.title2.weight(.medium))
@@ -126,23 +157,25 @@ struct RecoveryBoard: View {
             }
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 10) {
-                    Text("全局自动恢复").font(.system(size: 16, weight: .bold)).foregroundStyle(DockInk.text)
+                    Text("全局自动恢复").font(.system(size: 15, weight: .bold)).foregroundStyle(DockInk.text)
                     Text(mode).font(.caption.bold()).foregroundStyle(DockInk.blue)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(DockInk.tint, in: RoundedRectangle(cornerRadius: 5))
                 }.fixedSize()
                 if let plan {
-                    Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% 时触发")
+                    Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% " + (plan.options.mode == .notify ? "时提醒" : "时触发"))
                 } else {
                     Text(loadIssues[RecoveryPlan.global] ?? "每个实例都可以单独设置恢复规则。")
                 }
             }.font(.system(size: 13)).foregroundStyle(DockInk.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button(showPool ? "收起账号" : "\(workspace.pool.count) 个备用账号") { showPool.toggle() }
+            Button(showPool ? "收起账号" : "\(workspace.authorizedPool.count) 个备用账号") { showPool.toggle() }
                 .buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(DockInk.blue).fixedSize()
-            Button(editor == RecoveryPlan.global ? "收起设置" : "全局设置", systemImage: "slider.horizontal.3") {
-                editor = editor == RecoveryPlan.global ? nil : RecoveryPlan.global
-            }.buttonStyle(DockButton()).fixedSize()
+                .padding(.trailing, viewport.width >= 800 ? 42 : 0)
+                .contextMenu { if let openManual { Button("手动恢复", action: openManual) } }
+            Button("全局设置", systemImage: "slider.horizontal.3") {
+                editor = RecoveryPlan.global
+            }.buttonStyle(DockButton(width: 116)).fixedSize()
             #if LAYOUT_TEST
             .background(LayoutProbe(name: "recovery-settings"))
             #endif
@@ -156,14 +189,15 @@ struct RecoveryBoard: View {
     private var pool: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("未绑定账号").font(.headline)
+                Text("备用账号").font(.headline)
                 Spacer()
+                if let openManual { Button("手动恢复", action: openManual) }
                 Button("刷新额度") { workspace.enqueue(workspace.refreshTargets) }
                     .disabled(workspace.state?.cli == nil || workspace.refreshTargets.isEmpty)
                 Button("前往账号库") { workspace.selection = "library" }
             }
-            if workspace.pool.isEmpty { Text("请先在账号库授权备用账号。").foregroundStyle(.secondary) }
-            ForEach(workspace.pool) { account in
+            if workspace.authorizedPool.isEmpty { Text("请先在账号库授权备用账号。").foregroundStyle(.secondary) }
+            ForEach(workspace.authorizedPool) { account in
                 HStack {
                     Text(account.name).lineLimit(1).truncationMode(.middle)
                     Spacer()
@@ -177,48 +211,49 @@ struct RecoveryBoard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { heading; summary }.fixedSize()
-                VStack(alignment: .leading, spacing: 3) { heading; summary }
-            }
+        let latest = batches
+        var counts = RecoveryDisplay.Counts()
+        for batch in latest { counts.add(batch, dispatchFailed: workspace.dispatchFailed(batch)) }
+        let projects = Set(latest.flatMap { $0.entries.map(\.target.project) }).count
+        let groups = [
+            ("执行中", counts.running, DockInk.blue), ("排队", counts.pending, DockInk.muted),
+            ("等待交互", counts.waiting, DockInk.orange), ("本轮完成", counts.resumed - counts.running, DockInk.green),
+            ("待核对", counts.uncertain, DockInk.orange), ("失败", counts.failed, Color.red),
+            ("已停止", counts.stopped, DockInk.muted), ("已跳过", counts.skipped, DockInk.muted)
+        ].filter { $0.1 > 0 }
+        return HStack(spacing: 12) {
+            Text("全部实例").font(.system(size: 16, weight: .bold)).foregroundStyle(DockInk.ink)
+            Text("\(projects) 个项目   ·   \(counts.total) 条会话").fixedSize().help(counts.summary)
             Spacer(minLength: 0)
-            if scoped {
-                Button(history ? "收起日志" : "实例日志", systemImage: "clock.arrow.circlepath") { history.toggle() }
-                    .buttonStyle(DockButton()).fixedSize()
-                if !checking.isEmpty { ProgressView().controlSize(.small) }
+            if viewport.width > 730 {
+                HStack(spacing: viewport.width > 920 ? 32 : 12) {
+                    ForEach(groups, id: \.0) { group in
+                        HStack(spacing: 7) {
+                            Circle().frame(width: 7, height: 7)
+                            Text("\(group.0) \(group.1)")
+                        }.foregroundStyle(group.2)
+                    }
+                }.lineLimit(1).padding(.trailing, 24).help(counts.summary)
             }
-        }
+        }.font(.system(size: 12)).foregroundStyle(DockInk.muted).frame(minHeight: 23)
     }
 
-    private var heading: some View { Text(scoped ? "本批进度" : "全部实例 · \(items.count)").font(.system(size:16,weight:.bold)).fixedSize() }
-    private var summary: some View {
-        Text(totals).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            .help("各实例最新一批会话的恢复结果")
-    }
-
-    private func list(_ proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 10) {
+    private var list: some View {
+        let first = items.first { workspace.recoveryLog[$0.id]?.first != nil }?.id
+        return VStack(spacing: 14) {
             ForEach(items) { row in
                 let id = row.id
                 let scope = RecoveryPlan.scope(id)
                 let rule = rules[scope]
                 let display = workspace.recoveryDisplay(row, rule: rule, unreadable: loadIssues[scope] != nil)
                 let issue = loadIssues[id]
-                // Reserve space for each collapsed instance before expanding a failed batch.
-                let roomForDetails = viewport.width >= 620 && viewport.height >= 390 + CGFloat(items.count) * 70
-                let autoShow = scoped || roomForDetails && display.tone == .failure && items.count <= 4 &&
-                    (workspace.recoveryLog[id]?.first?.entries.count ?? 0) <= 3
-                RecoveryInstanceRow(workspace: workspace, item: row, rule: rule, independent: scope == id,
+                let autoShow = scoped || viewport.width >= 740 && id == first
+                RecoveryInstanceRow(workspace: workspace, item: row, rule: rule, independent: scope == id, scoped: scoped,
                                     display: issue.map { .init(.attention, "读取失败", $0) } ?? display,
                                     expanded: Binding(get: { expanded[id] ?? autoShow }, set: { expanded[id] = $0 }),
                                     result: results[id], checking: checking.contains(id), scanBusy: !checking.isEmpty,
                                     check: { start([row]) }, clear: { results[id] = nil },
-                                    edit: {
-                                        editor = editor == id ? nil : id
-                                        if editor != nil { proxy.scrollTo("rules", anchor: .top) }
-                                    })
-                    .dockPanel()
+                                    edit: { editor = id })
             }
         }
     }

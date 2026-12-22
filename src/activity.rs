@@ -904,7 +904,7 @@ pub(super) fn wake(
 
 use crate::app::workbench::Workbench;
 use codexdock_core::workbench::{
-    usage_report, usage_share, usage_visible, UsageReport, Week, SCOPES,
+    daily_average, usage_report, usage_share, usage_visible, UsageReport, Week, SCOPES,
 };
 
 fn trend(c: &Canvas, week: &Week, x: f32, y: f32, ink: u32) {
@@ -994,11 +994,12 @@ fn summary(c: &Canvas, report: &UsageReport, Rect(x, y, w, h): Rect) {
     }
 }
 
-pub(super) fn account_usage(c: &mut Canvas, m: &Model, i: usize, k: usize, full: bool) {
-    let (x, y) = box_head(c, 760., 510., "用量统计");
-    if m.units.get(i).is_none() || m.account(i) != Some(k) {
+pub(super) fn account_usage(c: &mut Canvas, m: &Model, i: usize, k: usize) {
+    use chrono::Datelike;
+    let Some(unit) = m.units.get(i).filter(|_| m.account(i) == Some(k)) else {
+        let (x, y) = box_head(c, 762., 536., "用量统计");
         c.t(
-            x + 24.,
+            x + 28.,
             y + 86.,
             690.,
             "账号绑定已变化，请重新打开。",
@@ -1007,40 +1008,114 @@ pub(super) fn account_usage(c: &mut Canvas, m: &Model, i: usize, k: usize, full:
             false,
         );
         return;
-    }
+    };
+    let (x, y) = box_head(
+        c,
+        762.,
+        536.,
+        &format!("用量统计  ·  {}", unit.profile.name),
+    );
     let a = &m.accounts[k];
     let days = workspace::observations(a);
-    let report = usage_report(&[days], full);
-    c.t(
-        x + 24.,
-        y + 82.,
-        200.,
-        &m.units[i].profile.name,
-        14,
-        INK,
-        true,
-    );
-    c.t(x + 225., y + 82., 480., &a.contact.email, 14, SUB, false);
-    for (j, label) in ["今天", "近 7 天"].iter().enumerate() {
-        workspace::tab(
-            c,
-            Rect(x + 24. + j as f32 * 90., y + 118., 69., 43.),
-            label,
-            full == (j == 1),
-            ("accountWeek", j),
+    let report = usage_report(&[days], true);
+    c.glyph("user", x + 30., y + 97., 19., BLUE);
+    c.t(x + 62., y + 96., 555., &a.contact.email, 16, INK, true);
+    let plan = &a.contact.plan;
+    if !plan.is_empty() {
+        c.badge(
+            Rect(x + 659., y + 94., 73., 24.),
+            if plan.eq_ignore_ascii_case("plus") {
+                "Plus"
+            } else {
+                plan
+            },
+            BLUE,
+            0xe7efff,
         );
     }
-    summary(c, &report, Rect(x + 24., y + 181., 712., 195.));
+    c.line(x + 28., y + 139., x + 734., y + 139., LINE, 1.);
+    for (offset, label, value) in [
+        (31., "今日用量", days[6]),
+        (273., "近 7 天用量", report.total),
+        (515., "日均用量", daily_average(&days)),
+    ] {
+        let left = x + offset;
+        if offset > 31. {
+            c.line(left - 22., y + 157., left - 22., y + 222., LINE, 1.);
+        }
+        c.t(left, y + 158., 205., label, 13, SUB, false);
+        let amount = tokens(value);
+        c.t(left, y + 186., 152., &amount, 24, INK, true);
+        c.t(
+            left + (amount.chars().count() as f32 * 14. + 8.).min(154.),
+            y + 197.,
+            54.,
+            "Tokens",
+            12,
+            SUB,
+            false,
+        );
+    }
+    let peak = days.iter().flatten().copied().max().unwrap_or(0);
+    let scale = (peak as f64 / 20000.).ceil().max(1.) * 20000.;
+    for j in 0..3 {
+        let top = y + 262. + j as f32 * 55.;
+        c.right(
+            x + 17.,
+            top - 9.,
+            42.,
+            &tokens(Some((scale * (2 - j) as f64 / 2.) as u64)),
+            12,
+            SUB,
+            false,
+        );
+        c.line(x + 69., top, x + 728., top, LINE, 1.);
+    }
+    let weekday = Local::now().weekday().num_days_from_monday() as usize;
+    for (j, n) in days.iter().enumerate() {
+        let height = 110. * (n.unwrap_or(0) as f64 / scale) as f32;
+        let left = x + 69. + 93. * j as f32;
+        let ink = if j == 6 { BLUE } else { SUB };
+        if height > 0. {
+            c.fill(
+                Rect(left + 25., y + 372. - height, 43., height),
+                if j == 6 { BLUE } else { 0xcbd9ff },
+                5.,
+            );
+        }
+        let value = n
+            .map(|v| {
+                format!("{:.3}", v as f64 / 1000.)
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_owned()
+            })
+            .unwrap_or_else(|| "—".into());
+        c.center(
+            Rect(left, y + 347. - height, 93., 23.),
+            &value,
+            12,
+            ink,
+            true,
+        );
+        let label = if j == 6 {
+            "今天"
+        } else {
+            ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][(weekday + 1 + j) % 7]
+        };
+        c.center(Rect(left, y + 385., 93., 23.), label, 12, ink, false);
+    }
     c.t(
-        x + 24.,
-        y + 395.,
-        706.,
-        "仅显示当前绑定账号的用量。切换账号不会转移历史用量。",
+        x + 30.,
+        y + 430.,
+        700.,
+        "仅统计当前绑定账号的用量。切换账号后，历史用量仍归原账号。",
         13,
         SUB,
         false,
     );
-    c.button(Rect(x + 630., y + 449., 105., 36.), "完成", ("back", 0), 1);
+    c.line(x + 1., y + 468., x + 761., y + 468., LINE, 1.);
+    c.button(Rect(x + 642., y + 484., 96., 36.), "完成", ("back", 0), 1);
 }
 
 pub(super) fn usage(c: &mut Canvas, m: &Model, ui: &Workbench, top: f32, week: bool) -> f32 {

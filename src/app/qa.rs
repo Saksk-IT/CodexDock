@@ -331,10 +331,10 @@ impl App {
             if action.0 == "edit" {
                 assert_eq!(self.form.as_ref().unwrap().key, action);
             } else if action.0 == "usageDetail" {
-                assert!(matches!(self.popup, Some(Popup::AccountUsage(0, 2, true))));
+                assert!(matches!(self.popup, Some(Popup::AccountUsage(0, 2))));
                 snapshot(self, "detail-usage");
-                self.click_visible(("accountWeek", 0));
-                assert!(matches!(self.popup, Some(Popup::AccountUsage(0, 2, false))));
+                self.click_visible(("back", 0));
+                assert!(self.popup.is_none());
             }
             assert_eq!(
                 (self.page, self.scope, self.ui.tab),

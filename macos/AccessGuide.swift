@@ -58,11 +58,23 @@ struct AccessGuide: View {
     @State private var askedForAccessibility = false
     @State private var automation: OSStatus?
     @State private var requesting = false
-    @State private var folderStatus: String?
+    @State private var folders: [String: String] = [:]
     @State private var refreshID = UUID()
     @State private var fallback = false
 
     @State private var page = AccessPane.accessibility
+    init(firstLaunch: Bool = false) {
+        self.firstLaunch = firstLaunch
+    }
+
+    #if LAYOUT_TEST
+    init(preview: AccessPane, allowed: Bool = false) {
+        _page = State(initialValue: preview)
+        _trusted = State(initialValue: allowed)
+        _automation = State(initialValue: preview == .automation ? OSStatus(errAEEventWouldRequireUserConsent) : OSStatus(procNotFound))
+    }
+    #endif
+
     private let sections: [AccessPane] = [.accessibility, .automation, .notifications, .files, .apps, .disk]
     private let titles = ["辅助功能", "自动化", "额度通知", "文件与文件夹", "App 管理", "完全磁盘访问权限"]
     private let icons = ["accessibility", "macwindow", "bell", "folder", "shippingbox", "lock"]
@@ -71,64 +83,75 @@ struct AccessGuide: View {
         switch pane {
         case .accessibility: return trusted ? "已允许" : "未允许"
         case .automation:
-            return automation == noErr
-                ? "已允许" : (automation == OSStatus(errAEEventWouldRequireUserConsent) ? "待申请" : "待核对")
+            if automation == OSStatus(procNotFound) { return "未运行" }
+            if automation == OSStatus(errAEEventNotPermitted) { return "未允许" }
+            if automation == OSStatus(errAEEventWouldRequireUserConsent) { return "待申请" }
+            return automation == noErr ? "已允许" : "待核对"
         case .notifications:
             switch notification {
             case .authorized, .provisional, .ephemeral: return "已允许"
             case .denied: return "未允许"
             default: return "待申请"
             }
-        case .files: return folderStatus == nil ? "未检查" : "查看结果"
+        case .files:
+            if folders.isEmpty { return "未检查" }
+            if requesting && page == .files { return "检查中" }
+            return folders.values.contains("无法打开") ? "需核对" : "可打开"
         case .apps: return "手动核对"
         case .disk: return "按需开启"
         }
     }
-    private var guidance: (String, String, String, String) {
+    private typealias Guide = (summary: String, steps: [(String, String)], note: String)
+    private var guidance: Guide {
         switch page {
         case .accessibility:
-            return (
-                "定位窗口时，允许 CodexDock 恢复最小化的窗口，并将它带到前台。",
-                "首次申请时，按系统提示前往上方路径。没有弹出提示时，可手动打开。",
-                "找到 CodexDock，打开右侧开关。没有当前版本时，可用「＋」添加。",
-                "辅助功能允许应用控制电脑。只为可信版本开启，跳过后可手动切换窗口。"
-            )
+            return ("定位窗口时，允许 CodexDock 恢复最小化的窗口，并将它带到前台。", [
+                ("打开「辅助功能」", "首次申请时，按系统提示前往上方路径。若没有弹出提示，可手动打开。"),
+                ("找到 CodexDock，打开右侧开关", "请核对应用来源和版本。列表中没有时，点「＋」选择当前应用。"),
+                ("切回 CodexDock，确认状态", "返回后会自动检查。若状态未更新，请点「重新检查」。")
+            ], "辅助功能允许应用控制电脑。只为可信版本开启，跳过后可手动切换窗口。")
         case .automation:
-            return (
-                "仅用于向已运行的 ChatGPT 或 Codex 请求重新显示窗口。",
-                "先启动目标桌面应用，再返回这里点「重新检查」。",
-                "如显示「待申请」，点「申请自动化」，核对系统提示中的目标应用后允许。",
-                "只有实际请求过的目标才会出现在自动化列表中。"
-            )
+            return ("让正在运行的 ChatGPT 或 Codex 重新显示已打开的实例窗口。", [
+                ("先打开桌面客户端", "保持 ChatGPT 或 Codex 正在运行，再回到这里申请自动化权限。"),
+                ("按系统提示确认目标应用", "在「自动化」中展开 CodexDock，只允许需要重开窗口的客户端。"),
+                ("回到这里检查", "检测只核对重开窗口的权限，不会启动客户端或发送指令。")
+            ], "若暂不允许，可以自己打开客户端窗口。")
         case .notifications:
-            return (
-                "开启低额度提醒后，允许系统显示通知。",
-                "点「申请通知」，或在系统设置的通知列表中选择 CodexDock。",
-                "打开「允许通知」，选择合适的提醒样式。",
-                "通知权限和低额度阈值分别设置。可在「额度与提醒」里选择阈值。"
-            )
+            return ("在额度不足时接收系统提醒。关闭后，仍可在工作台查看剩余额度。", [
+                ("先申请通知权限", "macOS 询问时可选择允许或暂不允许。"),
+                ("若之前拒绝过，请在「通知」中找到 CodexDock", "打开「允许通知」，再根据偏好选择通知方式。"),
+                ("回到这里确认状态", "返回后会重新检查。提醒阈值可在「额度与提醒」中调整。")
+            ], "不授权只影响系统通知，不影响手动查看额度。")
         case .files:
-            return (
-                "项目位于文稿或桌面时，请核对相应的文件夹权限。",
-                "点「检查文稿和桌面」，按需回应两个目录的系统提示。",
-                "在「文件与文件夹」展开 CodexDock，仅开启需要访问的目录。",
-                folderStatus ?? "只检查能否打开目录，不列出文件，也不读取文件内容。"
-            )
+            return ("访问文稿或桌面中的项目时，macOS 可能会分别询问这两个目录。", [
+                ("检查文稿和桌面", "按顺序尝试只读打开两个目录。macOS 可能分别询问，可按项目位置选择。"),
+                ("如需更改，请检查「文件与文件夹」", "在 CodexDock 下核对相应目录，再回来重新检查文稿和桌面。")
+            ], "检查不会列出文件名、读取文件内容或创建文件。")
         case .apps:
-            return (
-                "重开实例时，ChatGPT 可能需要更新 Codex Computer Use。",
-                "仅在系统提示阻止修改 App 时打开此项，先确认提示涉及的应用和版本。",
-                "在列表中核对当前版本。需要时允许修改应用，必要时按系统提示验证身份。",
-                "此项需在系统设置中手动核对，完全磁盘访问权限无法替代它。"
-            )
+            return ("重开实例时，ChatGPT 可能需要更新实例里的 Codex Computer Use。", [
+                ("先核对系统提示", "只有当 macOS 提示已阻止修改 App 时，再检查这里的设置。"),
+                ("核对当前版本", "在「App 管理」中找到相应应用。确认需要后，再允许它修改其他 App。"),
+                ("回到原实例重试", "工作台不会通过修改其他 App 来测试权限。请在系统设置中手动核对。")
+            ], "App 管理与完全磁盘访问权限相互独立，请分别核对。")
         case .disk:
-            return (
-                "可选。仅在工作确实需要访问受保护的数据时考虑开启。",
-                "先检查具体文件夹能否授权，确认较小的访问范围无法满足需要。",
-                "核对当前应用后再打开开关，按系统提示重新启动应用。",
-                "此权限可能允许读取其他应用的受保护数据。一般使用可直接跳过。"
-            )
+            return ("这项权限范围很广，允许访问其他应用的受保护数据。一般无需开启。", [
+                ("先检查项目所在目录", "仅需访问文稿或桌面时，优先使用「文件与文件夹」的单独授权。"),
+                ("确有需要时，核对应用与版本", "确认信任该应用后，再在「完全磁盘访问权限」中操作。"),
+                ("按系统提示完成", "请在系统设置中手动确认。工作台不会读取其他应用的数据来测试权限。")
+            ], "完全磁盘访问权限不能替代 App 管理，也不是恢复会话的必要条件。")
         }
+    }
+
+    private func tone(_ pane: AccessPane) -> Color {
+        switch status(pane) {
+        case "已允许", "可打开": return DockInk.palette[0]
+        case "未允许", "需核对": return DockInk.orange
+        default: return DockInk.muted
+        }
+    }
+
+    private func reveal() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
     var body: some View {
@@ -151,11 +174,12 @@ struct AccessGuide: View {
                 DockLogo(size: 32)
                 Text(Bundle.main.bundleURL.lastPathComponent).bold().lineLimit(1).truncationMode(.middle).textSelection(
                     .enabled)
+                Text(Bundle.main.bundleIdentifier == "io.github.saksk-it.CodexDock" ? "正式版" : "测试版")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(DockInk.blue)
+                    .padding(.horizontal, 8).frame(height: 22).background(DockInk.tint, in: RoundedRectangle(cornerRadius: 6))
                 Text("请在系统设置中核对当前打开的版本").foregroundStyle(DockInk.muted)
                 Spacer()
-                Button("在访达中显示",systemImage:"folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                }.buttonStyle(.link)
+                Button("在访达中显示", systemImage: "folder", action: reveal).buttonStyle(.plain).foregroundStyle(DockInk.blue)
             }.padding(.horizontal, 26).frame(height: 62).background(DockInk.rail)
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 9) {
@@ -169,10 +193,10 @@ struct AccessGuide: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: icons[i]).frame(width: 17)
-                                Text(titles[i]).fontWeight(.medium)
+                                Text(titles[i]).font(.system(size: 14, weight: .medium))
                                 Spacer()
-                                Text(status(sections[i])).font(.caption).foregroundStyle(DockInk.muted)
-                            }.padding(.horizontal, 12).frame(height: 44).contentShape(Rectangle())
+                                Text(status(sections[i])).font(.system(size: 12, weight: .medium)).foregroundStyle(tone(sections[i]))
+                            }.padding(.horizontal, 14).frame(height: 46).contentShape(Rectangle())
                                 .foregroundStyle(i == index ? DockInk.blue : DockInk.text)
                                 .background(
                                     i == index ? DockInk.tint : Color.clear, in: RoundedRectangle(cornerRadius: 9))
@@ -181,7 +205,7 @@ struct AccessGuide: View {
                     Spacer()
                     Divider()
                     Button("打不开系统设置？",systemImage:"info.circle") { fallback.toggle() }.buttonStyle(.link).padding(.leading,12)
-                }.padding(.horizontal,14).padding(.vertical,22).frame(width:285)
+                }.padding(.horizontal,14).padding(.vertical,22).frame(width:296)
                 Divider()
                 instructions
             }
@@ -194,7 +218,7 @@ struct AccessGuide: View {
                     .keyboardShortcut(.defaultAction).disabled(requesting).accessibilityIdentifier("access-continue")
             }.foregroundStyle(DockInk.muted).padding(.horizontal,26).frame(height:70)
         }.frame(width:min(980,(NSScreen.main?.visibleFrame.width ?? 1080)-40),height:min(708,(NSScreen.main?.visibleFrame.height ?? 800)-70))
-        .background(DockInk.panel).foregroundStyle(DockInk.ink).tint(DockInk.blue)
+        .background(DockInk.panel).foregroundStyle(DockInk.ink).tint(DockInk.blue).font(.system(size: 13))
         .onAppear { Journal.shared.add("access-guide", "open") }
         .task(id: refreshID) { await refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -204,58 +228,93 @@ struct AccessGuide: View {
 
     private var instructions: some View {
         let guide = guidance
-        let name = titles[index]
-        let route = page == .notifications ? "系统设置  ›  通知  ›  CodexDock" : "系统设置  ›  隐私与安全  ›  " + name
-        let steps = [
-            ("打开「\(name)」", guide.1), ("核对当前应用", guide.2),
-            ("切回 CodexDock，确认状态", index < 3 ? "返回后会自动检查，若状态未更新，请点「重新检查」。" : "请在系统设置中手动核对，返回后再试一次原操作。"),
-        ]
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(name).font(.system(size: 20, weight: .bold))
-                Text(status(page)).font(.caption).foregroundStyle(
-                    status(page) == "已允许" ? DockInk.green : DockInk.orange
-                )
-                .padding(6).background(DockInk.rail, in: RoundedRectangle(cornerRadius: 6))
-            }
-            Text(guide.0).foregroundStyle(DockInk.text)
-            Label(route, systemImage: "slider.horizontal.3").padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        let route = page == .notifications ? "系统设置  ›  通知  ›  CodexDock" : "系统设置  ›  隐私与安全  ›  " + titles[index]
+        let granted = page == .accessibility && trusted
+        let warning = page == .apps || page == .disk
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 16) {
+                Text(titles[index]).font(.system(size: 20, weight: .bold))
+                Text(status(page)).font(.system(size: 12, weight: .medium)).foregroundStyle(tone(page))
+                    .padding(.horizontal, 8).frame(height: 24)
+                    .background(tone(page).opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+            }.frame(height: 28)
+            Text(guide.summary).font(.system(size: 14)).foregroundStyle(DockInk.text).padding(.vertical, 15)
+            Label(route, systemImage: "slider.horizontal.3").fontWeight(.medium).padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(DockInk.rail, in: RoundedRectangle(cornerRadius: 8))
             ScrollView {
-                VStack(alignment: .leading, spacing: 21) {
-                    ForEach(0..<3) { i in
-                        HStack(alignment: .top, spacing: 12) {
-                            Text("\(i+1)").bold().foregroundStyle(DockInk.blue).frame(width: 24, height: 24).background(
-                                DockInk.tint, in: RoundedRectangle(cornerRadius: 7))
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(steps[i].0).bold()
-                                Text(steps[i].1).foregroundStyle(DockInk.muted).fixedSize(
-                                    horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 18) {
+                    if granted {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Label("辅助功能已允许", systemImage: "checkmark.circle")
+                                .font(.system(size: 16, weight: .semibold)).foregroundStyle(DockInk.palette[0])
+                            Text("可以回到原实例再试一次「定位窗口」。").font(.system(size: 14))
+                            Text("可随时在系统设置中调整或撤销。").foregroundStyle(DockInk.muted)
+                        }.padding(.horizontal, 24).frame(maxWidth: .infinity, minHeight: 157, alignment: .leading)
+                            .background(DockInk.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 12)).padding(.bottom, 14)
+                    } else {
+                        ForEach(guide.steps.indices, id: \.self) { i in
+                            HStack(alignment: .top, spacing: 12) {
+                                Text("\(i + 1)").font(.system(size: 12, weight: .semibold)).foregroundStyle(DockInk.blue)
+                                    .frame(width: 23, height: 23).background(DockInk.tint, in: RoundedRectangle(cornerRadius: 7))
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(guide.steps[i].0).font(.system(size: 14, weight: .semibold))
+                                    Text(guide.steps[i].1).foregroundStyle(DockInk.muted).fixedSize(horizontal: false, vertical: true)
+                                }.padding(.top, 2)
+                            }.frame(minHeight: 50, alignment: .top)
+                            if page == .files && i == 0 {
+                                HStack(spacing: 12) {
+                                    ForEach(["文稿", "桌面"], id: \.self) { name in
+                                        HStack {
+                                            Label(name, systemImage: "folder")
+                                            Spacer()
+                                            Text(folders[name] ?? "未检查").foregroundStyle(DockInk.muted)
+                                        }.padding(.horizontal, 18).frame(height: 52)
+                                            .background(DockInk.rail, in: RoundedRectangle(cornerRadius: 9))
+                                    }
+                                }
                             }
                         }
                     }
-                    Label(fallback ? "请手动打开「\(route)」。可用上方「在访达中显示」核对版本。" : guide.3, systemImage: "checkmark.shield")
-                        .foregroundStyle(DockInk.text).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DockInk.rail, in: RoundedRectangle(cornerRadius: 8))
-                }.padding(.top, 4)
+                    let hint = granted ? "其他权限保持原有状态。可以继续查看，也可以直接完成。" : guide.note
+                    HStack(spacing: 10) {
+                        Image(systemName: warning ? "exclamationmark.circle" : (index == 1 || index == 2 ? "info.circle" : "checkmark.shield"))
+                            .font(.system(size: 15)).foregroundStyle(warning ? DockInk.orange : DockInk.muted)
+                        Text(fallback ? "请手动打开「\(route)」。可用上方「在访达中显示」核对版本。" : hint)
+                            .foregroundStyle(DockInk.text).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                        .background(warning ? Color.orange.opacity(0.13) : DockInk.rail, in: RoundedRectangle(cornerRadius: 8))
+                }.padding(.top, 23).padding(.bottom, 4)
             }.id(page)
-            HStack {
-                Spacer()
-                Button("打开系统设置") { open(page) }.buttonStyle(DockButton(width: 146))
-                    .accessibilityIdentifier(
-                        page == .apps ? "access-apps" : page == .disk ? "access-disk" : "access-settings")
-                Group {
-                    if page == .accessibility && !trusted && !askedForAccessibility {
-                        Button("申请辅助功能", action: requestAccessibility)
-                    } else if page == .files {
-                        Button("检查文稿和桌面", action: checkFolders).accessibilityIdentifier("access-folders")
-                    } else if page == .automation && automation == OSStatus(errAEEventWouldRequireUserConsent) {
-                        Button("申请自动化", action: requestAutomation)
-                    } else if page == .notifications && status(page) == "待申请" {
-                        Button("申请通知", action: requestNotifications)
-                    }
-                }.buttonStyle(DockButton(kind: .main, width: 154))
-            }.disabled(requesting)
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if granted {
+                    Button("查看自动化") { page = .automation; fallback = false }
+                        .buttonStyle(DockButton(kind: .main, width: 164))
+                } else if page == .apps {
+                    Button("在访达中显示", action: reveal).buttonStyle(DockButton(width: 154))
+                    Button("打开 App 管理") { open(.apps) }.buttonStyle(DockButton(kind: .main, width: 157))
+                        .accessibilityIdentifier("access-apps")
+                } else if page == .disk {
+                    Button("打开磁盘设置") { open(.disk) }.buttonStyle(DockButton(width: 154)).accessibilityIdentifier("access-disk")
+                    Button("先检查文件夹") { page = .files; fallback = false }.buttonStyle(DockButton(kind: .main, width: 154))
+                } else {
+                    let title = page == .notifications ? "打开通知设置" : (page == .automation ? "打开自动化设置" : "打开系统设置")
+                    Button(title) { open(page) }.buttonStyle(DockButton(width: page == .accessibility ? 146 : 155))
+                        .accessibilityIdentifier("access-settings")
+                    Group {
+                        if page == .accessibility && !askedForAccessibility {
+                            Button("申请辅助功能", action: requestAccessibility)
+                        } else if page == .files {
+                            Button("检查文稿和桌面", action: checkFolders).accessibilityIdentifier("access-folders")
+                        } else if page == .automation && automation == OSStatus(errAEEventWouldRequireUserConsent) {
+                            Button("申请自动化", action: requestAutomation)
+                        } else if page == .notifications && status(page) == "待申请" {
+                            Button("申请通知", action: requestNotifications)
+                        }
+                    }.buttonStyle(DockButton(kind: .main, width: page == .files ? 181 : (page == .accessibility ? 154 : 140)))
+                }
+            }.disabled(requesting).padding(.top, 10)
         }.padding(.horizontal, 30).padding(.vertical, 25)
     }
 
@@ -284,16 +343,15 @@ struct AccessGuide: View {
         guard !requesting else { return }
         requesting = true
         Task {
-            var results = [String]()
+            folders.removeAll()
             for (name, directory) in [("文稿", FileManager.SearchPathDirectory.documentDirectory), ("桌面", .desktopDirectory)] {
-                folderStatus = "正在检查“\(name)”，请留意系统提示。"
+                folders[name] = "正在检查…"
                 let readable = await Task.detached {
                     guard let url = FileManager.default.urls(for: directory, in: .userDomainMask).first else { return false }
                     return AccessSetup.canOpenFolder(url)
                 }.value
-                results.append(name + (readable ? "可打开" : "无法打开，请核对设置"))
+                folders[name] = readable ? "可打开" : "无法打开"
             }
-            folderStatus = results.joined(separator: " · ")
             requesting = false
         }
     }

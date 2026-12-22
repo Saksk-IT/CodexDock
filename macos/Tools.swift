@@ -4,6 +4,10 @@ import UniformTypeIdentifiers
 struct SessionView: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
+    var local = false
+    @State private var completeOnly = false
+    @State private var newest = true
+    @State private var manual = false
     @State private var page: History?
     @State private var reading: Session?
     @State private var query = ""
@@ -25,11 +29,92 @@ struct SessionView: View {
         }
     }
 
-    var body: some View {
+    private var recent: some View {
+        let now = Date()
+        let all = (page?.threads ?? []).map {
+            IndexedSession(instance: item, session: $0, readAt: now).displaying(workspace.recoveryLog[item.id]?.first)
+        }
+        let done = all.filter { $0.matchesState(6) }
+        let shown = completeOnly ? done : all
+        let ordered = newest ? shown : Array(shown.reversed())
+        let projects = Set(shown.compactMap(\.session.cwd))
+        let entries = ordered
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Text("最近会话").font(.system(size: 16, weight: .bold))
+                Text("\(projects.count) 个项目  ·  \(shown.count) 条会话").font(.system(size: 12)).foregroundStyle(DockInk.muted)
+                Spacer(minLength: 0)
+                if loading { ProgressView().controlSize(.small) }
+                HStack(spacing: 0) {
+                    ForEach([false, true], id: \.self) { doneOnly in
+                        Button { completeOnly = doneOnly } label: {
+                            Text(doneOnly ? "已完成  \(done.count)" : "全部  \(all.count)")
+                                .font(.system(size: 13, weight: completeOnly == doneOnly ? .semibold : .medium))
+                                .foregroundStyle(completeOnly == doneOnly ? DockInk.blue : DockInk.muted)
+                                .frame(width: 107, height: 28)
+                                .background(completeOnly == doneOnly ? DockInk.panel : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(completeOnly == doneOnly ? .isSelected : [])
+                        #if LAYOUT_TEST
+                        .background(SidebarProbe(key: doneOnly ? "recent-done" : "recent-all"))
+                        #endif
+                    }
+                }.padding(3).background(DockInk.line, in: RoundedRectangle(cornerRadius: 8))
+            }.padding(.top, 6).padding(.bottom, 20)
+            if let error { Text(error).foregroundStyle(DockInk.orange).padding(.bottom, 8) }
+            if entries.isEmpty {
+                ContentUnavailableView(loading ? "正在读取会话…" : (completeOnly ? "没有已确认完成的会话" : "还没有会话"),
+                    systemImage: "bubble.left.and.bubble.right")
+            } else {
+                SessionTable(entries: entries, local: true, newest: $newest, marked: .constant([])) { entry in
+                    HStack(spacing: 15) {
+                        Button(entry.delivery == .uncertain ? "核对" : "查看") { reading = entry.session }.buttonStyle(.plain).foregroundStyle(DockInk.blue)
+                        Menu {
+                            restoreMenu(entry.session)
+                            Divider()
+                            Button("手动恢复与筛选…") { manual = true }
+                            Button("刷新会话") { Task { await load() } }.disabled(loading)
+                        } label: {
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(DockInk.blue)
+                                .frame(width: 20, height: 28).contentShape(Rectangle())
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("会话操作")
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 12) {
+                Label("只显示「\(item.name)」的本地会话。审批与输入请在原窗口中处理。", systemImage: "info.circle")
+                    .foregroundStyle(DockInk.muted).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if let cursor = page?.cursor {
+                    Button("载入更多") { Task { await load(cursor) } }.disabled(loading)
+                }
+                if all.isEmpty { Button("刷新") { Task { await load() } }.disabled(loading) }
+                Button { workspace.detailTab = 2 } label: {
+                    HStack { Text("查看恢复进度"); Image(systemName: "chevron.right").font(.caption) }
+                }
+            }.font(.system(size: 12)).buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(height: 42)
+        }.contextMenu {
+            Button("刷新会话") { Task { await load() } }.disabled(loading)
+            Button("手动恢复与筛选…") { manual = true }
+        }
+    }
+
+    @ViewBuilder private func restoreMenu(_ row: Session) -> some View {
+        Group {
+            Button("在原项目恢复") { workspace.run(["terminal-resume", item.id, row.id]) }
+            Button("在当前实例项目恢复") { workspace.run(["terminal-resume-here", item.id, row.id]) }
+            Divider()
+            Button("互换账号并在原项目恢复…") { switching = row }
+        }.disabled(row.isActive || loading)
+    }
+
+    private var manualList: some View {
         VStack(alignment: .leading, spacing: 10) {
             let hasRows = page?.threads.isEmpty == false
             let enabled = RecoveryPlan.enabled(item.id)
             let recovering = workspace.recoveryTasks[item.id] != nil
+            if local { Button("返回最近会话") { manual = false }.buttonStyle(.link) }
             HStack(spacing: 8) {
                 TextField("搜索已加载的会话或项目", text: $query).textFieldStyle(.roundedBorder)
                     .disabled(!hasRows)
@@ -127,10 +212,7 @@ struct SessionView: View {
                         }
                         Button("查看") { reading = row }
                         Menu("恢复") {
-                            Button("在原项目恢复") { workspace.run(["terminal-resume", item.id, row.id]) }
-                            Button("在当前实例项目恢复") { workspace.run(["terminal-resume-here", item.id, row.id]) }
-                            Divider()
-                            Button("互换账号并在原项目恢复…") { switching = row }
+                            restoreMenu(row)
                         }.fixedSize().disabled(row.isActive)
                     }.padding(.vertical, 6)
                 }.listStyle(.plain).scrollContentBackground(.hidden)
@@ -139,15 +221,25 @@ struct SessionView: View {
                 Button("载入更多") { Task { await load(cursor) } }.disabled(loading)
             }
         }
+    }
+
+    var body: some View {
+        Group {
+            if local && !manual { recent } else { manualList }
+        }
         #if LAYOUT_TEST
         .task {
+            if !workspace.layoutSessions.isEmpty {
+                page = History(threads: workspace.layoutSessions.filter { $0.instance.id == item.id }.map(\.session), cursor: nil)
+                return
+            }
             page = History(threads: item.hasLogin ? [
                 Session(id: "thread-1", title: "继续完成测试文档的修复与回归验证", cwd: "/example/project", status: "idle", updated: 1700000000),
                 Session(id: "thread-2", title: "核对较长的项目标题是否会影响右侧的查看和恢复按钮", cwd: "/example/design", status: "active", updated: 1700000001)
             ] : [], cursor: nil)
         }
         #else
-        .task { await load() }
+        .task { try? workspace.loadRecoveryLog(item.id); await load() }
         #endif
         .onChange(of: query) { marked.removeAll() }
         .onChange(of: status) { marked.removeAll() }
@@ -301,11 +393,12 @@ struct ActivitiesView: View {
                     .background(LayoutProbe(name: "activities-title"))
                 #endif
             Spacer()
-            Button("导出诊断", systemImage: "square.and.arrow.down", action: diagnostics).buttonStyle(DockButton())
+            Button("导出诊断", systemImage: "arrow.down.to.line", action: workspace.exportDiagnostics).buttonStyle(DockButton(width: 114))
             MoreActions(title: "任务记录操作") {
                 Button("会话总览") { workspace.selection = "sessions" }
                 Button("清空记录…", role: .destructive) { clearing = true }.disabled(workspace.activities.isEmpty)
             }
+            .frame(width: 36, height: 35).dockPanel(8)
             Button("新建任务", systemImage: "plus") { composing = true }
                 .buttonStyle(DockButton(kind: .main, width: 116)).disabled(workspace.library.isEmpty)
         }
@@ -315,7 +408,7 @@ struct ActivitiesView: View {
         HStack {
             Label(workspace.rememberReplies ? "任务回复仅保存在本机" : "任务回复仅保留到退出", systemImage: "lock")
                 .foregroundStyle(DockInk.muted)
-            Button("保存设置") { saving = true }
+            Button("保存设置") { saving = true }.padding(.leading, 20)
             Spacer()
             Button("查看会话正文  ›") { workspace.selection = "sessions" }
         }.font(.system(size: 12)).buttonStyle(.plain).foregroundStyle(DockInk.blue)
@@ -423,6 +516,9 @@ struct ActivitiesView: View {
             regular = $0
         }
         .pageInset()
+        .onAppear {
+            if workspace.openFailures { filter = 2; workspace.openFailures = false }
+        }
         .onChange(of: workspace.showTests) {
             search = ""; filter = 0; category = 0
         }
@@ -436,27 +532,21 @@ struct ActivitiesView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
-            Picker("记录类型", selection: $category) {
-                Text("全部类型").tag(0)
-                Text("测智批次").tag(1)
-                Text("其他记录").tag(2)
-            }.labelsHidden().frame(width: 115)
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(DockInk.muted)
-                TextField("搜索账号、实例、任务或回复", text: $search).textFieldStyle(.plain)
-                if !search.isEmpty {
-                    Button {
-                        search = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }.buttonStyle(.plain)
-                }
-            }.padding(.horizontal, 10).frame(height: 35).dockPanel(8)
+        let choices = ["全部类型", "测智批次", "其他记录"]
+        return HStack(spacing: 10) {
+            DockMenuField(title: choices[category], width: 124) {
+                Picker("记录类型", selection: $category) {
+                    ForEach(choices.indices, id: \.self) { i in Text(choices[i]).tag(i) }
+                }.pickerStyle(.inline)
+            }
+            DockSearchField(prompt: "搜索账号、实例、任务或回复", text: $search)
         }
     }
 
-    private func diagnostics() {
+}
+
+extension Workspace {
+    func exportDiagnostics() {
         let panel = NSSavePanel()
         panel.message = "包含最近 2,000 条操作及独立的 2,000 条恢复阶段、连接版本和错误类别。已排除账号名称、路径、凭据及会话正文。"
         panel.nameFieldStringValue = "CodexDock-diagnostics.json"
@@ -465,12 +555,12 @@ struct ActivitiesView: View {
         var report: [String: Any] = [
             "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
             "system": ProcessInfo.processInfo.operatingSystemVersionString,
-            "instances": workspace.active.count,
-            "accounts": workspace.library.count,
-            "running": workspace.active.filter { $0.pid != nil }.count,
-            "desktopFound": workspace.state?.desktop != nil,
-            "cliFound": workspace.state?.cli != nil,
-            "tasks": workspace.activities.map { ["action": Journal.operation($0.title),
+            "instances": self.active.count,
+            "accounts": self.library.count,
+            "running": self.active.filter { $0.pid != nil }.count,
+            "desktopFound": self.state?.desktop != nil,
+            "cliFound": self.state?.cli != nil,
+            "tasks": self.activities.map { ["action": Journal.operation($0.title),
                 "outcome": $0.failed ? "failed" : ($0.wasCancelled == true ? "cancelled" : "completed")] }
         ]
         do {
@@ -481,7 +571,7 @@ struct ActivitiesView: View {
         }
         catch {
             Journal.shared.add("diagnostics", "failed", error: error.localizedDescription)
-            workspace.error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }

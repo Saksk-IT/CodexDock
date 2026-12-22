@@ -4,7 +4,7 @@ struct RecoveryInstanceRow: View {
     @ObservedObject var workspace: Workspace
     let item: Instance
     let rule: RecoveryPlan?
-    let independent: Bool
+    let independent, scoped: Bool
     let display: RecoveryDisplay
     @Binding var expanded: Bool
     let result: RecoveryCheck?
@@ -12,6 +12,14 @@ struct RecoveryInstanceRow: View {
     let check, clear, edit: () -> Void
     @State private var confirmation: Confirmation?
     @State private var binding = false
+    @State private var log = false
+    @State private var control: BatchControl?
+    @State private var width: CGFloat = 0
+
+    private struct BatchControl: Identifiable {
+        let id: UUID
+        let pause: Bool
+    }
 
     private enum Confirmation {
         case restart(Instance), discard(UUID), handoff(Instance, UUID)
@@ -54,20 +62,14 @@ struct RecoveryInstanceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    identity.frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
-                    state.frame(minWidth: 175, maxWidth: .infinity, alignment: .leading)
-                    actions.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack { identity; Spacer(minLength: 0); actions.fixedSize() }
-                    state.padding(.leading, 20)
-                }
-            }.padding(.horizontal, 14).padding(.vertical, 11)
-            #if LAYOUT_TEST
-            .background(LayoutProbe(name: "recovery-row-" + id))
-            #endif
+            if scoped {
+                scopedHeading.padding(.bottom, 20)
+            } else {
+                heading
+                    #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "recovery-row-" + id))
+                    #endif
+            }
             if let confirmation, !busy {
                 HStack(spacing: 10) {
                     Text(confirmation.message).fixedSize(horizontal: false, vertical: true)
@@ -78,17 +80,61 @@ struct RecoveryInstanceRow: View {
                 }.font(.callout).padding(10).background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 14).padding(.bottom, 10)
             }
-            if let result, !expanded {
-                HStack {
-                    Button { expanded = true } label: {
-                        Text(result.summary).lineLimit(2).multilineTextAlignment(.leading)
-                    }.buttonStyle(.link)
-                    Spacer()
-                    dismissCheck
-                }.font(.callout).padding(.leading, 35).padding(.trailing, 16).padding(.bottom, 10)
+            if let result {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(result.summary).foregroundStyle(result.problem == nil ? DockInk.muted : DockInk.orange)
+                        Spacer()
+                        dismissCheck
+                    }
+                    if expanded && !result.rows.isEmpty {
+                        RecoveryInspection(workspace: workspace, item: item, rows: result.rows, rule: rule)
+                    }
+                }.font(.callout).padding(.horizontal, 18).padding(.bottom, 12)
             }
             if expanded {
-                details.padding(.leading, 34).padding(.trailing, 14).padding(.bottom, 13)
+                if let recent, !recent.entries.isEmpty {
+                    let table = RecoveryProgressTable(workspace: workspace, item: item, batch: recent,
+                                                      scoped: scoped, serial: rule?.options.serialDirectory == true)
+                    if scoped { table.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel() }
+                    else { table.padding(.bottom, 4) }
+                } else if result == nil {
+                    HStack {
+                        Text(busy || checking ? display.detail : "暂无恢复记录").foregroundStyle(DockInk.muted)
+                        Spacer()
+                        if !busy || scoped { actions }
+                    }.padding(18).dockPanel()
+                }
+            }
+        }.background {
+            if !scoped {
+                RoundedRectangle(cornerRadius: 12).fill(DockInk.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DockInk.line))
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .sheet(isPresented: $log) {
+            if let recent {
+                InstanceBatchLog(workspace: workspace, item: item, batch: recent) { details }.id(recent.id)
+            } else {
+                InstancePanel(title: "本批日志  ·  " + item.name, width: 695, height: 520) {
+                    ScrollView { details.padding(.vertical, 14) }
+                }
+            }
+        }
+        .alert(control?.pause == true ? "暂停派发 · \(item.name)" : "停止本批恢复？",
+               isPresented: Binding(get: { control != nil }, set: { if !$0 { control = nil } }), presenting: control) { action in
+            Button("取消", role: .cancel) {}
+            Button(action.pause ? "暂停派发" : "停止本批", role: action.pause ? nil : .destructive) {
+                guard busy, recent?.id == action.id, recent?.result == nil else { return }
+                if action.pause { workspace.pausedDispatch.insert(action.id) }
+                else { workspace.cancelRecovery(id) }
+            }
+        } message: { action in
+            if action.pause {
+                Text("未发送的会话将留在本批队列中。已被原会话接收的任务将继续执行。")
+            } else {
+                Text("\(item.name)   ·   批次 \(action.id.uuidString.prefix(6))   ·   仅停止本批恢复及未发送的队列。\n新一轮对话不受影响。已完成的改动和外部操作无法撤销。")
             }
         }
         .sheet(isPresented: $binding) { BindingSheet(workspace: workspace, unit: item) }
@@ -97,51 +143,104 @@ struct RecoveryInstanceRow: View {
         .onChange(of: busy) { if busy { confirmation = nil } }
     }
 
+    private var scopedHeading: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { batchTitle.fixedSize(); Spacer(minLength: 0); batchTools }
+            VStack(alignment: .leading, spacing: 10) { batchTitle; batchTools }
+        }
+    }
+
+    private var batchTitle: some View {
+        HStack(spacing: 12) {
+            Text("本批进度").font(.system(size: 16, weight: .bold))
+            if let recent {
+                let projects = Set(recent.entries.map(\.target.project)).count
+                Text("批次 \(recent.id.uuidString.prefix(6))   ·   \(projects) 个项目   ·   \(recent.entries.count) 条会话")
+                    .font(.system(size: 12)).foregroundStyle(DockInk.muted)
+            }
+        }.frame(minHeight: 35)
+    }
+
+    private var heading: some View {
+        HStack(spacing: 12) {
+            identity.frame(maxWidth: .infinity, alignment: .leading)
+            if !expanded {
+                HStack(spacing: 7) {
+                    Circle().frame(width: 7, height: 7)
+                    Text(display.title).fontWeight(.medium)
+                }.foregroundStyle(display.tone.color).frame(width: width >= 700 ? width * 0.13 : 80, alignment: .leading)
+                if width >= 700 {
+                    Text(display.detail).foregroundStyle(DockInk.muted).help(display.detail)
+                        .frame(width: width * 0.24, alignment: .leading)
+                }
+            }
+            if expanded, recent != nil { batchTools }
+            else if busy || needsRestart || (recent?.retryCount ?? 0) > 0 {
+                actions.fixedSize()
+            } else {
+                #if RECOVERY_TEST
+                testButton
+                #endif
+                Button("设置", action: edit).buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 64)
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 22)
+                }.buttonStyle(.plain).foregroundStyle(DockInk.muted)
+                    .accessibilityLabel(expanded ? "收起会话" : "展开会话")
+            }
+        }.font(.system(size: 13)).lineLimit(1).padding(.horizontal, 18).frame(minHeight: expanded ? 63 : 56)
+            .contextMenu { actions }
+    }
+
     private var identity: some View {
         Button { expanded.toggle() } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if let index = workspace.active.firstIndex(where: { $0.id == id }) {
-                    UnitNumber(number: index + 1, size: 28)
+                    UnitNumber(number: index + 1, size: expanded ? 28 : 26)
                 }
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.caption.bold()).frame(width: 11).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        Text(item.name).font(.headline).lineLimit(1).help(item.name)
-                        if let rule {
-                            Text(rule.options.mode.rawValue).font(.caption.bold()).foregroundStyle(DockInk.blue)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(DockInk.tint, in: RoundedRectangle(cornerRadius: 5))
-                                .help(independent ? "独立设置" : "跟随全局")
-                        } else if independent {
-                            Text("独立设置").font(.caption).foregroundStyle(.secondary).fixedSize()
-                        }
-                    }
-                    let name = workspace.related(item)?.name ?? item.email ?? workspace.desktopStatus(item)
-                    Text(name).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(name)
+                Text(item.name).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(item.name)
+                    .frame(minWidth: width > 850 ? (expanded ? 74 : 99) : 40, alignment: .leading)
+                if width > 570 {
+                    RecoveryBadge(rule?.options.mode.badgeTitle ?? "已关闭", active: rule?.options.mode.sends == true)
+                }
+                if width > 845 {
+                    let source = independent ? "独立规则" : "跟随全局"
+                    if expanded, let recent {
+                        Text("\(source)   ·   本批开始于 \(recent.started.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))")
+                            .foregroundStyle(DockInk.muted)
+                    } else { Text(source).foregroundStyle(DockInk.muted) }
                 }
                 Spacer(minLength: 0)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint(expanded ? "收起会话" : "展开会话")
     }
 
-    private var state: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                if display.tone == .working {
-                    ProgressView().controlSize(.small).frame(width: 15, height: 15)
-                } else {
-                    Image(systemName: display.tone.icon).frame(width: 15)
-                }
-                Text(display.title).fontWeight(.semibold).fixedSize()
-                if !display.count.isEmpty {
-                    Text(display.count).font(.caption).monospacedDigit().foregroundStyle(Color.secondary).lineLimit(1)
-                }
-            }.foregroundStyle(display.tone.color)
-            Text(display.detail).font(.callout)
-                .foregroundStyle(display.tone == .failure ? Color.red : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.leading, 21)
-        }.accessibilityElement(children: .combine)
+    private var batchTools: some View {
+        HStack(spacing: 10) {
+            if let recent {
+                Button { log = true } label: {
+                    if scoped { Label("本批日志", systemImage: "clock.arrow.circlepath") } else { Text("本批日志") }
+                }.buttonStyle(.plain).foregroundStyle(DockInk.blue).padding(.horizontal, 12)
+                if busy && recent.result == nil && !workspace.activeCountdown.contains(id) {
+                    let paused = workspace.pausedDispatch.contains(recent.id)
+                    Button(paused ? "继续派发" : "暂停派发", systemImage: paused ? "play" : "pause") {
+                        if paused { workspace.pausedDispatch.remove(recent.id) }
+                        else { control = BatchControl(id: recent.id, pause: true) }
+                    }.buttonStyle(DockButton(width: scoped ? 114 : 110))
+                        .disabled(!paused && !recent.entries.contains { $0.phase == .queued && $0.progressed != true })
+                    Button("停止本批") { control = BatchControl(id: recent.id, pause: false) }
+                        .buttonStyle(.plain).foregroundStyle(Color.red).fontWeight(.medium)
+                        .frame(width: scoped ? 102 : 96, height: 35)
+                        .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                    if !scoped { editButton }
+                } else { actions }
+            }
+        }.font(.system(size: 13)).fixedSize()
+    }
+
+    private var editButton: some View {
+        Button(action: edit) {
+            Image(systemName: "slider.horizontal.3").frame(width: 22, height: 22)
+        }.buttonStyle(.plain).foregroundStyle(DockInk.muted).help("实例设置").accessibilityLabel("实例设置")
     }
 
     @ViewBuilder private var actions: some View {
@@ -168,7 +267,7 @@ struct RecoveryInstanceRow: View {
                     Button("核验并继续") { confirmation = .handoff(item, recent.id) }.disabled(unavailable)
                 }
             } else if recent?.needsReceiptCheck == true {
-                Button(expanded ? "收起详情" : "核对会话") { expanded.toggle() }
+                Button("核对会话") { expanded = true; log = true }
             } else if item.pid == nil && rule?.options.mode.sends == true {
                 Button("启动实例") { workspace.openDesktop(item) }
                     .disabled(unavailable || workspace.state?.desktop == nil)
@@ -179,11 +278,8 @@ struct RecoveryInstanceRow: View {
                 checkButton
                 #endif
             }
-            Button(action: edit) {
-                Image(systemName: "slider.horizontal.3").frame(width: 22, height: 22)
-            }.buttonStyle(.plain).foregroundStyle(.secondary).help("实例设置").accessibilityLabel("实例设置")
-                .disabled(busy)
-        }
+            if !scoped { editButton }
+        }.buttonStyle(.plain).foregroundStyle(DockInk.blue)
     }
 
     private var checkButton: some View {
@@ -219,7 +315,7 @@ struct RecoveryInstanceRow: View {
                 } else if item.hasLogin { Text("额度待刷新").foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
                 if !busy, let recent, recent.intent != nil {
-                    Button("放弃队列", role: .destructive) { confirmation = .discard(recent.id) }
+                    Button("放弃队列", role: .destructive) { log = false; confirmation = .discard(recent.id) }
                         .buttonStyle(.link).disabled(workspace.busy).help("放弃本批未发送的任务")
                 }
                 #if RECOVERY_TEST
@@ -229,7 +325,7 @@ struct RecoveryInstanceRow: View {
                     Button("按规则恢复") { workspace.scheduleRecovery(id) }
                         .buttonStyle(.link).disabled(unavailable).help("立即按已保存的规则检查，符合条件时会切号并发送指令")
                 }
-                Button("查看实例") { workspace.selection = id }.buttonStyle(.link)
+                Button("查看实例") { log = false; workspace.selection = id }.buttonStyle(.link)
             }.font(.callout)
             if let result {
                 Divider()
@@ -264,7 +360,7 @@ struct RecoveryInstanceRow: View {
             Text(ruleSummary).foregroundStyle(.secondary)
         }
         .font(.callout).padding(.horizontal, 13).padding(.vertical, 8)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+        .dockPanel()
     }
 
     private var ruleSummary: String {

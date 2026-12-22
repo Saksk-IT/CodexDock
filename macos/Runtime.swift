@@ -31,6 +31,14 @@ struct Options: Codable {
     }
 }
 
+struct DesktopNetwork: Decodable {
+    let pid: Int32
+    let started: UInt64
+    let proxy: String
+
+    func matches(_ item: Instance) -> Bool { pid == item.pid && started == item.started }
+}
+
 struct Instance: Identifiable, Decodable {
     let id: String
     let name: String
@@ -48,6 +56,7 @@ struct Instance: Identifiable, Decodable {
     var legacyHome: Bool?
     var started: UInt64?
     var linkedID: String? { ownerId ?? accountId }
+    var prefersTerminal: Bool { UserDefaults.standard.bool(forKey: "terminalLaunch." + id) }
     var libraryID: String? { isAccount == true ? id : accountId }
 }
 
@@ -70,6 +79,17 @@ struct Limits: Decodable {
     let credits: Int?
     let expiry: Double?
     var accountId: String?
+}
+
+// Only for the library after a failed identity check. Never pass a historical
+// reading to the scheduler, switch picker, authorization checks or recovery.
+struct LastQuotaReading {
+    let binding: String
+    let updated: Double
+    let short, week, sky: Double?
+    var caption: String {
+        "上次 " + Date(timeIntervalSince1970: updated).formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+    }
 }
 
 struct SkydiveQuota: Decodable {
@@ -136,6 +156,7 @@ struct QueuedTask: Identifiable {
     var total = 1
     var label = ""
     var accountID: String?
+    var quotaReceived: ((Account) -> Void)?
 }
 
 struct Activity: Identifiable, Codable {
@@ -278,6 +299,7 @@ enum Runtime {
             }
         }
         environment["CODEXDOCK_JOB"] = control == nil ? nil : "1"
+        environment["CODEXDOCK_LAUNCH_RECEIPT"] = ["desktop", "desktop-bound"].contains(arguments.first ?? "") ? "1" : nil
         environment["CODEXDOCK_NATIVE"] = nil
         if let action = arguments.first, ["desktop", "desktop-bound"].contains(action), arguments.count == 2,
            let plan = try? RecoveryPlan.load(arguments[1]), plan.options.mode.sends {
@@ -367,13 +389,42 @@ enum DesktopPhase: String {
 final class Workspace: ObservableObject {
     #if LAYOUT_TEST
     @Published var layoutDark = false
+    var layoutSessions: [IndexedSession] = []
+    var layoutNetwork: EngineStatus?
     var testTrash: URL?
     #endif
     private var visiblePIDs = Set<pid_t>()
     @Published var state: Snapshot? {
         didSet {
+            if tutorial { visiblePIDs = Set(state?.instances.compactMap(\.pid) ?? []); return }
             visiblePIDs = state?.instances.contains { $0.pid != nil } == true ? InstanceWindow.visibleProcesses() : []
         }
+    }
+
+    // The launch receipt is for display only. Never use it to choose a connection
+    // or to authorize a window operation, and never assume a reused PID is the same client.
+    private var launchedNetworks: [String: DesktopNetwork] = [:]
+
+    func currentNetwork(_ item: Instance) -> String? {
+        guard let receipt = launchedNetworks[item.id], receipt.matches(item) else { return nil }
+        return receipt.proxy
+    }
+
+    func networkTitle(_ item: Instance) -> String {
+        guard item.pid != nil else { return item.options.proxy.isEmpty ? "默认网络" : item.options.route }
+        guard let current = currentNetwork(item) else { return "未确认" }
+        return current.isEmpty ? "默认网络" : Options(proxy: current).route
+    }
+
+    func launchClient(_ id: String, binding: Data? = nil) async throws {
+        let result = try await Task.detached(priority: .userInitiated) {
+            try Runtime.call([binding == nil ? "desktop" : "desktop-bound", id], input: binding)
+        }.value
+        noteLaunchedNetwork(id, result)
+    }
+
+    func noteLaunchedNetwork(_ id: String, _ result: Data) {
+        launchedNetworks[id] = try? JSONDecoder().decode(DesktopNetwork.self, from: result)
     }
 
     func desktopStatus(_ item: Instance) -> String {
@@ -386,9 +437,11 @@ final class Workspace: ObservableObject {
         return "进程还在运行，当前桌面未看到窗口。窗口可能已最小化或在其他桌面。"
     }
     @Published var initialLoadFailed = false
+    @Published var newInstanceRequested = false
     @Published var detailTab = 0
     @Published var recoveryID: String?
     @Published var showTests = false
+    var openFailures = false
     @Published var refreshSummary: RefreshProgress?
     @Published var executing = [String: QueuedTask]()
     @Published var selection: String? = "overview" {
@@ -396,7 +449,7 @@ final class Workspace: ObservableObject {
             if oldValue != selection {
                 detailTab = 0
                 notice = nil
-                if let selection {
+                if let selection, !tutorial {
                     Journal.shared.add(Self.pages.contains(selection) ? selection : "instance", "open", profile: selection)
                 }
             }
@@ -417,6 +470,13 @@ final class Workspace: ObservableObject {
         unbinding = item
     }
     @Published var accounts: [String: Account] = [:]
+    private var lastReading = [String: LastQuotaReading]()
+
+    func previousQuota(_ item: Instance) -> LastQuotaReading? {
+        guard let key = item.libraryID, let reading = lastReading[key], reading.binding == item.binding,
+              issues[item.id] != nil, accounts[item.id] == nil else { return nil }
+        return reading
+    }
     @Published var issues: [String: String] = [:]
     @Published var jobs: [String: String] = [:]
     @Published var loginWindows: [String: LoginPanel] = [:]
@@ -425,6 +485,7 @@ final class Workspace: ObservableObject {
     @Published var menuCounts = [String: SessionCounts]()
     var menuReader: JobControl?
     var nextMenuRead = Date.distantPast
+    @Published var pausedDispatch = Set<UUID>()
     @Published var recoveryTasks = [String: Task<Void, Never>]()
     @Published var activeCountdown = Set<String>()
     var waitForIdle = [String: RecoveryDesktop]()
@@ -460,8 +521,11 @@ final class Workspace: ObservableObject {
         run()
     }
 
-    init(awaitingPermissions: Bool = false) {
+    let tutorial: Bool
+    init(awaitingPermissions: Bool = false, tutorial: Bool = false) {
+        self.tutorial = tutorial
         self.awaitingPermissions = awaitingPermissions
+        guard !tutorial else { return }
         #if LAYOUT_TEST
         guard CommandLine.arguments.contains("--test-background") else { return }
         let interval = 1.0
@@ -504,12 +568,20 @@ final class Workspace: ObservableObject {
     var library: [Instance] { state?.library ?? [] }
     var records: [Instance] { state?.records ?? [] }
     var pool: [Instance] { library.filter { !$0.options.archived && $0.ownerId == nil } }
+    var authorizedPool: [Instance] { pool.filter(\.hasLogin) }
     var refreshTargets: [Instance] {
         let ids = Set(active.map(\.id))
         return (active + library.filter { !$0.options.archived && !ids.contains($0.ownerId ?? "") }).filter { $0.hasLogin }
     }
     func related(_ item: Instance) -> Instance? { records.first { $0.id == item.linkedID } }
-    func setInfo(_ info: Account?, for item: Instance, warning: String? = nil) {
+    func setInfo(_ info: Account?, for item: Instance, warning: String? = nil, needsLogin: Bool = false) {
+        if let key = item.libraryID {
+            if needsLogin, let binding = item.binding, let old = accounts[key],
+               old.binding == binding, let limits = old.limits {
+                lastReading[key] = LastQuotaReading(binding: binding, updated: old.updated, short: limits.short,
+                                                    week: limits.week, sky: old.skydive?.trial?.remaining)
+            } else if !needsLogin { lastReading[key] = nil }
+        }
         for key in [item.id, item.linkedID].compactMap({ $0 }) {
             accounts[key] = info
             issues[key] = warning ?? info?.warning
@@ -580,20 +652,21 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func exportCredentials(for items: [Instance]) throws -> [String: [String: String]] {
+    func exportCredentials(for items: [Instance], password: Bool, seed: Bool) throws -> [String: [String: String]] {
         var result = [String: [String: String]]()
         for item in items {
             guard let email = item.email ?? accounts[item.id]?.email,
                   let fields = try LoginFields.load(email) else { continue }
             var values = [String: String]()
-            if !fields.password.isEmpty { values["account_password"] = fields.password }
-            if !fields.seed.isEmpty { values["two_factor_secret"] = fields.seed }
+            if password && !fields.password.isEmpty { values["account_password"] = fields.password }
+            if seed && !fields.seed.isEmpty { values["two_factor_secret"] = fields.seed }
             if !values.isEmpty { result[item.id] = values }
         }
         return result
     }
 
-    func run(_ arguments: [String] = [], input: Data? = nil, contacts: [ImportedCredential] = [], completion: ((String?) -> Void)? = nil) {
+    func run(_ arguments: [String] = [], input: Data? = nil, contacts: [ImportedCredential] = [],
+             verifyImported: Bool? = nil, completion: ((String?) -> Void)? = nil) {
         guard !awaitingPermissions else { return }
         guard !busy else {
             if arguments.isEmpty {
@@ -705,7 +778,7 @@ final class Workspace: ObservableObject {
                     let summary = data?["message"] as? String
                     if action == "import" || action == "contacts" {
                         selection = "library"
-                        if UserDefaults.standard.bool(forKey: "verifyImported"), snapshot.cli != nil,
+                        if verifyImported ?? UserDefaults.standard.bool(forKey: "verifyImported"), snapshot.cli != nil,
                            let ids = data?["imported"] as? [String] {
                             enqueue(snapshot.library.filter { ids.contains($0.id) && $0.hasLogin })
                         }
@@ -900,7 +973,8 @@ final class Workspace: ObservableObject {
         enqueue(due.sorted { $0.pid != nil && $1.pid == nil }, automatic: true)
     }
 
-    func enqueue(_ items: [Instance], action: String = "account", parameters: [String: String] = [:], automatic: Bool = false) {
+    func enqueue(_ items: [Instance], action: String = "account", parameters: [String: String] = [:],
+                 automatic: Bool = false, quotaReceived: ((Account) -> Void)? = nil) {
         guard state?.cli != nil else { error = "请先在设置中选择 Codex CLI。"; return }
         let runID = UUID()
         let requested = Set(items.flatMap { [$0.id, $0.linkedID].compactMap { $0 } })
@@ -921,7 +995,8 @@ final class Workspace: ObservableObject {
             scheduled.insert(item.id)
             if let linked = item.linkedID { scheduled.insert(linked) }
             additions.append(QueuedTask(id: item.id, action: action, parameters: fields, automatic: automatic,
-                                        runID: runID, ordinal: additions.count, label: item.name, accountID: item.libraryID))
+                                        runID: runID, ordinal: additions.count, label: item.name, accountID: item.libraryID,
+                                        quotaReceived: quotaReceived))
         }
         guard !additions.isEmpty else { return }
         let size = additions.count
@@ -985,14 +1060,14 @@ final class Workspace: ObservableObject {
         jobs[id] = title
         let control = JobControl()
         controls[id] = control
-        func finish(_ event: Activity) {
+        func finish(_ event: Activity, needsLogin: Bool = false) {
             var event = event
             if action == "test" { event.accountID = item.libraryID }
             event.runID = ticket?.runID
             event.ordinal = ticket?.ordinal
             event.total = ticket?.total
             if let ticket, action == "account" && !ticket.automatic {
-                refreshSummary?.finish(failed: event.failed, cancelled: event.wasCancelled == true)
+                refreshSummary?.finish(failed: event.failed, cancelled: event.wasCancelled == true, needsLogin: needsLogin)
             }
             if action != "account" || event.failed || event.wasCancelled == true || ticket == nil { record(event) }
             else { Journal.shared.add(title, profile: id, batch: ticket?.runID) }
@@ -1020,6 +1095,7 @@ final class Workspace: ObservableObject {
                                  failed: (action == "account" && info.limits == nil) || (info.warning != nil && info.message == nil && info.reply == nil),
                                  reply: info.reply, details: details)
             finish(event)
+            if action == "account", !event.failed, info.limits != nil { ticket?.quotaReceived?(info) }
             if action != "account" && ticket == nil {
                 if info.reply != nil { report = event }
                 else { notice = event.message }
@@ -1031,13 +1107,13 @@ final class Workspace: ObservableObject {
                 return
             }
             issues[id] = error.localizedDescription
+            let login = action == "account" && (error.localizedDescription.contains("请先在此实例登录") ||
+                error.localizedDescription.contains("无法核对登录账号"))
             if action == "account" {
-                setInfo(nil, for: item, warning: error.localizedDescription)
-                let login = error.localizedDescription.contains("请先在此实例登录") ||
-                    error.localizedDescription.contains("无法核对登录账号")
+                setInfo(nil, for: item, warning: error.localizedDescription, needsLogin: login)
                 refresh.finish(id, failed: true, loginRequired: login)
             }
-            finish(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true))
+            finish(Activity(name: item.name, title: title, message: error.localizedDescription, failed: true), needsLogin: login)
             if action != "account" && ticket == nil { self.error = error.localizedDescription }
         }
     }
@@ -1068,6 +1144,17 @@ final class Workspace: ObservableObject {
     }
     @Published var forcedExit: ForceRequest?
 
+    func canOpenInstance(_ item: Instance) -> Bool {
+        let installed = item.pid == nil && item.prefersTerminal ? state?.cli != nil : state?.desktop != nil
+        return installed && !item.options.archived && !launching.contains(item.id)
+    }
+
+    func openInstance(_ item: Instance) {
+        guard !busy, canOpenInstance(item) else { return }
+        if item.pid == nil && item.prefersTerminal { run(["terminal", item.id]) }
+        else { openDesktop(item) }
+    }
+
     func launchDesktop(_ item: Instance, restarting: Bool = false) {
         let id = item.id
         guard !item.options.archived, desktopProgress[id] == nil else { return }
@@ -1079,9 +1166,7 @@ final class Workspace: ObservableObject {
                 run()
             }
             do {
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try Runtime.call(["desktop", id])
-                }.value
+                try await launchClient(id)
                 let message = "已确认桌面进程，窗口和会话可能仍在载入。"
                 record(Activity(name: item.name, title: title, message: message))
                 if selection == id { notice = message }
@@ -1092,7 +1177,8 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func openDesktop(_ item: Instance, action: DesktopAction = .show, confirmed: ForceRequest? = nil) {
+    func openDesktop(_ item: Instance, action: DesktopAction = .show, confirmed: ForceRequest? = nil,
+                     didLocate: (() -> Void)? = nil) {
         guard !busy, !launching.contains(item.id) else { return }
         if item.pid == nil && action == .show { launchDesktop(item); return }
         let id = item.id
@@ -1121,6 +1207,7 @@ final class Workspace: ObservableObject {
                     guard let main = scope.desktop else { throw LaunchError(message: "该实例的桌面版已退出。") }
                     try await InstanceWindow.locate(DesktopClients.resolve(main, bundle: bundle, companion: false))
                     Journal.shared.add(title, profile: id)
+                    didLocate?()
                     return
                 }
                 if action == .restart && confirmed == nil {

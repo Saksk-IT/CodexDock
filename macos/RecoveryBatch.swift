@@ -222,12 +222,20 @@ extension Workspace {
     }
 
     func dispatch(_ rows: [RecoveryTarget], id: String, plan: RecoveryPlan, account: Account, desktop: RecoveryDesktop) async throws {
+        let batchID = recoveryLog[id]?.first?.id
+        defer { if let batchID { pausedDispatch.remove(batchID) } }
         var queue = RecoveryQueue(rows, plan: plan)
         var paused = false
         var deferred: LaunchError?
         await withTaskGroup(of: (String, LaunchError?).self) { group in
             while !Task.isCancelled {
-                while !paused, !Task.isCancelled, let target = queue.take() {
+                // A user pause only gates future sends. Never clear a hold due
+                // to a deferred check or a missing receipt on user resume.
+                while !paused, !Task.isCancelled, queue.hasPending, queue.idle, let batchID, pausedDispatch.contains(batchID) {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                let held = batchID.map(pausedDispatch.contains) == true
+                while !paused, !held, !Task.isCancelled, let target = queue.take() {
                     progress(id, thread: target.id, phase: .checking)
                     group.addTask { @MainActor in
                         do {

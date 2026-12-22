@@ -246,7 +246,7 @@ extension Workspace {
             let proof = try JSONSerialization.data(withJSONObject: [
                 "account": account, "second": stamp, "automatic": true
             ] as [String: Any])
-            _ = try await Task.detached { try Runtime.call(["desktop-bound", id], input: proof) }.value
+            try await launchClient(id, binding: proof)
         }
         let fresh = try await Task.detached { try Runtime.read() }.value
         state = fresh
@@ -293,6 +293,7 @@ extension Workspace {
             desktopProgress[id] = nil
             jobs[id] = nil
             if let reserved { jobs[reserved.id] = nil }
+            if let batch = recoveryLog[id]?.first { pausedDispatch.remove(batch.id) }
             recoveryTasks[id] = nil
             recoveryJobs[id] = nil
             if Task.isCancelled {

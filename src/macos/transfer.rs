@@ -63,7 +63,7 @@ pub(super) fn binding(home: &Path) -> Result<Option<Binding>> {
     Ok(identity(&auth).map(|identity| Binding { identity, stamp }))
 }
 
-pub(super) fn import(store: &mut Store, paths: &[PathBuf]) -> Result<Value> {
+fn file_entries(paths: &[PathBuf]) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     let mut size = 0;
     ensure!((1..=100).contains(&paths.len()), "请选择 1 至 100 个文件");
@@ -79,7 +79,21 @@ pub(super) fn import(store: &mut Store, paths: &[PathBuf]) -> Result<Value> {
         );
         entries.extend(records);
     }
-    install(store, entries)
+    Ok(entries)
+}
+
+// Share the exact file parser and limits with the commit path. Do not write
+// or return identities, credentials or tokens while the user reviews the count.
+pub(super) fn preview_import(paths: &[PathBuf]) -> Result<Value> {
+    let entries = file_entries(paths)?;
+    let private = entries
+        .iter()
+        .any(|row| row.password.is_some() || row.two_factor_secret.is_some());
+    Ok(json!({"total": entries.len(), "privateFields": private}))
+}
+
+pub(super) fn import(store: &mut Store, paths: &[PathBuf]) -> Result<Value> {
+    install(store, file_entries(paths)?)
 }
 
 pub(super) fn contacts(store: &mut Store, text: &str) -> Result<Value> {
@@ -389,6 +403,7 @@ pub(super) fn export(
     store: &Store,
     ids: &[Uuid],
     credentials: Option<&Value>,
+    include_details: bool,
     path: &Path,
 ) -> Result<Value> {
     ensure!(!ids.is_empty() && path.is_absolute(), "请选择账号及新文件");
@@ -443,9 +458,14 @@ pub(super) fn export(
             })
         };
         auth["account_name"] = json!(item.name);
-        auth["group_name"] = json!(item.options.group);
-        auth["account_note"] = json!(item.options.note);
-        let mut tags = item.options.tags.clone();
+        let mut tags = if include_details {
+            auth["group_name"] = json!(item.options.group);
+            auth["account_note"] = json!(item.options.note);
+            item.options.tags.clone()
+        } else {
+            Vec::new()
+        };
+        // The manual-only flag remains part of the account's eligibility.
         if item.options.flagged {
             tags.push("降智".into());
         }

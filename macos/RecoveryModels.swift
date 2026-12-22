@@ -271,6 +271,8 @@ struct RecoveryQueue {
         let unique = targets.filter { seen.insert($0.id).inserted }
         rows = SharedCore.recoveryOrder(unique.map(\.project)).map { unique[$0] }
     }
+    var idle: Bool { active.isEmpty }
+    var hasPending: Bool { !rows.isEmpty }
     mutating func take() -> RecoveryTarget? {
         guard SharedCore.canStart(busy: active.count, limit: limit, directoryBusy: false),
               let index = rows.firstIndex(where: { row in

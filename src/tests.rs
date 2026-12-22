@@ -402,11 +402,21 @@ fn native_window_and_controls() {
             }
         };
         snapshot(&mut a, "empty");
+        let initial_data = serde_json::to_vec(&a.data).unwrap();
         a.act(("tour", 0));
         for step in 0..6 {
             snapshot(&mut a, &format!("tour-{}", step + 1));
             assert_eq!(a.ui.tour, Some(step));
             assert!(!a.canvas.hits.iter().any(|(_, key)| key.0 == "nav"));
+            if step == 5 {
+                a.click_visible(("rail", 0));
+                assert!(a.ui.collapsed && !t.0.join("sidebar-collapsed").exists());
+                snapshot(&mut a, "tour-folded");
+                a.click_visible(("rail", 0));
+                assert!(!a.ui.collapsed);
+                a.draw().unwrap();
+            }
+            assert_eq!(serde_json::to_vec(&a.data).unwrap(), initial_data);
             a.click_visible(("tour", step + 1));
         }
         assert!(a.ui.tour.is_none() && t.0.join("tour-complete").is_file());
@@ -420,11 +430,17 @@ fn native_window_and_controls() {
         }
         a.click_visible(("rail", 0));
         a.draw().unwrap();
+        a.ui.search = "保留搜索".into();
+        a.ui.filter = 3;
         a.click_visible(("tour", 0));
         assert!(!a.ui.collapsed);
         a.draw().unwrap();
         a.click_visible(("tour", 6));
         assert!(a.ui.collapsed && a.page == app::workbench::SETTINGS);
+        assert_eq!(a.ui.search, "保留搜索");
+        assert_eq!(a.ui.filter, 3);
+        a.ui.search.clear();
+        a.ui.filter = 0;
         a.draw().unwrap();
         a.click_visible(("rail", 0));
         a.draw().unwrap();
@@ -465,6 +481,16 @@ fn native_window_and_controls() {
         snapshot(&mut a, "compact");
         assert!(a.ui.collapsed);
         assert_eq!(a.canvas.which(-40., 151.), Some(("nav", 0)));
+        a.click_visible(("overviewList", 1));
+        snapshot(&mut a, "compact-instance-list");
+        for i in 0..3 {
+            let y = 282. + i as f32 * 123.;
+            assert_eq!(a.canvas.which(142., y), Some(("detail", i)));
+            assert_eq!(a.canvas.which(1056., y), Some(("run", i)));
+            assert_eq!(a.canvas.which(1131., y), Some(("options", i)));
+        }
+        a.click_visible(("overviewList", 0));
+        a.draw().unwrap();
         a.click_visible(("rail", 0));
         a.draw().unwrap();
         assert!(GetClassLongPtrW(hwnd, GCLP_HICON) != 0);

@@ -32,6 +32,14 @@ extension Workspace {
         return counts
     }
 
+    var menuCountsExpired: Bool {
+        guard menuTracking else { return false }
+        return active.contains { item in
+            guard let pid = item.pid, let cached = menuCounts[item.id], cached.pid == pid else { return false }
+            return !cached.applies(to: item)
+        }
+    }
+
     var menuSessionTotals: (waiting: Int, running: Int) {
         let snapshots = active.compactMap { counts(for: $0) }
         return (snapshots.reduce(0) { $0 + $1.waiting }, snapshots.reduce(0) { $0 + $1.running })

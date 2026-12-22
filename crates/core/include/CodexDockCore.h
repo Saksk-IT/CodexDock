@@ -14,6 +14,7 @@ typedef enum {
 
 CDThresholds cd_thresholds(void);
 CDFit cd_classify(CDLimits, CDThresholds, double now, double updated, bool flagged, bool warning);
+double cd_account_sort_key(double value, bool reset, bool descending, double now);
 bool cd_precedes(CDLimits left, CDLimits right);
 bool cd_fresh(double now, double updated, double skew);
 bool cd_current(CDLimits, double now);
@@ -34,11 +35,15 @@ typedef struct { CDStaticText percent, estimate, reset; } CDSkydiveHints;
 // will_reset = -1 when unknown. A zero reset timestamp means no fixed date.
 CDSkydiveHints cd_skydive_hints(double remaining, bool exhausted, int8_t will_reset);
 CDStaticText cd_skydive_status(bool available, int64_t reset, int64_t ends, int64_t now);
+typedef struct { uint8_t bytes[64]; uintptr_t length; } CDCardHint;
+CDCardHint cd_account_card_hint(double left, double reset, double now, bool wakeable);
 bool cd_task_matches(uintptr_t, bool, bool, bool);
 bool cd_usage_visible(uintptr_t filter, bool bound);
 // Seven daily values per account, negative for missing. Output = total,
 // seven chart values and a sorted (source index, amount) pair per account.
 bool cd_usage_report(const int64_t *days, uintptr_t n, bool full_week, int64_t *out);
+// Seven days, negative for unavailable. Returns -1 for no readings.
+int64_t cd_daily_average(const int64_t days[7]);
 int32_t cd_usage_share(uint64_t, uint64_t);
 CDStaticText cd_workbench_label(uint8_t group, uintptr_t index);
 bool cd_instance_matches(uintptr_t, bool, bool, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t);

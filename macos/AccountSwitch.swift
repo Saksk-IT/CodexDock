@@ -121,7 +121,7 @@ extension Workspace {
             noteManualSwitch(bound)
             if request.restart {
                 desktopProgress[id] = .opening
-                _ = try await Task.detached { try Runtime.call(["desktop-bound", id], input: data) }.value
+                try await launchClient(id, binding: data)
                 state = try await Task.detached { try Runtime.read() }.value
                 guard state?.instances.contains(where: { $0.id == id && $0.pid != nil && $0.accountId == aid }) == true
                 else { throw LaunchError(message: "未能确认新桌面进程，请检查原实例。") }

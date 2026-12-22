@@ -61,11 +61,33 @@ extension View {
     }
 }
 
+// The tutorial consumes all actions, but the controls being explained should
+// still look like their enabled counterparts.
+private struct DockTourPreviewKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var dockTourPreview: Bool {
+        get { self[DockTourPreviewKey.self] }
+        set { self[DockTourPreviewKey.self] = newValue }
+    }
+}
+
+struct DockPlain: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.dockTourPreview) private var preview
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(!enabled && !preview ? 0.52 : (configuration.isPressed ? 0.7 : 1))
+    }
+}
+
 struct DockButton: ButtonStyle {
     enum Kind { case plain, main, accent }
     var kind: Kind = .plain
     var width: CGFloat?
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.dockTourPreview) private var preview
     @State private var hover = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -76,7 +98,7 @@ struct DockButton: ButtonStyle {
                 in: RoundedRectangle(cornerRadius: 8)
             )
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(kind == .plain ? DockInk.line : Color.clear))
-            .contentShape(Rectangle()).opacity(!enabled ? 0.52 : (configuration.isPressed ? 0.7 : 1))
+            .contentShape(Rectangle()).opacity(!enabled && !preview ? 0.52 : (configuration.isPressed ? 0.7 : 1))
             .onHover { hover = $0 }
     }
 }
@@ -96,7 +118,7 @@ struct DockTabs: View {
                         .overlay(alignment: .bottom) {
                             if index == i { Capsule().fill(DockInk.blue).frame(height: 2.5) }
                         }
-                }.buttonStyle(.plain).accessibilityAddTraits(index == i ? .isSelected : [])
+                }.buttonStyle(DockPlain()).accessibilityAddTraits(index == i ? .isSelected : [])
             }
         }.fixedSize()
     }
@@ -153,7 +175,7 @@ struct DockRow: View {
             )
             .overlay(alignment: .topTrailing) { if !expanded { marker.scaleEffect(0.83) } }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+        }.buttonStyle(DockPlain()).help(label).accessibilityLabel(label)
             .accessibilityAddTraits(selected ? .isSelected : []).onHover { hover = $0 }
     }
     @ViewBuilder var marker: some View {
@@ -185,32 +207,47 @@ extension View {
 struct TourOverlay: View {
     let step: Int
     let area: CGRect
+    @Binding var collapsed: Bool
+    @FocusState private var active: Bool
     let move: (Int) -> Void
     var body: some View {
         GeometryReader { proxy in
             let box = CGRect(origin: .zero, size: proxy.size)
-            let focus = area.insetBy(dx: -7, dy: -7).intersection(box.insetBy(dx: 5, dy: 5))
-            let right = focus.maxX + 435 < box.width && (focus.minX < 220 || step == 2)
+            let focus = area.insetBy(dx: step == 0 ? -14 : -7, dy: step == 0 ? -16 : -7).intersection(box.insetBy(dx: 5, dy: 5))
+            let right = focus.maxX + 435 < box.width && [1, 2, 4, 5].contains(step)
             let x = right ? focus.maxX + 228 : focus.midX
             let below = focus.maxY + 236 < box.height
-            let y = right ? focus.midY : (below ? focus.maxY + 124 : focus.minY - 124)
+            let y = right ? (step == 2 ? focus.midY - 26 : focus.midY) : (below ? focus.maxY + 124 : focus.minY - 124)
             let cardX = max(214, min(box.width - 214, x))
             let cardY = max(114, min(box.height - 114, y))
             Path { path in
                 path.addRect(box)
                 path.addRoundedRect(in: focus, cornerSize: CGSize(width: 14, height: 14))
             }.fill(Color(red: 0.07, green: 0.12, blue: 0.22).opacity(0.62), style: FillStyle(eoFill: true))
-            RoundedRectangle(cornerRadius: 14).stroke(.white, lineWidth: 3)
-                .frame(width: focus.width, height: focus.height).position(x: focus.midX, y: focus.midY)
+            Button {
+                if step == 5 { collapsed.toggle() } else { move(step + 1) }
+            } label: {
+                RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0.65, green: 0.75, blue: 1), lineWidth: 2.5)
+                    .frame(width: focus.width, height: focus.height).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel(step == 5 ? (collapsed ? "展开侧栏" : "收起侧栏") : "查看下一步")
+                #if LAYOUT_TEST
+                .background(SidebarProbe(key: "tour-focus-\(step)").allowsHitTesting(false))
+                #endif
+                .position(x: focus.midX, y: focus.midY)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("新手教程").foregroundStyle(DockInk.blue).bold()
                     Text("\(step + 1) / 6")
+                    if step >= 2 {
+                        Text("示例数据").font(.system(size: 11)).padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(DockInk.rail, in: RoundedRectangle(cornerRadius: 5))
+                    }
                     Spacer()
                     Button("跳过教程") { move(6) }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
                 }.font(.system(size: 12)).foregroundStyle(DockInk.muted)
-                Text(SharedCore.workbenchLabel(1, step)).font(.system(size: 20, weight: .bold))
-                Text(SharedCore.workbenchLabel(2, step)).font(.system(size: 13)).lineSpacing(5)
+                Text(SharedCore.workbenchLabel(1, collapsed ? 6 : step)).font(.system(size: 20, weight: .bold))
+                Text(SharedCore.workbenchLabel(2, collapsed ? 6 : step)).font(.system(size: 13)).lineSpacing(5)
                     .foregroundStyle(DockInk.text).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 HStack {
@@ -246,5 +283,28 @@ struct TourOverlay: View {
                 }.shadow(color: .black.opacity(0.2), radius: 15, y: 6)
                 .position(x: cardX, y: cardY)
         }.contentShape(Rectangle()).accessibilityElement(children: .contain)
+            .focusable().focusEffectDisabled().focused($active)
+            .onAppear { active = true }
+            .onKeyPress(.rightArrow) { move(step + 1); return .handled }
+            .onKeyPress(.leftArrow) { if step > 0 { move(step - 1) }; return .handled }
+            .onKeyPress("[") { if step == 5 { collapsed.toggle() }; return .handled }
+    }
+}
+
+struct DockCheckStyle: ToggleStyle {
+    var partial = false
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(configuration.isOn || partial ? DockInk.fill : DockInk.panel)
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(configuration.isOn || partial ? DockInk.fill : DockInk.muted.opacity(0.38)))
+                .overlay {
+                    if configuration.isOn || partial {
+                        Image(systemName: partial ? "minus" : "checkmark")
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                    }
+                }.frame(width: 16, height: 16)
+        }.buttonStyle(.plain).accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+            .accessibilityValue(partial ? "部分选中" : configuration.isOn ? "已选中" : "未选中")
     }
 }

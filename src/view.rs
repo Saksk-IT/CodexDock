@@ -89,17 +89,7 @@ pub fn date(t: Option<i64>) -> String {
 fn countdown(t: Option<i64>) -> String {
     t.map(|t| countdown_at(t, now())).unwrap_or_default()
 }
-fn countdown_at(t: i64, at: i64) -> String {
-    let mins = t.saturating_sub(at).saturating_add(59) / 60;
-    match mins {
-        ..=0 => "等待刷新".into(),
-        1..=59 => format!("{mins} 分钟后"),
-        60..=1439 if mins % 60 == 0 => format!("{} 小时后", mins / 60),
-        60..=1439 => format!("{} 小时 {} 分后", mins / 60, mins % 60),
-        _ if mins / 60 % 24 == 0 => format!("{} 天后", mins / 1440),
-        _ => format!("{} 天 {} 小时后", mins / 1440, mins / 60 % 24),
-    }
-}
+use codexdock_core::workbench::countdown_at;
 fn tokens(v: Option<u64>) -> String {
     match v {
         None => "—".into(),
@@ -897,6 +887,16 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
 
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
+        let modal = self.form.is_some() || self.popup.is_some();
+        let zoomed =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool() };
+        if let Some(step) = self.ui.tour.filter(|_| !modal) {
+            let c = &mut self.canvas;
+            c.dark = Canvas::system_dark();
+            c.start();
+            workspace::tutorial(c, step, self.ui.collapsed, zoomed);
+            return c.finish();
+        }
         let mut visible = self.visible_accounts();
         // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
@@ -996,12 +996,7 @@ impl App {
                 2.5,
             )
         }
-        let modal = self.form.is_some() || self.popup.is_some();
-        crate::frame::title(
-            c,
-            unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool() },
-            self.updater.ready() && !modal,
-        );
+        crate::frame::title(c, zoomed, self.updater.ready() && !modal);
         workspace::chrome(c, m, self.page, self.scope, &self.ui, &self.tasks);
         if modal {
             c.hits.retain(|(_, action)| {
@@ -1031,7 +1026,7 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
-                Popup::AccountUsage(i, k, full) => activity::account_usage(c, m, i, k, full),
+                Popup::AccountUsage(i, k) => activity::account_usage(c, m, i, k),
                 Popup::UsageFilter => {
                     let (x, y) = box_head(c, 380., 240., "统计范围");
                     for (index, label) in codexdock_core::workbench::SCOPES.iter().enumerate() {
@@ -1222,6 +1217,20 @@ impl App {
                         ("实例代理", "proxy", 0),
                         ("会话恢复", "rule", 0),
                     ];
+                    if self.ui.list && self.page == 0 {
+                        actions.insert(
+                            0,
+                            (
+                                if u.bound().is_some() {
+                                    "切换账号"
+                                } else {
+                                    "选择账号"
+                                },
+                                "pick",
+                                0,
+                            ),
+                        );
+                    }
                     if u.profile.last_pid.is_some() {
                         actions.push(("重启实例", "restart", 0));
                         actions.push(("停止实例", "stop", 0))
@@ -1334,9 +1343,6 @@ impl App {
             let r = Rect(238., foot - 64., 644., 46.);
             c.fill(r, INK, 12.);
             c.center(r, &self.notice, 14, PAPER, true);
-        }
-        if let Some(step) = self.ui.tour.filter(|_| !modal) {
-            workspace::spotlight(c, m, &self.ui, step);
         }
         c.finish()
     }

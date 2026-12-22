@@ -25,6 +25,51 @@ pub fn week_slot(today: NaiveDate, date: &str) -> Option<usize> {
     (0..7).contains(&age).then(|| (6 - age) as usize)
 }
 
+pub fn countdown_at(t: i64, at: i64) -> String {
+    let mins = t.saturating_sub(at).saturating_add(59) / 60;
+    match mins {
+        ..=0 => "等待刷新".into(),
+        1..=59 => format!("{mins} 分钟后"),
+        60..=1439 if mins % 60 == 0 => format!("{} 小时后", mins / 60),
+        60..=1439 => format!("{} 小时 {} 分后", mins / 60, mins % 60),
+        _ if mins / 60 % 24 == 0 => format!("{} 天后", mins / 1440),
+        _ => format!("{} 天 {} 小时后", mins / 1440, mins / 60 % 24),
+    }
+}
+
+/// Ascending key for a displayed column. Missing and expired clocks stay
+/// last in either direction. Recommendation order remains independent.
+pub fn account_sort_key(value: f64, reset: bool, descending: bool, now: f64) -> f64 {
+    if !value.is_finite() || (reset && value <= now) || (!reset && !(0.0..=100.0).contains(&value))
+    {
+        f64::INFINITY
+    } else if descending {
+        -value
+    } else {
+        value
+    }
+}
+
+/// A future reset still matters for accounts displaying 100% after rounding.
+/// Callers supply eligibility from the normal wake flow for a spare account.
+pub fn account_card_hint(
+    value: Option<f64>,
+    reset: Option<i64>,
+    now: i64,
+    wakeable: bool,
+) -> String {
+    let Some(value) = value.filter(|v| (0.0..=100.0).contains(v)) else {
+        return String::new();
+    };
+    match reset.filter(|t| *t > 0) {
+        Some(t) if t > now => countdown_at(t, now),
+        _ if value == 100. && wakeable => "可唤醒".into(),
+        _ if value == 100. => "可用".into(),
+        Some(_) => "待刷新".into(),
+        None => "重置时间未知".into(),
+    }
+}
+
 pub const TASK_FILTERS: [&str; 4] = ["全部", "进行中", "失败", "有回复"];
 
 /// A batch may already have replies or failures while other rows still run.
@@ -55,6 +100,13 @@ pub fn usage_visible(filter: usize, bound: bool) -> bool {
 }
 
 pub type Week = [Option<u64>; 7];
+
+/// Omitted days do not count as zero usage. Round once, including for large counters.
+pub fn daily_average(week: &Week) -> Option<u64> {
+    let days = week.iter().flatten().count() as u128;
+    let total: u128 = week.iter().flatten().copied().map(u128::from).sum();
+    (days != 0).then(|| ((total + days / 2) / days) as u64)
+}
 
 pub struct UsageReport {
     pub trend: Week,
@@ -90,6 +142,11 @@ pub fn usage_report(weeks: &[Week], full_week: bool) -> UsageReport {
     }
 }
 
+pub const TOUR_COLLAPSED: (&str, &str) = (
+    "侧栏已收起",
+    "再点一次就能展开。以后想重看这份教程，\n可以在「设置 → 常规」里找到「新手教程」。",
+);
+
 pub const TOUR: [(&str, &str); 6] = [
     (
         "先添加一个账号",
@@ -120,6 +177,36 @@ pub const TOUR: [(&str, &str); 6] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn column_order_keeps_expired_and_unknown_last() {
+        for desc in [true, false] {
+            assert!(account_sort_key(9., true, desc, 9.).is_infinite());
+            assert!(account_sort_key(f64::NAN, false, desc, 9.).is_infinite());
+            assert_eq!(
+                account_sort_key(12., true, desc, 9.),
+                if desc { -12. } else { 12. }
+            );
+        }
+        assert!(account_sort_key(80., false, true, 0.) < account_sort_key(0., false, true, 0.));
+    }
+
+    #[test]
+    fn account_card_clocks_preserve_missing_and_elapsed_states() {
+        let now = 1_800_000_000;
+        let hint = |amount, seconds: Option<i64>, ready| {
+            account_card_hint(amount, seconds.map(|s: i64| now + s), now, ready)
+        };
+        assert_eq!(hint(None, None, true), "");
+        assert_eq!(hint(Some(f64::NAN), Some(5), false), "");
+        assert_eq!(hint(Some(100.), None, true), "可唤醒");
+        assert_eq!(hint(Some(100.), None, false), "可用");
+        assert_eq!(hint(Some(100.), Some(48 * 60), false), "48 分钟后");
+        assert_eq!(hint(Some(10.), Some(1), false), "1 分钟后");
+        assert_eq!(hint(Some(10.), Some(0), false), "待刷新");
+        assert_eq!(hint(Some(86.), Some(122 * 3600), false), "5 天 2 小时后");
+        assert_eq!(hint(Some(8.), None, false), "重置时间未知");
+    }
+
     #[test]
     fn filters_preserve_scope() {
         assert!(matches(1, true, false, "接口\nLin@EXAMPLE.com", " lin@ "));
@@ -161,6 +248,17 @@ mod tests {
         assert_eq!(week.total, Some(27));
         assert_eq!(week.trend[0], None);
         assert_eq!(usage_report(&[], true).total, None);
+    }
+    #[test]
+    fn average_only_counts_reported_days_including_zero() {
+        assert_eq!(daily_average(&[None; 7]), None);
+        assert_eq!(daily_average(&[Some(u64::MAX); 7]), Some(u64::MAX));
+        let mut partial = [None; 7];
+        partial[1] = Some(17);
+        partial[6] = Some(0);
+        assert_eq!(daily_average(&partial), Some(9));
+        let week = [10_000, 16_000, 21_000, 12_000, 17_000, 25_400, 18_600].map(Some);
+        assert_eq!(daily_average(&week), Some(17_143));
     }
     #[test]
     fn local_week_has_seven_distinct_days() {

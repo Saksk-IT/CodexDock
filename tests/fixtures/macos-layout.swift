@@ -12,12 +12,17 @@ struct SidebarProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> TransparentView { TransparentView(frame: .zero) }
     func updateNSView(_ view: TransparentView, context: Context) {
         if key == "activities" { LayoutTest.activitiesRow = view }
+        if key == "recent-done" { LayoutTest.recentDone = view }
+        if key == "settings-tabs" { LayoutTest.settingsTabs = view }
+        if key == "wall-mode" { LayoutTest.wallMode = view }
+        if key == "table-mode" { LayoutTest.tableMode = view }
         if key == "route-tabs" { LayoutTest.routeTabs = view }
         if key == "account-skydive" { LayoutTest.accountSkydive = view }
         if key == "toolbar-progress" { LayoutTest.toolbarProgress = view }
         if key == "archived-menu" { LayoutTest.archivedMenu = view }
         if key == "remove-cancel" { LayoutTest.removeCancel = view }
         if key == "remove-confirm" { LayoutTest.removeConfirm = view }
+        if key.hasPrefix("tour-focus-") { LayoutTest.tourFocus = view }
         if key.hasPrefix("tour-next-") {LayoutTest.tourNext = view; LayoutTest.tourKey = key}
     }
 }
@@ -47,12 +52,17 @@ enum LayoutTest {
     }
     static var frames = [String: CGRect]()
     static weak var activitiesRow: NSView?
+    static weak var recentDone: NSView?
+    static weak var settingsTabs: NSView?
+    static weak var wallMode: NSView?
+    static weak var tableMode: NSView?
     static weak var routeTabs: NSView?
     static weak var accountSkydive: NSView?
     static weak var toolbarProgress: NSView?
     static weak var archivedMenu: NSView?
     static weak var removeCancel: NSView?
     static weak var removeConfirm: NSView?
+    static weak var tourFocus: NSView?
     static weak var tourNext: NSView?
     static var tourKey = ""
 
@@ -71,7 +81,30 @@ enum LayoutTest {
                 throw LaunchError(message: "教程按钮越界 \(frame)")
             }
             try capture(view, page: "tour-\(step+1)")
-            let point = NSPoint(x: frame.midX, y: frame.midY)
+            guard let focusView = tourFocus, focusView.window === window else { throw LaunchError(message: "缺少聚光灯") }
+            let target = focusView.convert(focusView.bounds, to: nil)
+            guard (step != 0 || (target.width > 290 && target.midX > 500)),
+                  (step != 1 || (target.midX < 220 && target.height > 60)),
+                  workspace.selection == selection else { throw LaunchError(message: "教程定位或真实页面状态异常") }
+            if step == 5 {
+                for i in 0..<2 {
+                    guard let focusView = tourFocus else { throw LaunchError(message: "侧栏开关未显示") }
+                    let area = focusView.convert(focusView.bounds, to: nil)
+                    for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        guard let event = NSEvent.mouseEvent(with: kind, location: NSPoint(x: area.midX, y: area.midY),
+                                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                context: nil, eventNumber: 90 + i, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)
+                        else { throw LaunchError(message: "无法构造教程聚光灯点击事件") }
+                        NSApp.postEvent(event, atStart: false)
+                    }
+                    try await Task.sleep(for: .milliseconds(380))
+                    guard let divider = frames["divider"], (divider.minX < 100) == (i == 0) else {
+                        throw LaunchError(message: "教程第六步收展侧栏失败")
+                    }
+                    if i == 0 { try capture(view, page: "tour-folded") }
+                }
+            }
+            let point = step < 2 ? NSPoint(x: target.midX, y: target.midY) : NSPoint(x: frame.midX, y: frame.midY)
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 guard
                     let event = NSEvent.mouseEvent(
@@ -579,13 +612,13 @@ enum LayoutTest {
         let grouped = TestRun.collect(rows + [legacy, Activity(name: "旧记录二", title: "账号测智", message: "完成")], pending: [])
         var progress = RefreshProgress(total: 3)
         progress.finish()
-        progress.finish(failed: true)
+        progress.finish(failed: true, needsLogin: true)
         progress.finish(cancelled: true)
         progress.finish()
         var scope = LibraryScope()
         scope.quality = 1
         guard grouped.count == 3, grouped[0].total == 12, grouped[0].replies == 11, grouped[0].failed == 1,
-              progress.finished, progress.failed == 1, progress.cancelled == 1,
+              progress.finished, progress.failed == 1, progress.cancelled == 1, progress.loginRequired == 1,
               scope.matches(b, info: nil, failed: false), !scope.matches(a, info: nil, failed: false),
               workspace.menuInstances.map(\.id) == [a.id], workspace.menuText(a, week: true).contains("48%"),
               workspace.menuText(b, week: true).contains("未绑定")
@@ -706,6 +739,11 @@ enum LayoutTest {
             throw LaunchError(message: "权限引导期间启动了后台任务")
         }
         try await panel(AccessGuide(firstLaunch: true), page: "permissions", size: NSSize(width: 980, height: 708))
+        for (name, page) in [("access", AccessPane.accessibility), ("allowed", .accessibility), ("files", .files),
+                             ("automation", .automation), ("notifications", .notifications), ("apps", .apps), ("disk", .disk)] {
+            try await panel(AccessGuide(preview: page, allowed: name == "allowed"), page: "permissions-" + name,
+                            size: NSSize(width: 980, height: 708))
+        }
         print("PASS access setup migration, separate test builds, repeated launches, links and paused scheduler")
     }
 
@@ -1172,6 +1210,471 @@ enum LayoutTest {
         print("PASS native instance, account and engine proxy tabs")
     }
 
+    static func captureCompact(_ view: NSView, _ page: String) async throws {
+        let prefs = UserDefaults.standard
+        let previous = prefs.object(forKey: "showSidebar")
+        defer { prefs.set(previous, forKey: "showSidebar") }
+        prefs.set(false, forKey: "showSidebar")
+        try await Task.sleep(for: .milliseconds(300))
+        guard let divider = frames["divider"], abs(divider.maxX - 80) < 2 else {
+            throw LaunchError(message: "未能收起侧栏 \(page)")
+        }
+        try capture(view, page: "compact-" + page)
+    }
+
+    static func verifyInstanceList(_ view: NSView, _ workspace: Workspace) async throws {
+        let prefs = UserDefaults.standard
+        let previous = prefs.object(forKey: "overviewList")
+        defer { prefs.set(previous, forKey: "overviewList") }
+        prefs.set(true, forKey: "overviewList")
+        try await Task.sleep(for: .milliseconds(400))
+        try capture(view, page: "instance-list")
+        try await captureCompact(view, "instance-list")
+        let rows = workspace.active.compactMap { frames["instance-list-row-" + $0.id] }
+        guard let table = frames["instance-list"], abs(table.width - 1136) < 3,
+              abs(table.minX - 112) < 3, abs(table.height - 411) < 2, rows.count == 3,
+              rows.enumerated().allSatisfy({ i, row in
+                  abs(row.height - 123) < 1 && abs(row.minY - table.minY - 42 - CGFloat(i * 123)) < 1
+              }) else { throw LaunchError(message: "实例列表表头、列宽或行高不符 \(rows)") }
+        print("PASS three instance rows, 42 pt heading, 123 pt row and compact sidebar")
+    }
+
+    static func verifyMenuVariants(_ state: Snapshot?) async throws {
+        let model = Workspace.tourExample(step: 2)
+        let sample = model.active
+        model.state = Snapshot(instances: sample, desktop: state?.desktop, desktopError: nil,
+                               cli: state?.cli, cliError: nil, models: [], efforts: [])
+        let running = Session(id: "r", title: "", cwd: nil, status: "active", updated: nil)
+        let waiting = Session(id: "w", title: "", cwd: nil, status: "active", updated: nil, waiting: true)
+        let page = History(threads: [waiting, running], cursor: nil)
+        guard sample.count == 3, let pid = sample[0].pid, let other = sample[1].pid else {
+            throw LaunchError(message: "缺少菜单栏样本")
+        }
+        model.menuCounts[sample[0].id] = SessionCounts(pid: pid, page: page)
+        model.menuCounts[sample[1].id] = SessionCounts(pid: other, page: History(threads: [], cursor: nil))
+        let menu = DockMenu(workspace: model)
+        let size = NSSize(width: 344, height: 548)
+        guard model.sessionBadge == "待处理 1 · 进行中 1", !model.menuCountsExpired else {
+            throw LaunchError(message: "菜单栏未按实例显示有效会话")
+        }
+        try await panel(menu, page: "menu-three", size: size)
+        for (i, item) in sample.enumerated() {
+            try await panel(menu.instanceCommands(item, i + 1), page: "menu-action-\(i + 1)",
+                            size: NSSize(width: 264, height: 278))
+        }
+        let keys = ["menuQuota", "menuWeek", "menuAllInstances", "menuSessions"]
+        let prefs = UserDefaults.standard
+        let original = keys.map { prefs.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, original) { prefs.set(value, forKey: key) } }
+        for (name, options) in [("full", [true, true, true, true]), ("quota", [true, true, true, false]),
+                                ("icon", [false, false, false, false]), ("one", [true, true, false, false]),
+                                ("short", [true, false, true, false])] {
+            for (key, flag) in zip(keys, options) { prefs.set(flag, forKey: key) }
+            try await panel(MenuLabel(workspace: model), page: "menu-label-" + name, size: NSSize(width: 620, height: 32))
+        }
+        prefs.set(true, forKey: "menuSessions")
+        let previous = model.accounts.removeValue(forKey: sample[1].id)
+        try await panel(menu, page: "menu-pending", size: size)
+        model.accounts[sample[1].id] = previous
+        model.menuCounts[sample[0].id] = SessionCounts(pid: pid, page: page, date: Date().addingTimeInterval(-120))
+        guard model.menuCountsExpired, model.sessionBadge.isEmpty, model.counts(for: sample[0]) == nil,
+              model.quotaInfo(sample[0])?.limits?.short == 76 else {
+            throw LaunchError(message: "过期会话计数仍可见或影响了剩余额度")
+        }
+        try await panel(menu, page: "menu-expired", size: size)
+        model.menuCounts.removeAll()
+        try await panel(menu, page: "menu-offline", size: size)
+        let empty = Workspace.tourExample(step: 0)
+        try await panel(DockMenu(workspace: empty), page: "menu-empty", size: NSSize(width: 344, height: 308))
+        print("PASS native menu labels, instance actions, expired counts, missing quota and empty state")
+    }
+
+    static func verifyWorkbenchLayouts(_ workspace: Workspace, in window: NSWindow) async throws {
+        guard var view = window.contentView else { throw LaunchError(message: "找不到主视图") }
+        while let parent = view.superview { view = parent }
+        let accounts = workspace.accounts, state = workspace.state, selection = workspace.selection
+        let logs = workspace.recoveryLog, sessions = workspace.layoutSessions, tab = workspace.detailTab
+        let tasks = workspace.recoveryTasks, recoveryID = workspace.recoveryID
+        let initial = UserDefaults.standard.object(forKey: "libraryCards")
+        let preferences = UserDefaults.standard
+        let originalMenu = preferences.object(forKey: "showMenuBar")
+        let originalList = preferences.object(forKey: "overviewList")
+        preferences.set(false, forKey: "overviewList")
+        let originalSessions = preferences.object(forKey: "menuSessions")
+        let originalBackground = preferences.object(forKey: "keepRunning")
+        preferences.set(true, forKey: "showMenuBar")
+        preferences.set(true, forKey: "menuSessions")
+        preferences.set(true, forKey: "keepRunning")
+        let ids = ["proof-front", "proof-apis", "proof-tests"]
+        let names = ["前端开发", "接口服务", "自动化测试"]
+        let units = ids.enumerated().map { i, id in
+            Instance(id: id, name: names[i], project: "/example/web-client", home: "/example/\(id)", workdir: "/example/web-client",
+                     pid: i == 2 ? nil : 1001 + Int32(i), options: Options(favorite: i == 0), hasLogin: true,
+                     accountId: "sample-\([5, 3, 0][i])", binding: "proof", started: i == 2 ? nil : 100)
+        }
+        workspace.state = Snapshot(instances: units, desktop: state?.desktop, desktopError: nil,
+                                   cli: state?.cli, cliError: nil, models: [], efforts: [])
+        defer {
+            workspace.accounts = accounts
+            workspace.state = state
+            workspace.selection = selection
+            workspace.recoveryLog = logs
+            workspace.layoutSessions = sessions
+            for id in ids { workspace.noteLaunchedNetwork(id, Data()) }
+            workspace.recoveryTasks = tasks
+            workspace.detailTab = tab
+            workspace.recoveryID = recoveryID
+            try? RecoveryPlan.remove(ids[0])
+            UserDefaults.standard.set(initial, forKey: "libraryCards")
+            preferences.set(originalMenu, forKey: "showMenuBar")
+            preferences.set(originalList, forKey: "overviewList")
+            preferences.set(originalSessions, forKey: "menuSessions")
+            preferences.set(originalBackground, forKey: "keepRunning")
+        }
+        let delegate = DockDelegate()
+        let isolated = Workspace(awaitingPermissions: true)
+        delegate.workspace = isolated
+        guard !delegate.applicationShouldTerminateAfterLastWindowClosed(NSApp) else {
+            throw LaunchError(message: "后台运行选项未生效")
+        }
+        preferences.set(false, forKey: "keepRunning")
+        guard delegate.applicationShouldTerminateAfterLastWindowClosed(NSApp) else {
+            throw LaunchError(message: "空闲时未响应关闭窗口后退出")
+        }
+        isolated.busy = true
+        guard !delegate.applicationShouldTerminateAfterLastWindowClosed(NSApp) else {
+            throw LaunchError(message: "关闭工作台不能打断未完成的任务")
+        }
+        preferences.set(true, forKey: "keepRunning")
+        func click(_ probe: NSView?, dx: CGFloat? = nil, top: CGFloat? = nil) async throws {
+            guard let probe, probe.window === window else { throw LaunchError(message: "缺少界面切换控件") }
+            let rect = probe.convert(probe.bounds, to: nil)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(
+                    with: kind, location: NSPoint(x: rect.minX + (dx ?? rect.width / 2), y: top.map { rect.maxY - $0 } ?? rect.midY),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0
+                ) else { throw LaunchError(message: "无法切换视图") }
+                NSApp.postEvent(event, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(340))
+        }
+        let now = Date().timeIntervalSince1970
+        let samples = ["mika.studio", "nora.studio", "alex.studio", "remy.studio", "noah.studio", "lin.studio",
+                       "jo.studio", "evan.studio", "very-long-address-for-layout+development"]
+        var library: [Instance] = []
+        // Keep the five-hour sort keys tied while measuring the card frames by ID.
+        for index in 0..<23 {
+            let name = index < samples.count ? samples[index] : "tester\(index)"
+            let mail = name + "@example.com", id = "sample-\(index)"
+            let owner = units.first { $0.accountId == id }?.id
+            let item = Instance(id: id, name: mail, project: nil, home: "/example", workdir: "/example", pid: nil,
+                                options: Options(flagged: index == 6), hasLogin: index != 7, isAccount: true,
+                                ownerId: owner, email: mail, binding: index == 7 ? nil : "proof")
+            library.append(item)
+            if index == 7 { continue }
+            let short: [Double] = [100, 100, 100, 8, 63, 76, 1.25, 0]
+            let week: [Double] = [86, 72, 51, 48, 32, 64, 99, 0]
+            let sky: [Double] = [74, 60, 36, 55, 45, 82, 0.3, 0]
+            let n = index % 8
+            let days: [Double] = [122, 53, 96, 33, 48, 78, 72, 0]
+            let limits = Limits(short: short[n], week: week[n], shortReset: nil, weekReset: now + days[n] * 3600,
+                                allowed: true, credits: 1, expiry: nil)
+            let trial = SkydiveQuota.Trial(remaining: sky[n], exhausted: false, minutes: Int((sky[n] * 0.6).rounded()), resetAt: nil, willReset: true)
+            workspace.accounts[id] = Account(email: mail, plan: "plus", workspace: nil, updated: now, limits: limits,
+                                             warning: nil, message: nil, reply: nil, binding: "proof", skydive: .init(endsAt: now + 900000, trial: trial))
+        }
+        workspace.state?.library = library
+        UserDefaults.standard.set(true, forKey: "libraryCards")
+        workspace.selection = "library"
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        for (width, count) in [(800, 2), (1032, 3), (1280, 3)] {
+            window.setContentSize(NSSize(width: width, height: 800))
+            try await Task.sleep(for: .milliseconds(480))
+            let cards = (0...count).compactMap { frames["wall-card-sample-\($0)"] }
+            let meters = ["5 小时", "本周", "Skydive"].compactMap { frames["wall-\($0)-sample-0"] }
+            try capture(view, page: width == 1280 ? "account-wall" : "account-wall-\(width)")
+            guard cards.count == count + 1, cards[0].height == 214,
+                  cards.prefix(count).allSatisfy({ abs($0.minY - cards[0].minY) < 1 && $0.maxX <= CGFloat(width) - 30 }),
+                  (1..<count).allSatisfy({ cards[$0].minX >= cards[$0 - 1].maxX + 9 }),
+                  cards[count].minY > cards[0].maxY, abs(cards[count].minX - cards[0].minX) < 1,
+                  meters.count == 3, (1...2).allSatisfy({ meters[$0].minY >= meters[$0 - 1].maxY - 1 }),
+                  meters.allSatisfy({ cards[0].contains($0) && $0.width >= cards[0].width - 34 })
+            else { throw LaunchError(message: "账号墙列数或额度排列不符 \(width) \(cards) \(meters)") }
+        }
+        workspace.state?.library = Array(library.prefix(8))
+        try await Task.sleep(for: .milliseconds(380))
+        guard workspace.authorizedPool.count == 4 else { throw LaunchError(message: "未授权账号混入备用列表") }
+        try capture(view, page: "account-wall-eight")
+        try await click(tableMode)
+        guard !UserDefaults.standard.bool(forKey: "libraryCards") else { throw LaunchError(message: "切换列表失败") }
+        try capture(view, page: "account-table")
+        try await captureCompact(view, "account-table")
+        try await Task.sleep(for: .milliseconds(300))
+        try await click(wallMode)
+        guard UserDefaults.standard.bool(forKey: "libraryCards") else { throw LaunchError(message: "切换账号墙失败") }
+        workspace.selection = "settings"
+        try await Task.sleep(for: .milliseconds(400))
+        for (index, key) in ["客户端", "后台刷新", "任务记录", "版本"].enumerated() {
+            if index > 0 { try await click(settingsTabs, dx: [0, 80, 182, 280][index]) }
+            try capture(view, page: "preferences-\(index)")
+            guard let panel = frames["settings-panel-" + key], abs(panel.width - 1004) < 5,
+                  abs(panel.minX - 244) < 4 else { throw LaunchError(message: "设置卡片宽度或标签异常 \(key) \(String(describing: frames["settings-panel-" + key]))") }
+        }
+        try await click(settingsTabs, dx: 12)
+        try await captureCompact(view, "preferences")
+        let originalActivities = workspace.activities
+        workspace.activities = Workspace.tourExample(step: 4).activities
+        workspace.selection = "activities"
+        try await Task.sleep(for: .milliseconds(350))
+        try capture(view, page: "activities-eight")
+        try await captureCompact(view, "activities")
+        workspace.activities = originalActivities
+        print("PASS native account wall, list switch and four settings tabs")
+        let titles = ["修复购物车数量更新", "补充下单流程测试", "检查接口兼容性", "修正日报汇总",
+                      "核对退款逻辑", "检查请求超时策略", "导出回归测试报告", "整理组件文档"]
+        let folders = ["web-client", "web-client", "order-service", "daily-report", "order-service", "api-service", "e2e-suite", "web-client"]
+        let status = ["active", "notLoaded", "active", "notLoaded", "completed", "completed", "completed", "completed"]
+        let owners = [0, 0, 0, 0, 0, 1, 2, 0]
+        for i in titles.indices {
+            let entry = Session(id: "proof-\(i)", title: titles[i], cwd: "/example/" + folders[i],
+                                status: status[i], updated: now - Double(i * 60), waiting: i == 2)
+            workspace.layoutSessions.append(IndexedSession(instance: units[owners[i]], session: entry,
+                                                           readAt: Date(), number: owners[i] + 1))
+        }
+        let phases: [RecoveryBatch.Phase] = [.running, .queued, .waiting, .done, .uncertain]
+        let entries = [0, 1, 2, 4, 3].enumerated().map { i, n in
+            RecoveryBatch.Entry(target: RecoveryTarget(id: "proof-\(n)", cwd: "/example/" + folders[n], project: folders[n],
+                                                       turn: "turn-\(n)", state: "quota", sent: false, title: titles[n], desktop: true),
+                                phase: phases[i])
+        }
+        let batch = RecoveryBatch(previous: "example", incoming: "sample-5", entries: entries, switched: true)
+        try RecoveryPlan(targets: [], backups: [], logins: [], short: 5, week: 10, prompt: RecoveryPlan.standardPrompt,
+                         quitDesktop: false, policy: RecoveryPolicy(mode: .multi, parallel: 3, serialDirectory: true, automaticPool: true)).save(ids[0])
+        workspace.recoveryLog[ids[0]] = [batch]
+        workspace.recoveryTasks[ids[0]] = Task {}
+        workspace.selection = "sessions"
+        try await Task.sleep(for: .milliseconds(440))
+        try capture(view, page: "session-unselected")
+        if let row = frames["sessions-row-proof-6"] { try await click(view, dx: row.minX + 26, top: row.midY) }
+        try capture(view, page: "session-list")
+        guard frames["session-selected-proof-6"] != nil else { throw LaunchError(message: "无法勾选会话") }
+        guard let table = frames["sessions-table"], abs(table.minX - 244) < 3, abs(table.width - 1004) < 4,
+              let first = frames["sessions-row-proof-0"], first.height == 61,
+              let scope = frames["sessions-scope"], let search = frames["sessions-search"],
+              scope.maxX < search.minX, search.maxX <= 1249
+        else { throw LaunchError(message: "会话表格或搜索框未对齐") }
+        try await captureCompact(view, "sessions")
+        workspace.selection = ids[0]
+        workspace.detailTab = 1
+        try await Task.sleep(for: .milliseconds(450))
+        try capture(view, page: "instance-recent")
+        guard let recent = frames["recent-table"], abs(recent.width - table.width) < 3,
+              frames["recent-row-proof-0"]?.height == 67 else { throw LaunchError(message: "最近会话未显示紧凑表格") }
+        try await captureCompact(view, "recent")
+        try await Task.sleep(for: .milliseconds(280))
+        guard let restored = frames["recent-table"], abs(restored.width - recent.width) < 2,
+              abs(restored.minX - recent.minX) < 2 else {
+            throw LaunchError(message: "展开侧栏后最近会话表格越界 \(String(describing: frames["recent-table"]))")
+        }
+        try await click(recentDone)
+        try capture(view, page: "instance-done")
+        guard let done = frames["recent-table"], done.height < recent.height, done.height >= 177
+        else { throw LaunchError(message: "已完成筛选未缩小会话表格") }
+        workspace.detailTab = 2
+        try await Task.sleep(for: .milliseconds(460))
+        try capture(view, page: "instance-recovery")
+        workspace.recoveryID = nil
+        workspace.selection = "recovery"
+        try await Task.sleep(for: .milliseconds(460))
+        try capture(view, page: "session-recovery")
+        guard let scoped = frames["batch-scoped"], let global = frames["batch-global-" + ids[0]],
+              abs(scoped.minX - 244) < 3, abs(scoped.width - table.width) < 3,
+              abs(global.minX - scoped.minX) < 2, abs(global.width - scoped.width) < 2,
+              entries.allSatisfy({ frames["batch-row-" + $0.id]?.height == 44 &&
+                                    frames["batch-local-row-" + $0.id]?.height == 59 })
+        else { throw LaunchError(message: "全局或分实例恢复表格列宽、行高不符") }
+        try await captureCompact(view, "recovery")
+        workspace.selection = ids[0]
+        workspace.detailTab = 2
+        try await Task.sleep(for: .milliseconds(400))
+        try await captureCompact(view, "instance-recovery")
+        workspace.recoveryTasks[ids[0]] = nil
+        try await panel(RecoverySettings(workspace: workspace, item: units[0], selected: []),
+                        page: "instance-rule", size: NSSize(width: 742, height: 692))
+        workspace.selection = ids[0]
+        try await panel(InstanceEditor(draft: Draft(units[0]), workspace: workspace), page: "edit-instance-scoped",
+                        size: NSSize(width: 620, height: 598))
+        workspace.selection = "overview"
+        try await panel(InstanceEditor(draft: Draft(units[0]), workspace: workspace), page: "edit-instance",
+                        size: NSSize(width: 600, height: 590))
+        var profile = Draft(library[1])
+        profile.name = "备用开发"
+        profile.options.tags = ["文档", "测试"]
+        profile.options.group = "备用组"
+        try await panel(AccountEditor(draft: profile, workspace: workspace), page: "edit-account",
+                        size: NSSize(width: 600, height: 590))
+        let form = NSSize(width: 600, height: 590)
+        try await panel(ImportAccounts(workspace: workspace, imported: {}), page: "import-accounts", size: form)
+        let exportScope = ExportScope(visible: Array(library.prefix(8)), selected: [])
+        try await panel(ExportAccounts(workspace: workspace, scope: exportScope), page: "export-accounts", size: form)
+        try await panel(RefreshReceipt(result: RefreshProgress(total: 8, completed: 8, failed: 1, loginRequired: 1), review: {}),
+                        page: "refresh-result", size: NSSize(width: 594, height: 260))
+        try await panel(BindingSheet(workspace: workspace, unit: units[0]), page: "switch-table",
+                        size: NSSize(width: 750, height: 640))
+        let sampleNodes = ["东京 01", "新加坡 02", "首尔 03"].enumerated().map { offset, name in
+            ProxyNode(id: "sample-\(offset)", name: name, kind: offset == 1 ? "VLESS" : "Trojan")
+        }
+        workspace.noteLaunchedNetwork(ids[0], Data(#"{"pid":1001,"started":99,"proxy":"direct"}"#.utf8))
+        guard workspace.currentNetwork(units[0]) == nil else { throw LaunchError(message: "复用的进程号不应沿用上次启动网络") }
+        workspace.noteLaunchedNetwork(ids[0], Data(#"{"pid":1001,"started":100,"proxy":""}"#.utf8))
+        guard workspace.networkTitle(units[0]) == "默认网络", workspace.currentNetwork(units[1]) == nil else {
+            throw LaunchError(message: "实例网络回执归属不正确")
+        }
+        try await panel(InstanceRoutePanel(workspace: workspace, item: units[0], nodes: sampleNodes,
+                                           client: .constant(sampleNodes[2].route), backgroundRoute: .constant("")),
+                        page: "instance-network", size: NSSize(width: 600, height: 574))
+        let baseDate = Date().addingTimeInterval(-420)
+        var record = batch
+        record.started = baseDate
+        Journal.shared.trace(record, .verified)
+        Journal.shared.trace(record, .ready)
+        for i in record.entries.indices {
+            let phase = record.entries[i].phase
+            record.entries[i].steps = [.init(phase: phase, date: Date().addingTimeInterval(Double(i)))]
+        }
+        try await panel(InstanceBatchLog(workspace: workspace, item: units[0], batch: record) {
+            RecoveryBatchDetail(workspace: workspace, item: units[0], batch: record)
+        }, page: "instance-log", size: NSSize(width: 820, height: 638))
+        try await verifyInstancePanels(workspace, unit: units[0], account: library[5])
+        // Give each row its own series and verify column totals without proportional rounding.
+        let series = [
+            [4000, 5800, 7200, 3800, 6100, 8300, 7200],
+            [2500, 5600, 6200, 2200, 3500, 6400, 4800],
+            [4000, 4900, 5700, 3700, 3700, 5200, 3600],
+            [19400, 28600, 37300, 17500, 37300, 47900, 32400],
+            [3000, 4900, 3700, 1800, 2900, 2900, 2000],
+            [10000, 16000, 21000, 12000, 17000, 25400, 18600],
+            [2100, 2200, 3900, 2000, 2500, 1900, 1400]
+        ]
+        let expected = [45000, 68000, 85000, 43000, 73000, 98000, 70000]
+        for (index, values) in series.enumerated() {
+            let days = values.enumerated().map { slot, tokens -> UsageDay in
+                let date = Calendar.current.date(byAdding: .day, value: slot - 6, to: Date())!
+                return UsageDay(date: date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()),
+                                tokens: tokens)
+            }
+            guard var account = workspace.quotaInfo(library[index]) else { throw LaunchError(message: "用量样本未载入") }
+            // Exercise live reset clocks on the instance cards after measuring the library.
+            if let minutes = [3: 48, 5: 136][index], let old = account.limits {
+                let limits = Limits(short: old.short, week: old.week, shortReset: now + Double(minutes * 60),
+                                    weekReset: old.weekReset, allowed: true, credits: 1, expiry: nil)
+                account = Account(email: account.email, plan: account.plan, workspace: nil, updated: now, limits: limits,
+                                  warning: nil, message: nil, reply: nil, binding: "proof", skydive: account.skydive)
+            }
+            account.daily = days
+            workspace.setInfo(account, for: library[index])
+        }
+        let weeks = library.prefix(8).map { SharedCore.week(workspace.quotaInfo($0)?.daily) }
+        guard SharedCore.usageReport(weeks, fullWeek: false).trend == expected.map(Optional.some) else {
+            throw LaunchError(message: "每日用量合计不符")
+        }
+        workspace.selection = "usage"
+        try await Task.sleep(for: .milliseconds(400))
+        try capture(view, page: "usage-returned")
+        try await captureCompact(view, "usage")
+        workspace.selection = "overview"
+        try await Task.sleep(for: .milliseconds(400))
+        try capture(view, page: "overview-three")
+        try await captureCompact(view, "overview")
+        try await Task.sleep(for: .milliseconds(300))
+        try await verifyInstanceList(view, workspace)
+        workspace.selection = ids[0]
+        try await Task.sleep(for: .milliseconds(400))
+        try capture(view, page: "unit-bound")
+        try await captureCompact(view, "unit")
+        try await verifyNetworkViews(workspace, units, nodes: sampleNodes, view: view)
+        try await verifyMenuVariants(workspace.state)
+        let spare = library[1]
+        workspace.setInfo(nil, for: spare, warning: "请先在此实例登录", needsLogin: true)
+        var changed = spare
+        changed.binding = "changed"
+        guard workspace.previousQuota(spare)?.short == 100, workspace.previousQuota(changed) == nil,
+              workspace.quotaInfo(spare) == nil, workspace.choices(for: units[0], rule: SwitchRule(), now: Date())
+                .first(where: { $0.id == spare.id })?.fit != .ready else {
+            throw LaunchError(message: "登录失效后的历史额度被误用于推荐或其他身份")
+        }
+        workspace.setInfo(nil, for: spare)
+        print("PASS native global and instance sessions, completed tab and recovery progress tables")
+    }
+
+    static func verifyNetworkViews(_ workspace: Workspace, _ units: [Instance], nodes: [ProxyNode], view: NSView) async throws {
+        let prior = workspace.state, oldNetwork = workspace.layoutNetwork
+        let keys = nodes.map { "node-name-" + $0.route }
+        let oldNames = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer {
+            workspace.state = prior
+            workspace.layoutNetwork = oldNetwork
+            for (key, name) in zip(keys, oldNames) { UserDefaults.standard.set(name, forKey: key) }
+        }
+        for (key, node) in zip(keys, nodes) { UserDefaults.standard.set(node.name, forKey: key) }
+        let routes = [nodes[2].route, nodes[0].route, nodes[1].route]
+        let assigned = units.enumerated().map { i, unit in
+            Instance(id: unit.id, name: unit.name, project: unit.project, home: unit.home, workdir: unit.workdir,
+                     pid: unit.pid, options: Options(proxy: routes[i]), hasLogin: true,
+                     accountId: unit.accountId, binding: unit.binding, started: unit.started)
+        }
+        workspace.layoutNetwork = EngineStatus(nodes: nodes, ports: [:], installed: true)
+        workspace.noteLaunchedNetwork(units[1].id, Data(#"{"pid":1002,"started":100,"proxy":"node:sample-0"}"#.utf8))
+        workspace.state = Snapshot(instances: assigned, desktop: prior?.desktop, desktopError: nil,
+                                   cli: prior?.cli, cliError: nil, models: [], efforts: [], library: prior?.library ?? [])
+        guard workspace.currentNetwork(assigned[0]) == "", workspace.currentNetwork(assigned[1]) == routes[1],
+              workspace.currentNetwork(assigned[2]) == nil else { throw LaunchError(message: "待生效网络覆盖了当前连接") }
+        workspace.selection = "routes"
+        try await Task.sleep(for: .milliseconds(400))
+        try capture(view, page: "routes-assigned")
+        try await captureCompact(view, "routes")
+        workspace.selection = units[0].id
+        workspace.detailTab = 3
+        try await Task.sleep(for: .milliseconds(400))
+        try capture(view, page: "unit-networks")
+        try await captureCompact(view, "networks")
+    }
+
+    static func verifyInstancePanels(_ workspace: Workspace, unit: Instance, account: Instance) async throws {
+        guard var info = workspace.quotaInfo(unit), workspace.related(unit)?.id == account.id else {
+            throw LaunchError(message: "实例详情未关联测试账号")
+        }
+        info.daily = [10000, 16000, 21000, 12000, 17000, 25400, 18600].enumerated().map { index, tokens in
+            let day = Calendar.current.date(byAdding: .day, value: index - 6, to: Date())!
+            return UsageDay(date: day.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()), tokens: tokens)
+        }
+        workspace.setInfo(info, for: unit)
+        let week = SharedCore.week(info.daily)
+        guard SharedCore.dailyAverage(week) == 17143, SharedCore.usageReport([week], fullWeek: true).total == 120000,
+              SharedCore.dailyAverage([17, nil, nil, nil, nil, nil, 0]) == 9, SharedCore.dailyAverage(nil) == nil else {
+            throw LaunchError(message: "单实例用量汇总、日均值或缺失日期处理错误")
+        }
+        var profile = Draft(account)
+        profile.name = unit.name
+        profile.options.group = "研发组"
+        profile.options.tags = ["前端", "开发"]
+        try await panel(AccountEditor(draft: profile, workspace: workspace, unit: unit), page: "profile-scoped",
+                        size: NSSize(width: 600, height: 590))
+        try await panel(InstanceUsagePanel(workspace: workspace, item: unit), page: "instance-usage",
+                        size: NSSize(width: 762, height: 536))
+        try await panel(InstanceQuotaReceipt(item: unit, account: info), page: "instance-quota",
+                        size: NSSize(width: 610, height: 372))
+        for choice in [true, false] {
+            try await panel(InstanceOptionsPanel(workspace: workspace, item: unit, folders: choice),
+                            page: choice ? "instance-folder" : "instance-client", size: NSSize(width: 610, height: 422))
+            try await panel(InstanceActionReceipt(item: unit, email: info.email, located: choice),
+                            page: choice ? "instance-focus" : "instance-terminal", size: NSSize(width: 608, height: 272))
+        }
+        print("PASS instance-specific forms, quota receipt, actions and daily usage")
+    }
+
     static func verifyWidths(_ workspace: Workspace, in window: NSWindow, item: Instance) async throws {
         NSApp.activate()
         for (width, height) in [(800, 540), (1032, 668), (1280, 800), (1320, 780)] {
@@ -1225,7 +1728,9 @@ enum LayoutTest {
                     }
                 }
                 for name in names {
-                    guard let rect = frames[name], rect.width > 10, abs(rect.minX - divider.maxX - 32) <= 2,
+                    let trailingFilter = ["sessions-scope", "sessions-search"].contains(name)
+                    guard let rect = frames[name], rect.width > 10,
+                          (trailingFilter ? rect.minX >= divider.maxX + 30 : abs(rect.minX - divider.maxX - 32) <= 2),
                           rect.maxX <= CGFloat(width) - 21 else {
                         throw LaunchError(message: "\(page) \(width) \(name) 边界异常 \(String(describing: frames[name])) 分栏 \(divider)")
                     }
@@ -1799,7 +2304,7 @@ enum LayoutTest {
     static func verifySwitcher(_ workspace: Workspace, live: Instance, idle: Instance, linked: Instance, spare: Instance) async throws {
         let previous = workspace.state, accounts = workspace.accounts
         defer { workspace.state = previous; workspace.accounts = accounts }
-        let size = NSSize(width: 684, height: 516)
+        let size = NSSize(width: 750, height: 640)
         let now = Date().timeIntervalSince1970
         let scope = DesktopClients(desktop: .init(pid: 1234, started: 100), skydive: [.init(pid: 4567, started: 101)])
         let reused = DesktopClients(desktop: .init(pid: 1234, started: 102), skydive: [])
@@ -1965,6 +2470,21 @@ enum LayoutTest {
             workspace.state = Snapshot(instances: [a, b], desktop: app, desktopError: nil,
                 cli: app + "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                 cliError: nil, models: [], efforts: ["medium"], library: [linked, spare])
+            if CommandLine.arguments.contains("--test-workbench") {
+                try await Task.sleep(for: .milliseconds(500))
+                guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width > 600 }) else {
+                    throw LaunchError(message: "未找到工作台窗口")
+                }
+                window.setContentSize(NSSize(width: 1280, height: 800))
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate()
+                guard var view = window.contentView else { throw LaunchError(message: "未找到工作台视图") }
+                while let parent = view.superview { view = parent }
+                try await verifyTour(workspace, in: window, view: view)
+                try await verifyWorkbenchLayouts(workspace, in: window)
+                try await verifyAccessGuide()
+                exit(0)
+            }
             try await verifyDrawings()
             try await verifyCallbacks()
             try verifyManagement(live: a, idle: b, state: workspace.state)
@@ -2116,6 +2636,7 @@ enum LayoutTest {
             try await Task.sleep(for: .milliseconds(350))
             try capture(content, page: "test-runs")
             try await verifyWidths(workspace, in: window, item: a)
+            try await verifyWorkbenchLayouts(workspace, in: window)
             if let snapshot = workspace.state {
                 for folders in [true, false] {
                     try await panel(
@@ -2141,16 +2662,15 @@ enum LayoutTest {
                 let menu = DockMenu(workspace: workspace)
                 try await panel(menu, page: "menu-bar", size: NSSize(width: 344, height: 514))
                 try await panel(menu.instanceCommands(a, 1), page: "menu-instance", size: NSSize(width: 264, height: 278))
-                try await panel(UsagePage(workspace: workspace, item: a), page: "instance-usage", size: NSSize(width: 760, height: 560))
                 print("PASS menu session counts, instance menu and account usage")
             }
             try await verifyAccessGuide()
-            try await panel(UpdateSettings(workspace: workspace), page: "about", size: NSSize(width: 550, height: 490))
+            try await panel(VStack(spacing: 20) { UpdateSettings(workspace: workspace, autoCheck: .constant(false), autoInstall: .constant(false)) }, page: "about", size: NSSize(width: 580, height: 550))
             try await panel(ClientSettings(workspace: workspace), page: "settings", size: NSSize(width: 550, height: 535))
-            try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 500, height: 474))
+            try await panel(InstanceEditor(draft: Draft(), workspace: workspace), page: "new-instance", size: NSSize(width: 600, height: 590))
             try await panel(EmailImportView(workspace: workspace, imported: {}), page: "contacts",
                             size: NSSize(width: 470, height: 365))
-            try await panel(AccountEditor(draft: .account(), workspace: workspace), page: "new-account", size: NSSize(width: 500, height: 418))
+            try await panel(AccountEditor(draft: .account(), workspace: workspace), page: "new-account", size: NSSize(width: 600, height: 590))
             try await verifySwitcher(workspace, live: a, idle: b, linked: linked, spare: spare)
             try await panel(AccountDetails(workspace: workspace, id: linked.id), page: "account-details", size: NSSize(width: 570, height: 524))
             try await panel(BatchEditor(workspace: workspace, items: [linked, spare], saved: {}), page: "batch",

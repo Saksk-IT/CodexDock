@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -8,18 +9,20 @@ struct LibraryView: View {
     @State private var scope = LibraryScope()
     @State private var managing = false
     @State private var managed: [Instance] = []
-    @State private var sort = 0
-    @State private var filters = false
+    @State private var sort = 1
     @State private var marked: Set<String> = []
-    @State private var exporting = false
-    @State private var addingEmails = false
+    @State private var exportScope: ExportScope?
+    @State private var importing = false
+    @State private var receipt: RefreshProgress?
+    @State private var watchingRefresh = false
     @State private var tasks = false
-    @State private var wide = false
-    @State private var cards = false
+    @State private var width: CGFloat = 0
+    @AppStorage("libraryCards") private var cards = true
+    private var wide: Bool { width >= 790 }
 
     private var accountTabs: some View {
-        let keys = [0, 8, 9, 5]
-        let names = zip(["全部", "已绑定", "未绑定", "待登录"], keys).map { title, key in
+        let keys = [0, 8, 2, 5]
+        let names = zip(["全部", "已绑定", "备用", "待处理"], keys).map { title, key in
             let test = LibraryScope(status: key)
             let n = workspace.library.filter {
                 test.matches($0, info: workspace.accounts[$0.id], failed: workspace.issues[$0.id] != nil)
@@ -47,208 +50,174 @@ struct LibraryView: View {
         func key(_ item: Instance) -> Double {
             let limits = workspace.accounts[item.id]?.limits
             switch sort {
-            case 1, 2:
-                guard let reset = limits?.shortReset, reset > now else { return .infinity }
-                return sort == 1 ? reset : -reset
-            case 3: return limits?.short.map { -$0 } ?? .infinity
-            default: return limits?.week.map { -$0 } ?? .infinity
+            case 1, 2: return SharedCore.accountSortKey(limits?.shortReset, reset: true, descending: sort == 2, now: now)
+            case 3: return SharedCore.accountSortKey(limits?.short)
+            default: return SharedCore.accountSortKey(limits?.week)
             }
         }
         return matching.sorted { key($0) < key($1) }
+    }
+
+    private func table(_ visible: [Instance], _ selected: [Instance]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Toggle(
+                    "全选",
+                    isOn: Binding(
+                        get: { selected.count == visible.count },
+                        set: { marked = $0 ? Set(visible.map(\.id)) : [] })
+                )
+                .labelsHidden().toggleStyle(DockCheckStyle(partial: !selected.isEmpty && selected.count < visible.count)).frame(width: 20)
+                Text("账号与套餐").frame(maxWidth: .infinity, alignment: .leading)
+                Text("绑定实例").frame(width: 120, alignment: .leading)
+                Text("5 小时剩余").frame(width: 132, alignment: .leading)
+                Text("本周剩余").frame(width: 124, alignment: .leading)
+                Text("Skydive").frame(width: 104, alignment: .leading)
+                Text("状态").frame(width: 74, alignment: .leading)
+                Text("操作").frame(width: 60)
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(DockInk.muted)
+                .padding(.horizontal, 16).frame(height: 42).background(DockInk.rail)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { item in
+                        Divider()
+                        LibraryRow(workspace: workspace, item: item, marked: $marked, table: true) {
+                            edit(Draft(item))
+                        }
+                    }
+                }
+            }.frame(maxHeight: CGFloat(visible.count) * 59 + 2)
+        }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
+    }
+
+    private func header(_ visible: [Instance], selected: [Instance], targets: [Instance]) -> some View {
+        HStack(spacing: 10) {
+            Text("账号库").font(.system(size: 26, weight: .bold)).frame(height: 35)
+                #if LAYOUT_TEST
+                .background(LayoutProbe(name: "library-title"))
+                #endif
+            if width >= 570 { Text("\(workspace.library.count) 个账号").foregroundStyle(DockInk.muted) }
+            Spacer(minLength: 0)
+            Button("导入", systemImage: "tray.and.arrow.up") { importing = true }
+                .buttonStyle(DockButton(width: 92))
+            if wide {
+                Button("导出", systemImage: "tray.and.arrow.down") {
+                    exportScope = ExportScope(visible: visible, selected: selected)
+                }.buttonStyle(DockButton(width: 92)).disabled(visible.isEmpty)
+            }
+            Button(selected.isEmpty ? "刷新验证" : "刷新所选", systemImage: "arrow.clockwise") {
+                workspace.enqueue(targets)
+                watchingRefresh = workspace.refreshSummary?.finished == false
+            }.buttonStyle(DockButton(width: 116)).disabled(targets.isEmpty || workspace.state?.cli == nil)
+            Button("添加账号", systemImage: "plus") { edit(.account()) }
+                .buttonStyle(DockButton(kind: .main, width: 116))
+        }
+    }
+
+    private func filters(_ visible: [Instance], _ selected: [Instance]) -> some View {
+        HStack(spacing: 10) {
+            LibraryFilters(scope: $scope, sort: $sort, items: workspace.library, wide: wide)
+            Spacer(minLength: 0)
+            Menu {
+                Button("新建批量任务…") { tasks = true }.disabled(visible.isEmpty || scope.status == 4)
+                Button(!visible.isEmpty && selected.count == visible.count ? "取消全选" : "全选") {
+                    marked = selected.count == visible.count ? [] : Set(visible.map(\.id))
+                }.disabled(visible.isEmpty)
+                Button("编辑所选账号…") { managed = selected; managing = true }.disabled(selected.isEmpty)
+                Button(selected.isEmpty ? "导出当前结果…" : "导出所选账号…") {
+                    exportScope = ExportScope(visible: visible, selected: selected)
+                }.disabled(visible.isEmpty)
+                if !workspace.batch.isEmpty { Button("停止排队") { workspace.cancelQueue() } }
+            } label: {
+                Text(selected.isEmpty ? "批量任务" : "已选 \(selected.count) · 批量任务")
+                    .foregroundStyle(DockInk.blue).fontWeight(.medium).lineLimit(1)
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).padding(.trailing, width > 870 ? 34 : 0)
+            HStack(spacing: 0) {
+                ForEach([true, false], id: \.self) { mode in
+                    Button { cards = mode } label: {
+                        Image(systemName: mode ? "square.grid.2x2" : "list.bullet")
+                            .foregroundStyle(cards == mode ? DockInk.blue : DockInk.muted)
+                            .frame(width: 34, height: 28)
+                            .background(cards == mode ? DockInk.panel : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(mode ? "账号墙" : "列表视图")
+                        .accessibilityLabel(mode ? "账号墙" : "列表视图")
+                        .accessibilityAddTraits(cards == mode ? .isSelected : [])
+                        #if LAYOUT_TEST
+                        .background(SidebarProbe(key: mode ? "wall-mode" : "table-mode"))
+                        #endif
+                }
+            }.padding(3).background(DockInk.line, in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 
     var body: some View {
         let visible = rows
         let selected = visible.filter { marked.contains($0.id) }
         let targets = (selected.isEmpty ? visible : selected).filter { $0.hasLogin && !$0.options.archived }
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("账号库").font(.system(size: 26, weight: .bold)).frame(height: 35)
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "library-title"))
-                    #endif
-                Text("\(visible.count) 个账号").foregroundStyle(DockInk.muted)
-                Spacer()
-                Menu {
-                    Button("账号文件…", action: chooseFiles)
-                    Button("邮箱清单…") { addingEmails = true }
-                } label: {
-                    Label("导入", systemImage: "square.and.arrow.up")
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .padding(.horizontal, 16).frame(height: 35).dockPanel(8)
-                if wide {
-                    Button("导出", systemImage: "square.and.arrow.down") { exporting = true }
-                        .buttonStyle(DockButton()).disabled(selected.isEmpty).help("先勾选要导出的账号")
-                    Button(selected.isEmpty ? "刷新验证" : "刷新所选", systemImage: "arrow.clockwise") {
-                        workspace.enqueue(targets)
-                    }
-                    .buttonStyle(DockButton()).disabled(targets.isEmpty || workspace.state?.cli == nil)
-                }
-                Button("添加账号", systemImage: "plus") { edit(.account()) }.buttonStyle(
-                    DockButton(kind: .main, width: 116))
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            header(visible, selected: selected, targets: targets)
             HStack(spacing: 8) {
-                if wide {accountTabs; Spacer()}
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索账号", text: $search).textFieldStyle(.plain)
-                        .help("搜索名称、邮箱、标签、备注或绑定的实例")
-                    if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
-                            .foregroundStyle(.secondary).help("清除搜索")
-                    }
-                }.padding(.horizontal, 10).frame(minWidth: 90, maxWidth: wide ? 290 : 211).frame(height: 35).dockPanel(
-                    8)
-                if !wide { quality }
-            }.background(alignment: .bottom) { if wide { DockInk.line.frame(height: 1) } }
-            HStack(spacing: 10) {
-                if wide {
-                    LibraryFilters(scope: $scope, items: workspace.library).frame(maxWidth: 330)
-                    quality
-                }
-                Picker("状态", selection: $scope.status) {
-                    Text("全部账号").tag(0)
-                    Text("已绑定").tag(8)
-                    Text("未绑定").tag(9)
-                    Text("桌面运行中").tag(1)
-                    Text("已验证空闲").tag(2)
-                    Text("低额度").tag(3)
-                    Text("待登录").tag(5)
-                    Text("刷新异常").tag(6)
-                    Text("已置顶").tag(7)
-                    Text("已归档").tag(4)
-                }.labelsHidden().fixedSize()
-                Picker("排序", selection: $sort) {
-                    Text("默认排序").tag(0)
-                    Text("最快重置").tag(1)
-                    Text("最晚重置").tag(2)
-                    Text("5 小时剩余").tag(3)
-                    Text("周额度剩余").tag(4)
-                }.labelsHidden().fixedSize()
-                if !wide { Button { filters.toggle() } label: {
-                    Image(systemName: filters || scope.group != nil || scope.tag != nil
-                        ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .foregroundStyle(filters ? Color.accentColor : .secondary)
-                    }.help("筛选分组和标签").accessibilityLabel("更多筛选")
-                }
-                if wide {
-                    Spacer(minLength: 0)
-                    Button("批量任务") { tasks = true }.buttonStyle(.plain).foregroundStyle(DockInk.blue)
-                        .disabled(selected.isEmpty || scope.status == 4)
-                    Picker("显示方式", selection: $cards) {
-                        Image(systemName: "square.grid.2x2").tag(true)
-                        Image(systemName: "list.bullet").tag(false)
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 76)
-                }
-            }
-            if !wide && filters { LibraryFilters(scope: $scope, items: workspace.library) }
-            else if !wide && (scope.group != nil || scope.tag != nil) {
-                HStack {
-                    Text([scope.group.map { $0.isEmpty ? "未分组" : $0 }, scope.tag]
-                        .compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
-                    Button("清除") { scope.group = nil; scope.tag = nil }.buttonStyle(.link)
-                }.font(.callout)
-            }
-            if !wide || cards || !selected.isEmpty || !workspace.batch.isEmpty { HStack {
-                Button(!visible.isEmpty && selected.count == visible.count ? "取消全选" : "全选") {
-                    marked = selected.count == visible.count ? [] : Set(visible.map(\.id))
-                }.buttonStyle(.link).disabled(visible.isEmpty)
-                if !selected.isEmpty { Text("已选 \(selected.count)").foregroundStyle(.secondary) }
-                Spacer()
-                if !workspace.batch.isEmpty {
-                    Button("停止排队") { workspace.cancelQueue() }.help("取消 \(workspace.batch.count) 个排队任务")
-                }
-                if !selected.isEmpty {
-                    Menu("批量管理") {
-                        Button("编辑所选账号…") { managed = selected; managing = true }
-                        Button("导出所选账号…") { exporting = true }
-                    }.fixedSize()
-                    if !wide && scope.status != 4 { Button("批量任务…") { tasks = true } }
-                }
-                if !wide {
-                    Button(selected.isEmpty ? "刷新额度" : "刷新所选", systemImage:"arrow.clockwise") {workspace.enqueue(targets)}
-                        .disabled(targets.isEmpty || workspace.state?.cli == nil)
-                }
-            }}
+                accountTabs
+                Spacer(minLength: 0)
+                DockSearchField(prompt: width >= 640 ? "搜索账号、实例、标签或备注" : "搜索账号", text: $search)
+                    .frame(maxWidth: 290)
+            }.background(alignment: .bottom) { DockInk.line.frame(height: 1) }.padding(.top, 20)
+            filters(visible, selected).padding(.top, 18).padding(.bottom, 22)
             RefreshSummary(workspace: workspace)
             if visible.isEmpty {
                 ContentUnavailableView(workspace.library.isEmpty ? "还没有账号" : "没有匹配的账号", systemImage: "person.2",
                     description: Text(workspace.library.isEmpty ? "添加邮箱或导入账号文件，授权后即可绑定实例。" : "试试清除搜索或调整筛选条件。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if wide && !cards {
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        Toggle(
-                            "全选",
-                            isOn: Binding(
-                                get: { selected.count == visible.count },
-                                set: { marked = $0 ? Set(visible.map(\.id)) : [] })
-                        )
-                        .labelsHidden().toggleStyle(.checkbox).frame(width: 20)
-                        Text("账号与套餐").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("绑定实例").frame(width: 120, alignment: .leading)
-                        Text("5 小时剩余").frame(width: 132, alignment: .leading)
-                        Text("本周剩余").frame(width: 124, alignment: .leading)
-                        Text("Skydive").frame(width: 104, alignment: .leading)
-                        Text("状态").frame(width: 74, alignment: .leading)
-                        Text("操作").frame(width: 60)
-                    }.font(.system(size: 12, weight: .medium)).foregroundStyle(DockInk.muted)
-                        .padding(.horizontal, 16).frame(height: 42).background(DockInk.rail)
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(visible) { item in
-                                Divider()
-                                LibraryRow(workspace: workspace, item: item, marked: $marked, table: true) {
-                                    edit(Draft(item))
-                                }
-                            }
-                        }
-                    }.frame(maxHeight: CGFloat(visible.count) * 59 + 2)
-                }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
-                Spacer(minLength: 0)
-                HStack {
-                    Text("显示 \(visible.count) / \(workspace.library.count) 个账号").foregroundStyle(DockInk.muted)
-                    Spacer()
-                    Button("查看任务记录  ›") { workspace.selection = "activities" }.buttonStyle(.plain).foregroundStyle(
-                        DockInk.blue)
-                }.font(.system(size: 13))
-            } else {
+            } else if cards {
+                let count = width >= 720 ? 3 : (width >= 450 ? 2 : 1)
+                let gap: CGFloat = width >= 900 ? 16 : 10
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: gap), count: count), spacing: gap) {
                         ForEach(visible) { item in
                             LibraryRow(workspace: workspace, item: item, marked: $marked) { edit(Draft(item)) }
                         }
                     }
                 }
+            } else {
+                if width < 870 {
+                    ScrollView(.horizontal) { table(visible, selected).frame(width: 880) }
+                } else {
+                    table(visible, selected)
+                }
+                Spacer(minLength: 10)
+                HStack {
+                    Text("显示 \(visible.count) / \(workspace.library.count) 个账号").foregroundStyle(DockInk.muted)
+                    Spacer()
+                    Button("查看任务记录  ›") { workspace.selection = "activities" }.buttonStyle(.plain).foregroundStyle(DockInk.blue)
+                }.font(.system(size: 13))
             }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width >= 870 } action: { wide = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .pageInset()
         .disabled(workspace.busy)
         .sheet(isPresented: $managing) {
             BatchEditor(workspace: workspace, items: managed) { marked.removeAll() }
         }
-        .sheet(isPresented: $tasks) { TaskComposer(workspace: workspace, items: selected) }
-        .sheet(isPresented: $addingEmails) {
-            EmailImportView(workspace: workspace) { showImported() }
-        }
+        .sheet(isPresented: $tasks) { TaskComposer(workspace: workspace, items: selected.isEmpty ? visible : selected, chooseAccounts: selected.isEmpty) }
+        .sheet(isPresented: $importing) { ImportAccounts(workspace: workspace, imported: showImported) }
+        .sheet(item: $exportScope) { scope in ExportAccounts(workspace: workspace, scope: scope) }
         .onChange(of: search) { marked.removeAll() }
         .onChange(of: scope) { marked.removeAll() }
-        .confirmationDialog("导出 \(selected.count) 个账号", isPresented: $exporting, titleVisibility: .visible) {
-            Button("仅导出账号资料（不含密码和 2FA）") { exportSelected(selected, includePrivate: false) }
-            Button("导出账号资料、密码和 2FA") { exportSelected(selected, includePrivate: true) }
-        } message: {
-            Text("账号资料可在 Windows 和 macOS 间互相导入。只有选择完整迁移时才会读取本机保存的密码和 2FA，生成的文件含明文敏感信息，请保存在私密目录。")
+        .onChange(of: workspace.refreshSummary?.finished) { _, finished in
+            if watchingRefresh && finished == true {
+                watchingRefresh = false
+                receipt = workspace.refreshSummary
+                workspace.refreshSummary = nil
+            }
         }
-    }
-
-    private var quality: some View {
-        Picker("账号标记", selection: $scope.quality) {
-            Text(wide ? "全部标记" : "全部").tag(0)
-            Text("降智").tag(1)
-            Text("正常").tag(2)
-        }.labelsHidden().fixedSize().help("正常表示未标记降智")
+        .sheet(item: $receipt) { result in
+            RefreshReceipt(result: result) {
+                receipt = nil
+                workspace.openFailures = result.failed > 0
+                workspace.selection = "activities"
+            }
+        }
     }
 
     private func showImported() {
@@ -257,38 +226,6 @@ struct LibraryView: View {
         marked.removeAll()
     }
 
-    private func exportSelected(_ items: [Instance], includePrivate: Bool) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "CodexDock-accounts.json"
-        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
-        do {
-            var request: [String: Any] = ["path": path, "ids": items.map(\.id)]
-            if includePrivate { request["credentials"] = try workspace.exportCredentials(for: items) }
-            let input = try JSONSerialization.data(withJSONObject: request)
-            workspace.run(["export"], input: input)
-        } catch { workspace.error = error.localizedDescription }
-    }
-
-    private func chooseFiles() { workspace.chooseAccountFiles { showImported() } }
-}
-
-extension Workspace {
-    func chooseAccountFiles(imported: @escaping () -> Void = {}) {
-        let panel = NSOpenPanel()
-        panel.message = "请选择自己的账号 JSON、JSONL 或 auth.json。每批最多 100 个文件、500 个账号，共 32 MB。"
-        panel.prompt = "导入"
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.showsHiddenFiles = true
-        guard panel.runModal() == .OK else { return }
-        do {
-            let input = try JSONEncoder().encode(["paths": panel.urls.map(\.path)])
-            run(["import"], input: input) { [weak self] message in
-                if let message { self?.error = message } else { imported() }
-            }
-        } catch { self.error = error.localizedDescription }
-    }
 }
 
 struct EmailImportView: View {
@@ -394,6 +331,9 @@ private struct LibraryRow: View {
         MoreActions(title: "账号操作") {
             Button("账号详情…") { viewing = true }
             Button("编辑…", action: edit)
+            if !item.options.archived && workspace.related(item) == nil && item.binding != nil {
+                Button("绑定实例…") { binding = true }.disabled(workspace.occupied(item))
+            }
             if !item.options.archived {
                 Button(workspace.loginWindows[item.id] == nil ? "授权窗口…" : "返回授权窗口") {
                     workspace.openLogin(item)
@@ -430,7 +370,7 @@ private struct LibraryRow: View {
                 if let value {
                     Capsule().fill(DockInk.line).frame(width: width - 72, height: 5)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(value <= 10 ? DockInk.orange : color)
+                            Capsule().fill(color)
                                 .frame(width: (width - 72) * max(0, min(1, value / 100)), height: 5)
                         }
                 }
@@ -441,11 +381,12 @@ private struct LibraryRow: View {
 
     private var tableRow: some View {
         let info = workspace.accounts[item.id]
-        let status = workspace.quotaStatus(item)
-        let trial = info?.skydive?.trial
+        let previous = workspace.previousQuota(item)
+        let status = previous == nil ? workspace.quotaStatus(item) : "重新授权"
+        let trial = info?.skydive.flatMap { SharedCore.skydiveStatus($0, now: Date()) == nil ? $0.trial : nil }
         let labels =
             [
-                info?.plan, item.options.group.isEmpty ? nil : item.options.group,
+                info?.plan?.lowercased() == "plus" ? "Plus" : info?.plan, item.options.group.isEmpty ? nil : item.options.group,
                 item.options.flagged ? "降智" : nil,
             ].compactMap { $0 } + item.options.tags
         return HStack(spacing: 8) {
@@ -455,7 +396,7 @@ private struct LibraryRow: View {
                     get: { marked.contains(item.id) },
                     set: { if $0 { marked.insert(item.id) } else { marked.remove(item.id) } })
             )
-            .labelsHidden().toggleStyle(.checkbox).frame(width: 20)
+            .labelsHidden().toggleStyle(DockCheckStyle()).frame(width: 20)
             Button {
                 viewing = true
             } label: {
@@ -464,33 +405,18 @@ private struct LibraryRow: View {
                     Text(labels.joined(separator: "   ")).font(.system(size: 11)).foregroundStyle(DockInk.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).help(item.name + "\n" + subtitle)
-            Group {
-                if item.options.archived {
-                    Button("恢复账号") { workspace.change([item], action: "restore") }
-                } else if let owner = workspace.related(item) {
-                    if owner.options.archived {
-                        Button("恢复实例") { workspace.change([owner], action: "restore") }
-                    } else {
-                        Button {
-                            workspace.selection = owner.id; workspace.detailTab = 0
-                        } label: {
-                            HStack(spacing: 7) {
-                                if let idx = workspace.active.firstIndex(where: { $0.id == owner.id }) {
-                                    UnitNumber(number: idx + 1, size: 20)
-                                }
-                                Text(owner.name)
-                            }
-                        }.help(owner.name)
-                    }
-                } else if item.binding != nil {
-                    Button("备用") { binding = true }.disabled(workspace.occupied(item)).help("绑定实例")
-                } else {
-                    Text("未绑定").foregroundStyle(DockInk.muted)
-                }
-            }.buttonStyle(.plain).frame(width: 120, alignment: .leading)
-            balance(info?.limits?.short, countdown(info?.limits?.shortReset, now: Date()), DockInk.green, 132)
-            balance(info?.limits?.week, countdown(info?.limits?.weekReset, now: Date()), DockInk.palette[1], 124)
-            balance(trial?.remaining, trial?.estimate ?? "", DockInk.blue, 104, text: trial?.percentage)
+            assignment.buttonStyle(.plain).frame(width: 120, alignment: .leading)
+            if let previous {
+                balance(previous.short, previous.caption, DockInk.muted, 132)
+                balance(previous.week, previous.caption, DockInk.muted, 124)
+                balance(previous.sky, "上次结果", DockInk.muted, 104)
+            } else {
+                balance(info?.limits?.short, SharedCore.accountCardHint(info?.limits?.short, reset: info?.limits?.shortReset, now: Date(),
+                    wakeable: item.ownerId == nil && item.hasLogin && !item.options.archived &&
+                        info?.limits.map { SharedCore.canWake($0, flagged: item.options.flagged, now: Date().timeIntervalSince1970) } == true), DockInk.palette[0], 132)
+                balance(info?.limits?.week, SharedCore.accountCardHint(info?.limits?.week, reset: info?.limits?.weekReset, now: Date()), DockInk.palette[1], 124)
+                balance(trial?.remaining, trial?.estimate ?? "", DockInk.blue, 104, text: trial?.percentage)
+            }
             Text(status.isEmpty ? "●  已验证" : status).font(.system(size: 12, weight: .medium))
                 .foregroundStyle(status.isEmpty ? DockInk.green : DockInk.orange).frame(width: 74, alignment: .leading)
                 .help(subtitle)
@@ -504,64 +430,133 @@ private struct LibraryRow: View {
                 .disabled(workspace.state?.cli == nil || workspace.occupied(item) || item.options.archived)
                 actions
             }.frame(width: 60)
-        }.font(.system(size: 13)).lineLimit(1).padding(.horizontal, 16).frame(height: 58)
+        }.font(.system(size: 13)).lineLimit(1).padding(.horizontal, 16).frame(height: 57)
             .background(marked.contains(item.id) ? DockInk.tint : Color.clear)
     }
 
-    var body: some View {
-        let info = workspace.accounts[item.id]
-        Group {
-        if table {tableRow} else {
-        GroupBox {
-            HStack(spacing: 12) {
-                Toggle(item.name, isOn: Binding(get: { marked.contains(item.id) }, set: { selected in
-                    if selected { marked.insert(item.id) } else { marked.remove(item.id) }
-                })).labelsHidden().toggleStyle(.checkbox)
-                Button { viewing = true } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5) {
-                            if item.options.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
-                            Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                            if item.options.flagged || QualityMark.date(item) != nil {
-                                Image(systemName: item.options.flagged ? "flag.fill" : "flag")
-                                    .foregroundStyle(item.options.flagged ? Color.orange : .secondary)
-                                    .help((item.options.flagged ? "降智" : "没降智") +
-                                        (QualityMark.date(item).map { " · " + QualityMark.label($0) } ?? ""))
-                            }
+    @ViewBuilder private var assignment: some View {
+        if item.options.archived {
+            Button("恢复账号") { workspace.change([item], action: "restore") }
+        } else if let owner = workspace.related(item) {
+            if owner.options.archived {
+                Button("恢复实例") { workspace.change([owner], action: "restore") }
+            } else {
+                Button {
+                    workspace.selection = owner.id; workspace.detailTab = 0
+                } label: {
+                    HStack(spacing: 7) {
+                        if table, let idx = workspace.active.firstIndex(where: { $0.id == owner.id }) {
+                            UnitNumber(number: idx + 1, size: 20)
                         }
-                        Text(subtitle).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        let labels = [info?.plan, item.options.group.isEmpty ? nil : item.options.group]
-                            .compactMap { $0 } + item.options.tags
-                        if !labels.isEmpty {
-                            Text(labels.joined(separator: " · ")).font(.caption).lineLimit(1).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(item.name + "\n" + subtitle + "\n查看账号详情")
-                if let quota = info?.limits {
-                    QuotaPair(limits: quota, skydive: info?.skydive)
-                } else if item.hasLogin {
-                    Text(workspace.quotaStatus(item)).font(.callout).foregroundStyle(.secondary)
-                }
-                Group {
-                if item.options.archived {
-                    Button("恢复账号") { workspace.change([item], action: "restore") }
-                } else if let owner = workspace.related(item) {
-                    if owner.options.archived {
-                        Button("恢复实例") { workspace.change([owner], action: "restore") }
-                    } else {
-                        Button("查看实例") { workspace.selection = owner.id }
+                        Text(owner.name)
                     }
-                } else if item.binding != nil {
-                    Button("绑定实例") { binding = true }.disabled(workspace.occupied(item))
-                } else {
-                    Button(workspace.loginWindows[item.id] == nil ? "授权账号" : "返回授权") { workspace.openLogin(item) }
-                        .disabled(workspace.state?.cli == nil)
-                }
-                }.fixedSize().frame(width: 76, alignment: .trailing)
-                actions
-            }.padding(8)
+                }.help(owner.name)
+            }
+        } else if item.binding != nil {
+            Button(table ? "备用" : "备用账号") { binding = true }.disabled(workspace.occupied(item)).help("绑定实例")
+        } else {
+            Text("未绑定").foregroundStyle(DockInk.muted)
         }
-        }}
+    }
+
+    private func meter(_ title: String, _ value: Double?, _ color: Color, _ hint: String, text: String? = nil) -> some View {
+        GeometryReader { geo in
+            let compact = geo.size.width < 250
+            HStack(spacing: 0) {
+                Text(title).font(.system(size: compact ? 12 : 13)).foregroundStyle(DockInk.text)
+                    .frame(width: compact ? 54 : 68, alignment: .leading)
+                MeterLine(value: value, tone: color, height: 5).frame(width: geo.size.width * (compact ? 0.21 : 0.245))
+                Text(text ?? percent(value)).font(.system(size: compact ? 13 : 14, weight: .bold))
+                    .monospacedDigit().frame(width: compact ? 44 : 50, alignment: .trailing)
+                Spacer(minLength: 4)
+                Text(hint).font(.system(size: 12)).foregroundStyle(DockInk.muted).minimumScaleFactor(0.72).help(hint)
+            }.frame(width: geo.size.width, height: 39)
+        }.frame(height: 39)
+            .accessibilityElement(children: .combine)
+            #if LAYOUT_TEST
+            .background(LayoutProbe(name: "wall-\(title)-\(item.id)"))
+            #endif
+    }
+
+    private func meters(_ info: Account?, now: Date) -> some View {
+        let q = info?.limits
+        let wake = item.ownerId == nil && !item.options.archived && item.hasLogin &&
+            q.map { SharedCore.canWake($0, flagged: item.options.flagged, now: now.timeIntervalSince1970) } == true
+        let status = info?.skydive.flatMap { SharedCore.skydiveStatus($0, now: now) }
+        let trial = status == nil ? info?.skydive?.trial : nil
+        return VStack(spacing: 0) {
+            meter("5 小时", q?.short, DockInk.palette[0],
+                  SharedCore.accountCardHint(q?.short, reset: q?.shortReset, now: now, wakeable: wake))
+            meter("本周", q?.week, DockInk.palette[1],
+                  SharedCore.accountCardHint(q?.week, reset: q?.weekReset, now: now))
+            meter("Skydive", trial?.remaining, DockInk.blue, trial?.estimate ?? status ?? "", text: trial?.percentage)
+                .help(trial?.resetText ?? status ?? "暂无 Skydive 额度")
+        }
+    }
+
+    private var card: some View {
+        let info = workspace.quotaInfo(item)
+        let email = info?.email ?? item.email ?? item.name
+        let previous = workspace.previousQuota(item)
+        let status = previous == nil ? workspace.quotaStatus(item) : "重新授权"
+        let selected = marked.contains(item.id)
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Toggle(email, isOn: Binding(get: { marked.contains(item.id) }, set: { on in
+                    if on { marked.insert(item.id) } else { marked.remove(item.id) }
+                })).labelsHidden().toggleStyle(DockCheckStyle())
+                Button { viewing = true } label: {
+                    Text(email).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(email + "\n" + subtitle + "\n" + item.options.tags.joined(separator: " · "))
+                if item.options.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                if item.options.flagged || QualityMark.date(item) != nil {
+                    Image(systemName: item.options.flagged ? "flag.fill" : "flag")
+                        .foregroundStyle(item.options.flagged ? DockInk.orange : DockInk.muted)
+                        .help((item.options.flagged ? "降智" : "没降智") +
+                              (QualityMark.date(item).map { " · " + QualityMark.label($0) } ?? ""))
+                }
+                actions
+            }.frame(height: 28).padding(.top, 12)
+            HStack(spacing: 10) {
+                if let plan = info?.plan, !plan.isEmpty {
+                    Text(plan.lowercased() == "plus" ? "Plus" : plan)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(DockInk.blue)
+                        .padding(.horizontal, 8).frame(height: 22).background(DockInk.tint, in: RoundedRectangle(cornerRadius: 6))
+                }
+                assignment.buttonStyle(.plain).foregroundStyle(DockInk.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading).truncationMode(.middle)
+                HStack(spacing: 7) {
+                    Circle().frame(width: 7, height: 7)
+                    Text(status.isEmpty ? "已验证" : status).font(.system(size: 12, weight: .medium))
+                }.foregroundStyle(status.isEmpty ? DockInk.palette[0] : DockInk.orange).help(subtitle)
+            }.frame(height: 34)
+            DockInk.line.frame(height: 1).padding(.top, 5)
+            Group {
+                if let previous {
+                    VStack(spacing: 0) {
+                        meter("5 小时", previous.short, DockInk.muted, previous.caption)
+                        meter("本周", previous.week, DockInk.muted, previous.caption)
+                        meter("Skydive", previous.sky, DockInk.muted, previous.caption)
+                    }
+                } else {
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in meters(info, now: tick.date) }
+                }
+            }.padding(.top, 6)
+            Spacer(minLength: 0)
+        }.font(.system(size: 13)).lineLimit(1).padding(.horizontal, 16)
+            .frame(maxWidth: .infinity).frame(height: 214)
+            .background(selected ? DockInk.tint : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+            .dockPanel().overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? DockInk.blue : .clear))
+            #if LAYOUT_TEST
+            .background(LayoutProbe(name: "wall-card-" + item.id))
+            #endif
+    }
+
+    var body: some View {
+        Group {
+            if table { tableRow } else { card }
+        }
         .sheet(isPresented: $viewing) { AccountDetails(workspace: workspace, id: item.id) }
         .sheet(isPresented: $binding) { BindingSheet(workspace: workspace, account: item) }
         .sheet(isPresented: $composing) { TaskComposer(workspace: workspace, items: [item]) }
@@ -601,9 +596,12 @@ struct RoutesView: View {
     @State private var routeSheet: Instance?
     @State private var client = ""
     @State private var taskRoute = ""
-    @State private var customClient = false
-    @State private var customTask = false
     @State private var nodeError = false
+    @State private var measured = [String: Int]()
+    @State private var testsShown = false
+    @State private var systemProbe = false
+    @State private var systemResult = ""
+    @State private var systemBusy = false
 
     // Match Store.effective so the endpoint tested is also the one shown.
     private func background(_ item: Instance) -> (label: String, route: String) {
@@ -633,112 +631,203 @@ struct RoutesView: View {
     }
 
     private func choose(_ item: Instance, route: String? = nil) {
-        customClient = false
-        customTask = false
         client = route ?? item.options.proxy
         taskRoute = item.options.taskProxy
         routeSheet = item
     }
 
+    private func probe(_ item: Instance, _ value: String) {
+        #if LAYOUT_TEST
+        if workspace.layoutNetwork != nil { return }
+        #endif
+        if value.isEmpty {
+            systemProbe = true
+        } else if let node = nodes.first(where: { $0.route == value }) {
+            manager = .check(node)
+        } else if value == item.options.proxy && value != "direct" {
+            pending = ["proxy-ip", item.id, "client", item.id + "client" + value]
+            confirming = true
+        }
+    }
+
+    private func checkSystemNetwork() {
+        guard !systemBusy else { return }
+        systemBusy = true
+        systemResult = ""
+        Task {
+            defer { systemBusy = false }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpShouldSetCookies = false
+            configuration.urlCredentialStorage = nil
+            configuration.timeoutIntervalForResource = 12
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+            let start = ProcessInfo.processInfo.systemUptime
+            do {
+                let (data, response) = try await session.data(from: URL(string: "https://api.ipify.org")!)
+                guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 128,
+                      let ip = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      IPv4Address(ip) != nil || IPv6Address(ip) != nil else {
+                    throw LaunchError(message: "出口服务没有返回有效的 IP 地址。")
+                }
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                measured[""] = elapsed
+                systemResult = "出口 IP \(ip)，耗时 \(elapsed) 毫秒"
+            } catch {
+                measured[""] = nil
+                systemResult = error.localizedDescription
+            }
+        }
+    }
+
     private func networkRow(_ item: Instance, _ title: String, _ kind: String, _ value: String) -> some View {
-        let selected = value == item.options.proxy
-        return HStack(spacing: 12) {
+        let used = workspace.currentNetwork(item) == value
+        let selected = !used && value == item.options.proxy
+        let tint = used ? DockInk.green : DockInk.blue
+        let available = value != "direct" && (!value.hasPrefix("node:") ||
+            (engine?.installed == true && nodes.contains { $0.route == value }))
+        return HStack(spacing: 10) {
             Image(systemName: value.isEmpty ? "wifi" : "globe").foregroundStyle(DockInk.muted)
-            Text(title).fontWeight(.semibold).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            Text(kind).foregroundStyle(DockInk.muted).frame(width: 100, alignment: .leading)
-            Text(selected ? "已选择" : "—").foregroundStyle(selected ? DockInk.green : DockInk.muted).frame(width: 90)
-            Button(selected ? "设置代理" : "选择网络") { choose(item, route: value) }
-                .buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 86)
-        }.padding(.horizontal, 20).frame(height: 58).font(.system(size: 13))
+            Text(title).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).help(title)
+            Text(kind).foregroundStyle(DockInk.text).frame(maxWidth: .infinity, alignment: .leading)
+            if !compact {
+                Text(measured[value].map { "\($0) ms" } ?? (value.isEmpty ? "—" : "未检测"))
+                    .frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(DockInk.muted)
+            }
+            Group {
+                if used || selected {
+                    Text(used ? "当前使用" : "下次启动").font(.system(size: 12, weight: .medium)).foregroundStyle(tint)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+                } else { Text("—").foregroundStyle(DockInk.muted) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button("检测出口") { probe(item, value) }
+                .buttonStyle(.plain).foregroundStyle(DockInk.blue).disabled(!available || systemBusy)
+                .frame(width: compact ? 74 : 112)
+        }.padding(.horizontal, 20).frame(height: 60).lineLimit(1).font(.system(size: 13))
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("设置代理") { choose(item, route: value) }
+                Button("检测出口") { probe(item, value) }.disabled(!available || systemBusy)
+            }
+    }
+
+    private func networkStatus(_ item: Instance) -> some View {
+        let compactRow = compact
+        let current = workspace.currentNetwork(item)
+        let next = item.options.proxy
+        return HStack(spacing: compactRow ? 12 : 28) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 14) {
+                    Image(systemName: "globe").font(.title2).frame(width: 42, height: 42)
+                        .foregroundStyle(DockInk.palette[0]).background(
+                            DockInk.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("当前网络").font(.system(size: 12)).foregroundStyle(DockInk.muted)
+                        Text(workspace.networkTitle(item)).font(.system(size: 19, weight: .bold))
+                    }
+                }
+                Text("桌面版和 CLI 使用同一网络").font(.system(size: 12)).foregroundStyle(DockInk.muted)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            DockInk.line.frame(width: 1, height: 90)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("下次启动").font(.system(size: 12)).foregroundStyle(DockInk.muted)
+                Text(next.isEmpty ? "默认网络" : item.options.route).font(.system(size: 19, weight: .bold))
+                Text(item.pid == nil ? "下次启动时应用" : "当前连接保持不变").font(.system(size: 12)).foregroundStyle(DockInk.muted)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 18) {
+                Button("设置代理", systemImage: "slider.horizontal.3") { choose(item) }
+                    .buttonStyle(DockButton(width: compactRow ? 108 : 150))
+                Button("检测出口", systemImage: "globe") { if let current { probe(item, current) } }
+                    .buttonStyle(.plain).foregroundStyle(DockInk.blue)
+                    .disabled(systemBusy || current == nil || current == "direct" ||
+                        (current != next && current != "" && !nodes.contains(where: { $0.route == current })))
+            }
+        }.lineLimit(1).padding(.horizontal, compactRow ? 16 : 22).frame(height: 140).dockPanel()
     }
 
     private func instanceRoutes(_ item: Instance) -> some View {
         let task = background(item)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 18) {
-                    Image(systemName: "globe").font(.title2).frame(width: 40, height: 40)
-                        .foregroundStyle(DockInk.green).background(
-                            DockInk.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("客户端网络").foregroundStyle(DockInk.muted)
-                        Text(item.options.proxy.isEmpty ? "默认网络" : item.options.route).font(
-                            .system(size: 18, weight: .bold))
-                        Text(item.pid == nil ? "下次启动时应用" : "更改后重启实例生效").font(.callout).foregroundStyle(DockInk.muted)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Divider().frame(height: 88)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("后台任务").foregroundStyle(DockInk.muted)
-                        Text(task.label).font(.system(size: 16, weight: .bold))
-                        Text("下次执行任务时应用").font(.callout).foregroundStyle(DockInk.muted)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button("设置代理", systemImage: "slider.horizontal.3") { choose(item) }.buttonStyle(DockButton())
-                }.lineLimit(1).padding(22).frame(minHeight: 140).dockPanel()
-                HStack {
-                    Text("可用网络").font(.system(size: 16, weight: .bold))
-                    Text(nodeError ? "暂时无法读取本机节点" : "默认网络和 \(nodes.count) 个代理节点").foregroundStyle(DockInk.muted)
-                }
-                VStack(spacing: 0) {
-                    HStack(spacing: 12) {
-                        Text("网络名称").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("协议").frame(width: 100, alignment: .leading)
-                        Text("使用情况").frame(width: 90)
-                        Text("操作").frame(width: 86)
-                    }.font(.callout).foregroundStyle(DockInk.muted).padding(.horizontal, 20).frame(height: 42)
-                        .background(DockInk.rail)
-                    networkRow(item, "默认网络", "跟随系统", "")
-                    if !item.options.proxy.isEmpty && !nodes.contains(where: { $0.route == item.options.proxy }) {
-                        Divider()
-                        networkRow(
-                            item, item.options.route,
-                            item.options.proxy == "direct"
+        return VStack(alignment: .leading, spacing: 20) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    networkStatus(item)
+                    HStack {
+                        Text("可用网络").font(.system(size: 16, weight: .bold))
+                        Text(nodeError ? "暂时无法读取本机节点" : "默认网络和 \(nodes.count) 个代理节点")
+                            .font(.system(size: 12)).foregroundStyle(DockInk.muted)
+                    }.padding(.top, 10)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            Text("网络名称").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("协议").frame(maxWidth: .infinity, alignment: .leading)
+                            if !compact { Text("最近检测").frame(maxWidth: .infinity, alignment: .leading) }
+                            Text("使用情况").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("操作").frame(width: compact ? 74 : 112)
+                        }.font(.system(size: 12, weight: .medium)).foregroundStyle(DockInk.muted)
+                            .padding(.horizontal, 20).frame(height: 44).background(DockInk.rail)
+                        networkRow(item, "默认网络", "跟随系统", "")
+                        if !item.options.proxy.isEmpty && !nodes.contains(where: { $0.route == item.options.proxy }) {
+                            DockInk.line.frame(height: 1).padding(.horizontal, 16)
+                            networkRow(item, item.options.route, item.options.proxy == "direct"
                                 ? "直连" : item.options.proxy.hasPrefix("node:") ? "节点缺失" : "HTTP", item.options.proxy)
+                        }
+                        ForEach(nodes) { node in
+                            DockInk.line.frame(height: 1).padding(.horizontal, 16)
+                            networkRow(item, node.name, node.kind, node.route)
+                        }
+                    }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
+                    if !systemResult.isEmpty { Text(systemResult).textSelection(.enabled).foregroundStyle(DockInk.muted) }
+                    if !item.options.proxy.isEmpty || !task.route.isEmpty {
+                        if let status = results[item.id + "client" + item.options.proxy] {
+                            Text(status).textSelection(.enabled).foregroundStyle(DockInk.muted)
+                        }
                     }
-                    ForEach(nodes) { node in
-                        Divider()
-                        networkRow(item, node.name, node.kind, node.route)
-                    }
-                }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
-                if !item.options.proxy.isEmpty || !task.route.isEmpty {
-                    VStack(spacing: 12) {
-                        route(item, "客户端", "client", item.options.route, item.options.proxy)
-                        route(item, "后台任务", "task", task.label, task.route)
-                    }.padding(16).dockPanel()
                 }
-                Label("设置只影响「\(item.name)」。账号任务使用独立代理时，仍按账号设置连接。", systemImage: "info.circle")
-                    .foregroundStyle(DockInk.muted).font(.callout)
             }
-        }.task(id: item.id) {
-            let data = await Task.detached { (try? ProxyEngine.shared.status())?.nodes }.value
-            guard !Task.isCancelled else { return }
-            nodeError = data == nil
-            nodes = data ?? []
+            HStack {
+                Label("设置只影响「\(item.name)」。账号任务使用独立代理时，仍按账号设置连接。", systemImage: "info.circle")
+                    .foregroundStyle(DockInk.muted).font(.system(size: 12))
+                Spacer(minLength: 4)
+                if !item.options.proxy.isEmpty || !task.route.isEmpty {
+                    Button { testsShown = true } label: { Image(systemName: "ellipsis").frame(width: 26, height: 20) }
+                        .buttonStyle(.plain).foregroundStyle(DockInk.muted)
+                        .help("后台任务与端口检测").accessibilityLabel("后台任务与端口检测")
+                        .popover(isPresented: $testsShown) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("后台任务与端口检测").font(.headline)
+                                route(item, "客户端", "client", item.options.route, item.options.proxy)
+                                route(item, "后台任务", "task", task.label, task.route)
+                            }.padding(18).frame(width: 460)
+                        }
+                }
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 670 } action: { compact = $0 }
+        .task(id: manager?.id) {
+            guard manager == nil else { return }
+            await loadNodes()
+        }
+        .confirmationDialog("通过默认网络检测出口 IP？", isPresented: $systemProbe, titleVisibility: .visible) {
+            Button("检测出口") { checkSystemNetwork() }
+        } message: {
+            Text("将使用系统网络设置访问 api.ipify.org，服务方可看到出口地址。请求不携带账号或登录信息。")
         }
     }
 
-    private func editRoutes(_ item: Instance) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Text("设置代理 · \(item.name)").font(.title2.bold())
-            RouteEditor(title: "客户端", inherit: "跟随系统", address: $client, custom: $customClient)
-            RouteEditor(title: "后台任务", inherit: "跟随客户端", address: $taskRoute, custom: $customTask)
-            Text("客户端在下次启动时使用新设置。当前连接保持不变。").foregroundStyle(DockInk.muted)
-            HStack {
-                Spacer()
-                Button("取消") { routeSheet = nil }.buttonStyle(DockButton()).keyboardShortcut(.cancelAction)
-                Button("保存设置") {
-                    guard let current = workspace.active.first(where: { $0.id == item.id }) else { return }
-                    workspace.update(current) {
-                        $0.proxy = client.trimmingCharacters(in: .whitespacesAndNewlines)
-                        $0.taskProxy = taskRoute.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    routeSheet = nil
-                }.buttonStyle(DockButton(kind: .main))
-                    .disabled(
-                        workspace.busy
-                            || (customClient && client.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            || (customTask && taskRoute.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }
-        }.padding(26).frame(width: 575)
+    private func loadNodes() async {
+        #if LAYOUT_TEST
+        if let sample = workspace.layoutNetwork {
+            engine = sample
+            nodes = sample.nodes
+            return
+        }
+        #endif
+        let status = await Task.detached { try? ProxyEngine.shared.status() }.value
+        guard !Task.isCancelled else { return }
+        engine = status
+        nodes = status?.nodes ?? []
+        nodeError = status == nil
     }
 
     private var toolbar: some View {
@@ -809,7 +898,7 @@ struct RoutesView: View {
                 Text(
                     nodeError
                         ? "无法读取本机节点，请检查内核设置。"
-                        : "\(nodes.count) 个节点  ·  \(engine?.ports.count ?? 0) 个运行中  ·  Apple Silicon"
+                        : "\(nodes.count) 个节点  ·  系统路由  ·  Apple Silicon"
                 )
                 .foregroundStyle(DockInk.muted)
             }
@@ -828,9 +917,9 @@ struct RoutesView: View {
     private func routeColumns(_ columns: [String]) -> some View {
         HStack(spacing: 12) {
             Text(columns[0]).frame(maxWidth: .infinity, alignment: .leading)
-            if !compact { Text(columns[1]).frame(width: 86, alignment: .leading) }
+            if !compact { Text(columns[1]).frame(width: 126, alignment: .leading) }
             Text(columns[2]).frame(maxWidth: .infinity, alignment: .leading)
-            Text(columns[3]).frame(width: compact ? 86 : 120, alignment: .leading)
+            Text(columns[3]).frame(width: compact ? 90 : 176, alignment: .leading)
             Text("操作").frame(width: 104)
         }.padding(.horizontal, 18).frame(height: 42).font(.system(size: 12, weight: .semibold))
             .lineLimit(1).foregroundStyle(DockInk.muted).background(DockInk.rail)
@@ -849,32 +938,32 @@ struct RoutesView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 if !compact && accountMode {
                     Text(workspace.related(item) == nil ? "未绑定" : "已绑定")
-                        .frame(width: 86, alignment: .leading).foregroundStyle(DockInk.muted)
+                        .frame(width: 126, alignment: .leading).foregroundStyle(DockInk.muted)
                 } else if !compact {
                     HStack(spacing: 6) {
                         Circle().frame(width: 7, height: 7)
                         Text(running ? "运行中" : "已停止")
-                    }.frame(width: 86, alignment: .leading).foregroundStyle(running ? DockInk.green : DockInk.muted)
+                    }.frame(width: 126, alignment: .leading).foregroundStyle(running ? DockInk.green : DockInk.muted)
                 }
-                Text(
-                    accountMode
-                        ? workspace.related(item)?.name ?? "—"
-                        : (item.options.proxy.isEmpty ? "默认网络" : item.options.route)
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Text(task.label).help(task.label).frame(width: compact ? 86 : 120, alignment: .leading).foregroundStyle(
-                    DockInk.muted)
+                let current = workspace.currentNetwork(item)
+                let changed = running && current != item.options.proxy
+                let next = item.options.proxy.isEmpty ? "默认网络" : item.options.route
+                let title = accountMode ? workspace.related(item)?.name ?? "—" : workspace.networkTitle(item)
+                Text(title).frame(maxWidth: .infinity, alignment: .leading).help(title)
+                let detail = accountMode ? task.label : !running ? "使用所选节点" : changed ? next : "保持当前网络"
+                Text(detail).help(detail).frame(width: compact ? 90 : 176, alignment: .leading)
+                    .foregroundStyle(!accountMode && changed ? DockInk.blue : DockInk.muted)
                 Button("设置代理", systemImage: "globe") {
                     if accountMode { edit(item) } else { choose(item) }
                 }.buttonStyle(DockButton(width: 104))
             }.lineLimit(1).frame(minHeight: 48)
-            if !accountMode && !item.options.proxy.isEmpty && item.options.proxy != "direct" {
-                route(item, "客户端", "client", item.options.route, item.options.proxy)
+            if accountMode && !task.route.isEmpty && task.route != "direct" {
+                route(item, "账号代理", "task", task.label, task.route)
             }
-            if !task.route.isEmpty && task.route != "direct" {
-                route(item, accountMode ? "账号代理" : "后台任务", "task", task.label, task.route)
+        }.padding(.horizontal, 18).padding(.vertical, 16)
+            .contextMenu {
+                if !accountMode { Button("查看网络与检测端口") { workspace.selection = item.id; workspace.detailTab = 3 } }
             }
-        }.padding(.horizontal, 18).padding(.vertical, 14)
             #if LAYOUT_TEST
                 .background(LayoutProbe(name: "route-assignment-" + item.id))
             #endif
@@ -899,18 +988,18 @@ struct RoutesView: View {
                         HStack(spacing: 12) {
                             Text(node.name).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).help(
                                 node.name)
-                            if !compact { Text(node.kind).frame(width: 86, alignment: .leading) }
+                            if !compact { Text(node.kind).frame(width: 126, alignment: .leading) }
                             Text(port.map(String.init) ?? "—").frame(maxWidth: .infinity, alignment: .leading)
                             Text(port == nil ? "已停止" : "运行中").foregroundStyle(
                                 port == nil ? DockInk.muted : DockInk.green
                             )
-                            .frame(width: compact ? 86 : 120, alignment: .leading)
+                            .frame(width: compact ? 90 : 176, alignment: .leading)
                             Button("检测出口") { manager = .check(node) }.buttonStyle(DockButton(width: 104))
                                 .disabled(engine?.installed != true)
                         }.padding(.horizontal, 18).lineLimit(1).frame(height: 64)
                     }
                 } else {
-                    routeColumns(accountMode ? ["账号", "绑定状态", "绑定实例", "后台任务"] : ["实例", "运行状态", "客户端网络", "后台任务"])
+                    routeColumns(accountMode ? ["账号", "绑定状态", "绑定实例", "后台任务"] : ["实例", "运行状态", "当前网络", "下次启动"])
                     ForEach(rows) { item in
                         Divider()
                         assignment(item)
@@ -923,7 +1012,7 @@ struct RoutesView: View {
             }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
             HStack {
                 Label(
-                    ["更改客户端代理后，请重启实例。后台代理在下次执行任务时生效。", "未指定账号代理时，后台任务使用绑定实例的网络。", "节点配置以明文保存在本机，请勿共享数据目录。"][routeTab],
+                    ["运行中的实例将在下次启动时使用新节点，当前连接保持不变。", "未指定账号代理时，后台任务使用绑定实例的网络。", "节点配置以明文保存在本机，请勿共享数据目录。"][routeTab],
                     systemImage: "info.circle")
                 Spacer(minLength: 0)
                 if !isNode {
@@ -951,23 +1040,29 @@ struct RoutesView: View {
                     }
                 }
                 .onGeometryChange(for: Bool.self) {
-                    $0.size.width < 670
+                    $0.size.width < 758
                 } action: {
                     compact = $0
                 }
                 .task(id: manager?.id) {
                     guard manager == nil else { return }
-                    let status = await Task.detached { try? ProxyEngine.shared.status() }.value
-                    guard !Task.isCancelled else { return }
-                    engine = status
-                    nodes = status?.nodes ?? []
-                    nodeError = status == nil
+                    await loadNodes()
                 }
+                HStack {
+                    Text("账号任务优先使用专用节点，其次跟随绑定实例。").foregroundStyle(DockInk.muted)
+                    Spacer()
+                    Button("查看任务记录  ›") { workspace.selection = "activities" }
+                        .buttonStyle(.plain).foregroundStyle(DockInk.blue)
+                }.font(.system(size: 12)).padding(.bottom, 8)
             }
         }.padding(.horizontal, unit == nil ? 32 : 0).padding(.top, unit == nil ? 13 : 0).padding(.bottom, 18)
             .disabled(workspace.busy)
-            .sheet(item: $routeSheet) { editRoutes($0) }
-            .sheet(item: $manager) { NodeManager(entry: $0) }
+            .sheet(item: $routeSheet) { item in
+                InstanceRoutePanel(workspace: workspace, item: item, nodes: nodes, client: $client, backgroundRoute: $taskRoute)
+            }
+            .sheet(item: $manager) { entry in
+                NodeManager(entry: entry) { key, duration in measured[key] = duration }
+            }
             .confirmationDialog("通过所选节点检测出口 IP？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("检测出口") { check(pending) }
             } message: {
@@ -1002,8 +1097,12 @@ struct RoutesView: View {
         Task {
             defer { running.remove(key) }
             do {
+                let start = ProcessInfo.processInfo.systemUptime
                 let result = try await Task.detached { try Runtime.call(arguments) }.value
                 results[key] = try JSONDecoder().decode([String: String].self, from: result)["message"]
+                if arguments.first == "proxy-ip", let unit, key == unit.id + "client" + unit.options.proxy {
+                    measured[unit.options.proxy] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                }
             } catch { results[key] = error.localizedDescription }
         }
     }

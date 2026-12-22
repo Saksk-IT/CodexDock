@@ -228,3 +228,146 @@ struct RecoveryInspection: View {
         } catch { problem = error.localizedDescription }
     }
 }
+
+// The timeline displays only persisted stages and session outcomes. Old entries
+// without a step timestamp have an unknown time, even if the batch has a start.
+struct InstanceBatchLog<Details: View>: View {
+    @ObservedObject var workspace: Workspace
+    let item: Instance
+    let batch: RecoveryBatch
+    @ViewBuilder let details: () -> Details
+    @Environment(\.dismiss) private var dismiss
+    @State private var events: [Journal.RecoveryEvent] = []
+    @State private var project: String?
+    @State private var status: String?
+    @State private var reading: RecoveryTarget?
+    @State private var expanded = false
+
+    private struct Line {
+        let time: Date?
+        let title: String
+        let message: String
+        let color: Color
+        var target: RecoveryTarget?
+    }
+
+    private var projects: [String] {
+        var seen = Set<String>()
+        return batch.entries.map(\.target.cwd).filter { seen.insert($0).inserted }
+    }
+
+    private var timeline: [Line] {
+        let directories = projects
+        var rows: [Line] = events.filter { $0.batch == batch.id }.compactMap { event in
+            switch event.stage {
+            case .verified: return Line(time: event.time, title: "核对身份", message: "原实例与目标账号身份已核实。", color: DockInk.green)
+            case .ready: return Line(time: event.time, title: "重开窗口", message: "已连接原桌面会话服务，登录与额度已核验。", color: DockInk.green)
+            case .blocked: return Line(time: event.time, title: "已暂停", message: batch.result ?? "请检查实例状态。", color: DockInk.orange)
+            case .abandoned: return Line(time: event.time, title: "已停止", message: "已放弃本批未发送的队列。", color: DockInk.muted)
+            default: return nil
+            }
+        }
+        let failed = workspace.dispatchFailed(batch)
+        for (i, entry) in batch.entries.enumerated() {
+            let display = RecoveryDisplay.entry(entry, dispatchFailed: failed)
+            let position = (directories.firstIndex(of: entry.target.cwd) ?? 0) + 1
+            let prefix = String(format: "项目 %02d  ·  会话 #%d ", position, i + 1)
+            var title = display.title, message = display.detail, color = display.tone.color
+            if entry.progressed != true {
+                switch entry.phase {
+                case .running: title = "执行中"; message = "已由原会话接收。"; color = DockInk.blue
+                case .waiting: title = "等待交互"; message = "需要在原窗口确认。"; color = DockInk.orange
+                case .done: title = "本轮完成"; message = "结束本轮回复。"; color = DockInk.green
+                case .uncertain: title = "待核对"; message = "未收到回执，暂停自动重发。"; color = DockInk.orange
+                default: break
+                }
+            }
+            rows.append(Line(time: entry.steps?.last(where: { $0.phase == entry.phase })?.date,
+                             title: title, message: prefix + message, color: color, target: entry.target))
+        }
+        return rows.sorted { ($0.time ?? .distantFuture) < ($1.time ?? .distantFuture) }
+    }
+
+    var body: some View {
+        let lines = timeline
+        let visible = lines.filter { row in
+            (project == nil || row.target?.cwd == project) && (status == nil || row.title == status)
+        }
+        VStack(spacing: 0) {
+            DockSheetHeader(title: "本批日志  ·  " + item.name)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(item.name).font(.system(size: 16, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text("批次 \(batch.id.uuidString.prefix(6))").font(.system(size: 12)).foregroundStyle(DockInk.blue)
+                        .padding(.horizontal, 9).frame(height: 24).background(DockInk.tint, in: RoundedRectangle(cornerRadius: 6))
+                    Text("\(projects.count) 个项目  ·  \(batch.entries.count) 条会话").foregroundStyle(DockInk.muted)
+                    Spacer(minLength: 2)
+                    DockMenuField(title: project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "全部项目", width: 120) {
+                        Button("全部项目") { project = nil }
+                        ForEach(projects, id: \.self) { path in
+                            Button((path as NSString).abbreviatingWithTildeInPath) { project = path }
+                        }
+                    }
+                    DockMenuField(title: status ?? "全部状态", width: 134) {
+                        Button("全部状态") { status = nil }
+                        ForEach(Set(lines.map(\.title)).sorted(), id: \.self) { value in
+                            Button(value) { status = value }
+                        }
+                    }
+                }.frame(height: 69)
+                DockInk.line.frame(height: 1)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if visible.isEmpty { Text("暂无符合条件的记录").foregroundStyle(DockInk.muted).frame(height: 50) }
+                        ForEach(Array(visible.enumerated()), id: \.offset) { i, row in
+                            line(row, first: i == 0, last: i == visible.count - 1)
+                        }
+                        if expanded { details().padding(.vertical, 10) }
+                    }.padding(.top, 8)
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle").foregroundStyle(DockInk.muted)
+                    Text("诊断导出会排除账号名称、目录、凭据和对话正文。")
+                    Spacer()
+                    Button("导出诊断", action: workspace.exportDiagnostics).buttonStyle(.plain).foregroundStyle(DockInk.blue)
+                }.padding(.horizontal, 14).frame(height: 46).background(DockInk.rail, in: RoundedRectangle(cornerRadius: 9))
+                    .padding(.vertical, 14)
+            }.padding(.horizontal, 28)
+            DockInk.line.frame(height: 1)
+            HStack(spacing: 10) {
+                Menu {
+                    Button(expanded ? "收起详情" : "显示详情") { expanded.toggle() }
+                    Button("全部任务记录") { dismiss(); workspace.selection = "activities" }
+                } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("更多日志操作")
+                Spacer()
+                Button("返回") { dismiss() }.buttonStyle(DockButton(width: 76)).keyboardShortcut(.cancelAction)
+                Button("完成") { dismiss() }.buttonStyle(DockButton(kind: .main, width: 86)).keyboardShortcut(.defaultAction)
+            }.padding(.horizontal, 24).frame(height: 67)
+        }.frame(width: 820, height: 638).background(DockInk.panel)
+            .font(.system(size: 13)).foregroundStyle(DockInk.ink)
+            .sheet(item: $reading) { target in TranscriptView(item: item, session: target.session) }
+            .task(id: batch.id.uuidString + batch.summary + String(batch.switched)) {
+                let id = batch.id
+                let loaded = await Task.detached { Journal.shared.recoveryEvents(for: id) }.value
+                if !Task.isCancelled { events = loaded }
+            }
+    }
+
+    private func line(_ row: Line, first: Bool, last: Bool) -> some View {
+        HStack(spacing: 0) {
+            Text(row.time.map { $0.formatted(date: .omitted, time: .standard) } ?? "—")
+                .monospacedDigit().foregroundStyle(DockInk.muted).frame(width: 91, alignment: .leading)
+            ZStack {
+                DockInk.line.frame(width: 1).padding(.top, first ? 24 : 0).padding(.bottom, last ? 24 : 0)
+                Circle().fill(row.color).frame(width: 7, height: 7)
+            }.frame(width: 8).padding(.trailing, 19)
+            Text(row.title).font(.system(size: 14, weight: .semibold)).frame(width: 140, alignment: .leading)
+            Text(row.message).foregroundStyle(DockInk.text).lineLimit(2).help(row.message)
+            Spacer(minLength: 4)
+            if let target = row.target, row.title == "待核对" || row.title == "发送结果待核对" {
+                Button("核对") { reading = target }.buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 110)
+            }
+        }.frame(height: 49)
+    }
+}

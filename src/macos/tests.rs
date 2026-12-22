@@ -160,7 +160,11 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     fs::write(&import, format!("{a}\n{{}}"))?;
     assert!(transfer::import(&mut store, std::slice::from_ref(&import)).is_err());
     assert!(store.accounts.is_empty());
+    assert!(transfer::preview_import(std::slice::from_ref(&import)).is_err());
     fs::write(&import, format!("{a}\n{b}"))?;
+    let preview = transfer::preview_import(std::slice::from_ref(&import))?;
+    assert_eq!(preview, json!({"total":2, "privateFields":false}));
+    assert!(store.accounts.is_empty());
     transfer::import(&mut store, std::slice::from_ref(&import))?;
     transfer::import(&mut store, std::slice::from_ref(&import))?;
     assert!(store.instances.is_empty());
@@ -171,9 +175,15 @@ fn portable_files_are_private_atomic_and_never_replace_existing_logins() -> Resu
     let ids: Vec<_> = store.accounts.iter().map(|i| i.id).collect();
     let path = store.home(ids[0]).join("auth.json");
     assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
-    transfer::export(&store, &ids, None, &export)?;
+    let minimal = tmp.0.join("minimal.json");
+    transfer::export(&store, &ids, None, false, &minimal)?;
+    let rows: Value = serde_json::from_slice(&fs::read(minimal)?)?;
+    assert!(rows[0].get("account_note").is_none());
+    assert!(rows[0].get("group_name").is_none());
+    assert_eq!(rows[0]["tags"], json!(["降智"]));
+    transfer::export(&store, &ids, None, true, &export)?;
     assert_eq!(export.metadata()?.permissions().mode() & 0o777, 0o600);
-    assert!(transfer::export(&store, &ids, None, &export).is_err());
+    assert!(transfer::export(&store, &ids, None, true, &export).is_err());
     let mut other = Store::open(&tmp.0.join("Library"))?;
     transfer::import(&mut other, &[export])?;
     assert_eq!(other.accounts.len(), 2);
@@ -243,6 +253,8 @@ fn portable_import_completes_duplicates_and_round_trips_private_fields() -> Resu
         .is_some_and(|items| items.is_empty()));
     assert_eq!(second["credentials"].as_array().map(Vec::len), Some(1));
 
+    let preview = transfer::preview_import(&[input])?;
+    assert_eq!(preview, json!({"total":1, "privateFields":true}));
     let output = root.0.join("round-trip.json");
     let private = json!({
         pending.to_string(): {
@@ -250,7 +262,7 @@ fn portable_import_completes_duplicates_and_round_trips_private_fields() -> Resu
             "two_factor_secret": "JBSWY3DPEHPK3PXP"
         }
     });
-    transfer::export(&store, &[pending], Some(&private), &output)?;
+    transfer::export(&store, &[pending], Some(&private), true, &output)?;
     let exported: Value = serde_json::from_slice(&fs::read(&output)?)?;
     assert_eq!(exported[0]["account_password"], "secret-password");
     assert_eq!(exported[0]["two_factor_secret"], "JBSWY3DPEHPK3PXP");
@@ -264,7 +276,7 @@ fn pending_accounts_export_without_login_and_private_aliases_are_preserved() -> 
     transfer::contacts(&mut store, "Pending@example.invalid")?;
     let id = store.accounts[0].id;
     let output = root.0.join("pending.json");
-    transfer::export(&store, &[id], None, &output)?;
+    transfer::export(&store, &[id], None, true, &output)?;
     assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o777, 0o600);
     let rows: Value = serde_json::from_slice(&fs::read(&output)?)?;
     assert_eq!(rows[0]["authorization_status"], "pending");

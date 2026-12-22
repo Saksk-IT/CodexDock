@@ -1,17 +1,22 @@
 import SwiftUI
 
-struct RefreshProgress {
+struct RefreshProgress: Identifiable {
+    let id = UUID()
     var total = 0
     var completed = 0
     var failed = 0
     var cancelled = 0
+    var loginRequired = 0
     var finished: Bool { completed == total }
 
-    mutating func finish(failed: Bool = false, cancelled: Bool = false) {
+    mutating func finish(failed: Bool = false, cancelled: Bool = false, needsLogin: Bool = false) {
         guard completed < total else { return }
         completed += 1
         if cancelled { self.cancelled += 1 }
-        else if failed { self.failed += 1 }
+        else if failed {
+            self.failed += 1
+            if needsLogin { loginRequired += 1 }
+        }
     }
 }
 
@@ -145,29 +150,65 @@ enum HistoryEntry: Identifiable {
     }
 }
 
+private struct TaskTitle: View {
+    let name: String
+
+    private var icon: (String, Color) {
+        switch name {
+        case "账号测智": return ("flask", DockInk.palette[1])
+        case "唤醒", "提前唤醒": return ("alarm", DockInk.orange)
+        case "刷新额度": return ("arrow.triangle.2.circlepath", DockInk.blue)
+        case "账号绑定", "切换账号", "浏览器授权": return ("key", DockInk.palette[1])
+        case "恢复会话", "会话恢复": return ("arrow.counterclockwise", DockInk.palette[0])
+        case "启动 CLI", "终端登录", "终端退出登录": return ("terminal", DockInk.palette[0])
+        default: return ("desktopcomputer", DockInk.palette[0])
+        }
+    }
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon.0).foregroundStyle(icon.1).frame(width: 27, height: 27)
+                .background(icon.1.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+            Text(name).fontWeight(.semibold)
+        }.foregroundStyle(DockInk.ink)
+    }
+}
+
+private struct TaskStatus: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+            Text(title)
+        }.foregroundStyle(tint).frame(width: 94, alignment: .leading)
+    }
+}
+
 struct TaskColumns: View {
     var event: Activity?
     var open: () -> Void = {}
     var body: some View {
         HStack(spacing: 12) {
             if let event {
-                Label(event.title, systemImage: event.failed ? "exclamationmark.circle" : "checkmark.circle")
-                    .fontWeight(.semibold).frame(width: 160, alignment: .leading)
+                TaskTitle(name: event.title).padding(.leading, 20).frame(width: 160, alignment: .leading)
                 Text(event.name).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(
                     event.name)
-                Text(event.message).frame(width: 166, alignment: .leading).foregroundStyle(DockInk.muted).help(
-                    event.message)
-                Text(event.failed ? "失败" : event.wasCancelled == true ? "已取消" : "已完成")
-                    .foregroundStyle(
-                        event.failed ? DockInk.orange : event.wasCancelled == true ? DockInk.muted : DockInk.green
-                    )
-                    .frame(width: 94, alignment: .leading)
+                Text(event.message).frame(width: 166, alignment: .leading)
+                    .foregroundStyle(event.failed ? Color.red : DockInk.muted).help(event.message)
+                if event.wasCancelled == true {
+                    TaskStatus(title: "已取消", symbol: "minus.circle", tint: DockInk.muted)
+                } else if event.failed {
+                    TaskStatus(title: "失败", symbol: "xmark.circle", tint: .red)
+                } else {
+                    TaskStatus(title: "已完成", symbol: "checkmark.circle", tint: DockInk.green)
+                }
                 Text(event.date.formatted(.dateTime.hour().minute().second())).monospacedDigit().frame(width: 86)
                     .foregroundStyle(DockInk.muted)
-                Button(event.reply == nil ? "查看详情" : "查看回复", action: open)
+                Button(event.reply != nil ? "查看回复" : event.failed ? "查看原因" : "查看详情", action: open)
                     .buttonStyle(.plain).foregroundStyle(DockInk.blue).frame(width: 76)
             } else {
-                Text("任务").frame(width: 160, alignment: .leading)
+                Text("任务").padding(.leading, 20).frame(width: 160, alignment: .leading)
                 Text("账号 / 实例").frame(maxWidth: .infinity, alignment: .leading)
                 Text("结果与进度").frame(width: 166, alignment: .leading)
                 Text("状态").frame(width: 94, alignment: .leading)
@@ -215,7 +256,7 @@ struct RunSummary: View {
             } label: {
                 if table {
                     HStack(spacing: 12) {
-                        Label("账号测智", systemImage: "flask").fontWeight(.semibold).frame(width: 152, alignment: .leading)
+                        TaskTitle(name: "账号测智").frame(width: 152, alignment: .leading)
                         Text(
                             run.total == 1
                                 ? (run.events.first?.name ?? run.pending.first?.label ?? "") : "\(run.total) 个账号"
@@ -224,18 +265,19 @@ struct RunSummary: View {
                         HStack {
                             Text("\(run.events.count) / \(run.total) 已返回")
                             if run.active {
-                                ProgressView(value: Double(run.events.count), total: Double(max(1, run.total))).frame(
-                                    width: 50)
+                                MeterLine(value: Double(run.events.count) * 100 / Double(max(1, run.total)), tone: DockInk.blue, height: 5)
+                                    .frame(width: 48)
                             }
                         }.frame(width: 166, alignment: .leading).foregroundStyle(DockInk.muted)
-                        Text(
-                            run.active
-                                ? "执行中"
-                                : run.failed > 0
-                                    ? "失败 \(run.failed)" : run.cancelled > 0 ? "取消 \(run.cancelled)" : "已完成"
-                        )
-                        .foregroundStyle(run.active ? DockInk.blue : run.failed > 0 ? DockInk.orange : DockInk.green)
-                        .frame(width: 94, alignment: .leading)
+                        if run.active {
+                            TaskStatus(title: "执行中", symbol: "arrow.triangle.2.circlepath", tint: DockInk.blue)
+                        } else if run.failed > 0 {
+                            TaskStatus(title: "失败 \(run.failed)", symbol: "xmark.circle", tint: .red)
+                        } else if run.cancelled > 0 {
+                            TaskStatus(title: "取消 \(run.cancelled)", symbol: "minus.circle", tint: DockInk.muted)
+                        } else {
+                            TaskStatus(title: "已完成", symbol: "checkmark.circle", tint: DockInk.green)
+                        }
                         Text(run.events.first?.date.formatted(.dateTime.hour().minute().second()) ?? "—")
                             .monospacedDigit().frame(width: 86).foregroundStyle(DockInk.muted)
                         Button("汇总查看") {
@@ -281,6 +323,7 @@ struct RunSummary: View {
                 }.padding(.vertical, 8)
                 }
             }
+            .background(table && expanded ? DockInk.tint.opacity(0.42) : Color.clear)
             .onAppear { expanded = run.active || !search.isEmpty || filter != 0 }
             .onChange(of: search) { if !search.isEmpty { expanded = true } }
             .onChange(of: filter) { if filter != 0 { expanded = true } }

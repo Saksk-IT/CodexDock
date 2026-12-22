@@ -19,15 +19,14 @@ fn sort_resets(ids: &mut [usize], m: &Model, order: ResetOrder, at: i64) {
     if order == ResetOrder::Original {
         return;
     }
-    ids.sort_by_cached_key(|&k| match reset_at(&m.accounts[k], false) {
-        Some(t) if t > at => {
-            if order == ResetOrder::Shortest {
-                t
-            } else {
-                -t
-            }
-        }
-        _ => i64::MAX,
+    ids.sort_by_cached_key(|&k| {
+        let reset = reset_at(&m.accounts[k], false).map_or(f64::NAN, |t| t as f64);
+        codexdock_core::workbench::account_sort_key(
+            reset,
+            true,
+            order != ResetOrder::Shortest,
+            at as f64,
+        ) as i64
     });
 }
 
@@ -577,6 +576,169 @@ fn counts(m: &Model, filter: &LibraryFilter) -> Counts {
     n
 }
 
+fn card_meter(
+    c: &Canvas,
+    line: Rect,
+    name: &str,
+    value: Option<f64>,
+    text: &str,
+    hint: &str,
+    tone: u32,
+) {
+    let Rect(x, y, width, _) = line;
+    let bar = width * 0.245;
+    c.t(x, y, 65., name, 13, INK, false);
+    c.fill(Rect(x + 68., y + 11., bar, 5.), LINE, 2.5);
+    if let Some(percent) = value.filter(|p| *p > 0.) {
+        c.fill(
+            Rect(
+                x + 68.,
+                y + 11.,
+                bar * (percent.min(100.) as f32 / 100.),
+                5.,
+            ),
+            tone,
+            2.5,
+        );
+    }
+    c.right(x + 68. + bar, y, 50., text, 14, INK, true);
+    c.right(x + 120. + bar, y, width - 120. - bar, hint, 12, SUB, false);
+}
+
+fn account_card(c: &mut Canvas, m: &Model, state: &Library<'_>, k: usize, r: Rect, at: i64) {
+    let Rect(x, y, w, _) = r;
+    let a = &m.accounts[k];
+    let selected = state.selected.contains(&k);
+    let owner = m.identity_owner(k);
+    let status = Verification::for_account(m, a, state.tasks);
+    c.fill(r, if selected { 0xf5f8ff } else { PAPER }, 12.);
+    c.outline(r, if selected { TAB } else { LINE }, 12.);
+    c.hit(r, ("select", k));
+    check(c, x + 16., y + 17., selected, ("select", k));
+    c.t(
+        x + 40.,
+        y + 13.,
+        w - 87.,
+        &m.account_label(k),
+        13,
+        INK,
+        true,
+    );
+    c.hit(Rect(x + 40., y + 13., w - 87., 26.), ("edit", k));
+    c.tile(
+        Rect(x + w - 42., y + 12., 28., 28.),
+        "more",
+        ("more", k),
+        false,
+    );
+    let plan = &a.contact.plan;
+    let label = if plan.eq_ignore_ascii_case("plus") {
+        "Plus"
+    } else if plan.is_empty() {
+        "—"
+    } else {
+        plan
+    };
+    let badge = Rect(x + 16., y + 46., 54., 22.);
+    c.badge(badge, label, TAB, LIGHT);
+    c.hit(badge, ("accountProxy", k));
+    let name = owner.map_or(
+        if a.active() {
+            "备用账号"
+        } else {
+            "未绑定"
+        },
+        |i| m.units[i].profile.name.as_str(),
+    );
+    c.t(x + 80., y + 44., w - 181., name, 13, SUB, false);
+    if let Some(i) = owner {
+        c.hit(Rect(x + 80., y + 44., w - 181., 26.), ("options", i));
+    }
+    let (label, tone) = if !a.active() {
+        ("待处理", WARN)
+    } else if a.low_quality() {
+        ("已降智", WARN)
+    } else {
+        ("已验证", GREEN)
+    };
+    c.dot(x + w - 78., y + 57., 3.5, tone);
+    c.t(x + w - 67., y + 44., 60., label, 12, tone, true);
+    c.fill(Rect(x + 16., y + 79., w - 32., 1.), LINE, 0.);
+    if !a.active()
+        || state
+            .authorizations
+            .get(&a.id)
+            .and_then(|v| v.label())
+            .is_some()
+    {
+        quota_pair(
+            c,
+            Rect(x + 16., y + 94., w - 32., 96.),
+            a,
+            k,
+            state,
+            status,
+            at,
+        );
+        return;
+    }
+    let line = |dy| Rect(x + 16., y + dy, w - 32., 26.);
+    for (weekly, title, dy, tone) in [
+        (false, "5 小时", 92., TONES[0]),
+        (true, "本周", 131., TONES[1]),
+    ] {
+        let value = a.limit(weekly).map(|(p, _)| f64::from(p));
+        let text = value.map_or_else(|| "—".into(), |n| format!("{n}%"));
+        let wake = !weekly && owner.is_none() && !a.low_quality() && a.can_wake();
+        let hint =
+            codexdock_core::workbench::account_card_hint(value, reset_at(a, weekly), at, wake);
+        card_meter(c, line(dy), title, value, &text, &hint, tone);
+    }
+    let row = line(170.);
+    let plus = skydive::for_plus(plan);
+    let status = skydive::status(
+        a.skydive.is_some(),
+        a.skydive.as_ref().and_then(|t| t.reset_at),
+        skydive::ENDS_AT,
+        at,
+    );
+    if let Some(trial) = a.skydive.as_ref().filter(|_| plus && status.is_none()) {
+        let hint = skydive::hints(trial.remaining, trial.exhausted, trial.will_reset);
+        let text = if hint.percent.is_empty() {
+            format!("{}%", (trial.remaining * 100.).round() / 100.)
+        } else {
+            hint.percent.to_owned()
+        };
+        let estimate = if hint.estimate.is_empty() {
+            format!("约 {} 分钟", trial.minutes)
+        } else {
+            hint.estimate.to_owned()
+        };
+        card_meter(
+            c,
+            row,
+            "Skydive",
+            Some(trial.remaining),
+            &text,
+            &estimate,
+            TAB,
+        );
+    } else {
+        card_meter(
+            c,
+            row,
+            "Skydive",
+            None,
+            "—",
+            if plus { status.unwrap_or("") } else { "" },
+            TAB,
+        );
+    }
+    if plus && at < skydive::ENDS_AT && !state.tasks.busy(&a.id) {
+        c.hit(row, ("refreshOne", k));
+    }
+}
+
 fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) -> f32 {
     let Library {
         ref ids,
@@ -655,7 +817,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
     let mut x = l + 90.;
     for (key, title, n, w) in [
         (0, "全部", counts.total, 61.),
-        (1, "实例占用", counts.bound, 89.),
+        (1, "已绑定", counts.bound, 89.),
         (2, "备用", counts.reserve, 61.),
         (3, "待处理", pending, 74.),
         (5, "即将到期", counts.soon, 90.),
@@ -756,12 +918,21 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         );
         return start + 275.;
     }
-    let cw = (width - 28.) / 3.;
-    let cols = if cards { 3 } else { 1 };
-    let base = if cards { 242. } else { 69. };
+    if cards {
+        let cw = (width - 32.) / 3.;
+        for (j, &k) in ids.iter().enumerate() {
+            let x = l + (j % 3) as f32 * (cw + 16.);
+            let y = start + (j / 3) as f32 * 230.;
+            if y <= c.height && y + 214. >= crate::frame::HEIGHT {
+                account_card(c, m, &state, k, Rect(x, y, cw, 214.), at);
+            }
+        }
+        return start + ids.len().div_ceil(3) as f32 * 230. + 2.;
+    }
+    let base = 69.;
     let mut height = 0.;
     let rows = ids
-        .chunks(cols)
+        .chunks(1)
         .map(|ids| {
             let extra = ids
                 .iter()
@@ -772,41 +943,26 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
             (y, extra)
         })
         .collect::<Vec<_>>();
-    if !cards {
-        c.panel(Rect(l, start, width, height))
-    }
+    c.panel(Rect(l, start, width, height));
     for (j, &k) in ids.iter().enumerate() {
-        let x = l + (j % cols) as f32 * (cw + 14.);
-        let (y, extra) = rows[j / cols];
+        let x = l;
+        let (y, extra) = rows[j];
         if y > c.height || y + base + extra < crate::frame::HEIGHT {
             continue;
         }
         let a = &m.accounts[k];
         let status = Verification::for_account(m, a, tasks);
         let selected = sel.contains(&k);
-        let r = Rect(
-            x,
-            y,
-            if cards { cw } else { width },
-            if cards { 228. } else { 69. } + extra,
-        );
-        if cards {
-            c.panel(r);
-            if selected {
-                c.fill(r, 0xf5f8ff, 15.);
-                c.outline(r, TAB, 15.)
-            }
-        } else {
-            if j > 0 {
-                c.fill(Rect(l, y, width, 1.), LINE, 0.)
-            }
-            if selected {
-                c.fill(Rect(l + 1., y + 1., width - 2., 67. + extra), 0xf5f8ff, 9.)
-            }
+        let r = Rect(x, y, width, base + extra);
+        if j > 0 {
+            c.fill(Rect(l, y, width, 1.), LINE, 0.)
+        }
+        if selected {
+            c.fill(Rect(l + 1., y + 1., width - 2., 67. + extra), 0xf5f8ff, 9.)
         }
         c.hit(r, ("select", k));
-        let edt = if cards { x + cw } else { end };
-        let ey = y + if cards { 13. } else { 21. };
+        let edt = end;
+        let ey = y + 21.;
         let proxy = Rect(edt - 90., ey, 27., 26.);
         c.tile(proxy, "globe", ("accountProxy", k), false);
         if m.account_proxy(k).is_some() {
@@ -819,87 +975,54 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         }
         c.tile(Rect(edt - 63., ey, 27., 26.), "edit", ("edit", k), false);
         c.tile(Rect(edt - 36., ey, 27., 26.), "more", ("more", k), false);
-        let dy = if cards { 0. } else { -5. };
+        let dy = -5.;
         check(c, x + 16., y + 17. + dy, selected, ("select", k));
         let email = m.account_label(k);
-        let name_w = if cards { cw - 135. } else { width * 0.31 - 48. };
+        let name_w = width * 0.31 - 48.;
         c.t(x + 41., y + 13. + dy, name_w, &email, 13, INK, false);
         c.hit(Rect(x + 39., y + 13. + dy, name_w, 26.), ("more", k));
         let updated = update_time(a.updated, at)
             .map(|time| format!("额度更新  {time}"))
             .unwrap_or_else(|| "额度尚未更新".into());
-        if cards {
-            plan_line(c, Rect(x + 16., y + 46., cw - 32., 22.), a, true);
-            quota_pair(
+        let split = x + width * 0.34;
+        assignment(c, m, k, x + 15., y + 35., width * 0.34 - 118.);
+        credit(c, k, a, split - 16., y + 35., false, status);
+        plan_line(
+            c,
+            Rect(split, y + if a.active() { 5. } else { 12. }, 166., 43.),
+            a,
+            false,
+        );
+        if a.active() {
+            c.t(split, y + 42., 166., &updated, 11, SUB, false);
+        }
+        let qx = split + 177.;
+        quota_pair(
+            c,
+            Rect(
+                qx,
+                y + if a.active() { 6. } else { 16. },
+                end - qx - 101.,
+                if a.active() { 59. } else { 37. },
+            ),
+            a,
+            k,
+            &state,
+            status,
+            at,
+        );
+        if extra > 0. {
+            skydive_meter(
                 c,
-                Rect(x + 16., y + 74., cw - 32., 87.),
+                Rect(qx, y + 65., end - qx - 101., extra),
                 a,
                 k,
-                &state,
-                status,
+                tasks,
                 at,
             );
-            if skydive_height(a) > 0. {
-                skydive_meter(c, Rect(x + 16., y + 158., cw - 32., extra), a, k, tasks, at);
-            }
-            let y = y + extra;
-            if a.active() {
-                let line = (cw - 32. - 190.) / 2.;
-                c.fill(Rect(x + 16., y + 176., line, 1.), LINE, 0.);
-                c.fill(Rect(x + cw - 16. - line, y + 176., line, 1.), LINE, 0.);
-                c.center(
-                    Rect(x + 16., y + 165., cw - 32., 22.),
-                    &updated,
-                    11,
-                    SUB,
-                    false,
-                );
-            } else {
-                c.fill(Rect(x + 16., y + 178., cw - 32., 1.), LINE, 0.);
-            }
-            assignment(c, m, k, x + 16., y + 190., cw - 122.);
-            credit(c, k, a, x + cw - 16., y + 190., true, status)
-        } else {
-            let split = x + width * 0.34;
-            assignment(c, m, k, x + 15., y + 35., width * 0.34 - 118.);
-            credit(c, k, a, split - 16., y + 35., false, status);
-            plan_line(
-                c,
-                Rect(split, y + if a.active() { 5. } else { 12. }, 166., 43.),
-                a,
-                false,
-            );
-            if a.active() {
-                c.t(split, y + 42., 166., &updated, 11, SUB, false);
-            }
-            let qx = split + 177.;
-            quota_pair(
-                c,
-                Rect(
-                    qx,
-                    y + if a.active() { 6. } else { 16. },
-                    end - qx - 101.,
-                    if a.active() { 59. } else { 37. },
-                ),
-                a,
-                k,
-                &state,
-                status,
-                at,
-            );
-            if extra > 0. {
-                skydive_meter(
-                    c,
-                    Rect(qx, y + 65., end - qx - 101., extra),
-                    a,
-                    k,
-                    tasks,
-                    at,
-                );
-            }
         }
     }
-    start + height + if cards { 2. } else { 16. }
+    start + height + 16.
 }
 
 #[cfg(test)]

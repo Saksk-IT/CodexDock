@@ -86,35 +86,95 @@ struct LibraryScope: Equatable {
     }
 }
 
+struct DockMenuField<Content: View>: View {
+    let title: String
+    let width: CGFloat
+    var forward = false
+    var height: CGFloat = 35
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Menu(content: content) {
+            HStack(spacing: 5) {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: forward ? "chevron.right" : "chevron.down").font(.system(size: 11)).foregroundStyle(DockInk.muted)
+            }.font(.system(size: 13)).foregroundStyle(DockInk.text)
+                .padding(.horizontal, 12).frame(width: width, height: height).dockPanel(8).contentShape(Rectangle())
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help(title)
+    }
+}
+
+struct DockSearchField: View {
+    let prompt: String
+    @Binding var text: String
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+            TextField("", text: $text, prompt: Text(prompt).foregroundColor(DockInk.muted))
+                .textFieldStyle(.plain).foregroundStyle(DockInk.ink).accessibilityLabel(prompt)
+            if !text.isEmpty {
+                Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).help("清除搜索")
+            }
+        }.font(.system(size: 13)).foregroundStyle(DockInk.muted).padding(.horizontal, 10)
+            .frame(height: 35).dockPanel(8)
+    }
+}
+
 struct LibraryFilters: View {
     @Binding var scope: LibraryScope
+    @Binding var sort: Int
     let items: [Instance]
+    let wide: Bool
+    private let statuses = ["全部账号", "桌面运行中", "备用", "低额度", "已归档", "待处理", "刷新异常", "已置顶", "已绑定", "未绑定"]
+    private let qualities = ["全部标记", "降智", "正常"]
+    private let sorting = ["默认排序", "5 小时重置时间 ↑", "5 小时重置时间 ↓", "5 小时剩余 ↓", "本周剩余 ↓"]
+
+    private func choices(_ title: String, _ values: [String], _ selection: Binding<Int>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(values.indices, id: \.self) { i in Text(values[i]).tag(i) }
+        }.pickerStyle(.inline)
+    }
+
+    private func names(_ title: String, _ names: [String], _ selection: Binding<String?>) -> some View {
+        let counts = Dictionary(grouping: names, by: { $0 })
+        let keys = Set(names).union([selection.wrappedValue].compactMap { $0 })
+        return Picker(title, selection: selection) {
+            Text(title).tag(String?.none)
+            ForEach(keys.sorted(), id: \.self) { key in
+                Text("\(key.isEmpty ? "未分组" : key) (\(counts[key]?.count ?? 0))").tag(Optional(key))
+            }
+        }.pickerStyle(.inline)
+    }
 
     var body: some View {
         let available = items.filter { $0.options.archived == (scope.status == 4) }
-        let groups = Dictionary(grouping: available, by: { $0.options.group })
-        let tags = Dictionary(grouping: available.flatMap { $0.options.tags }, by: { $0 })
-        HStack(spacing: 10) {
-            Picker("分组", selection: $scope.group) {
-                Text("全部分组").tag(String?.none)
-                ForEach(groups.keys.sorted(), id: \.self) { key in
-                    Text("\(key.isEmpty ? "未分组" : key) (\(groups[key]?.count ?? 0))").tag(Optional(key))
-                }
-                if let selected = scope.group, groups[selected] == nil {
-                    Text("\(selected.isEmpty ? "未分组" : selected) (0)").tag(Optional(selected))
-                }
+        let groups = names("全部分组", available.map(\.options.group), $scope.group)
+        let tags = names("全部标签", available.flatMap(\.options.tags), $scope.tag)
+        let status = choices("账号状态", statuses, $scope.status)
+        let quality = choices("账号标记", qualities, $scope.quality)
+        let reset = Button("重置筛选") { scope = LibraryScope() }.disabled(scope == LibraryScope())
+        if wide {
+            DockMenuField(title: scope.group.map { $0.isEmpty ? "未分组" : $0 } ?? "全部分组", width: 118) { groups }
+            DockMenuField(title: scope.tag ?? "全部标签", width: 118) { tags }
+            let extra = ![0, 8, 2, 5].contains(scope.status)
+            DockMenuField(title: extra ? statuses[scope.status] : qualities[scope.quality], width: 132) {
+                quality
+                Divider()
+                Menu("账号状态") { status }
+                reset
             }
-            Picker("标签", selection: $scope.tag) {
-                Text("全部标签").tag(String?.none)
-                ForEach(tags.keys.sorted(), id: \.self) { key in
-                    Text("\(key) (\(tags[key]?.count ?? 0))").tag(Optional(key))
-                }
-                if let selected = scope.tag, tags[selected] == nil {
-                    Text("\(selected) (0)").tag(Optional(selected))
-                }
+        } else {
+            DockMenuField(title: scope == LibraryScope() ? "筛选" : "已筛选", width: 83) {
+                Menu("分组") { groups }
+                Menu("标签") { tags }
+                Menu("账号标记") { quality }
+                Menu("账号状态") { status }
+                reset
             }
-            Button("重置筛选") { scope = LibraryScope() }.disabled(scope == LibraryScope())
-        }.labelsHidden().lineLimit(1)
+        }
+        DockMenuField(title: sorting[sort], width: wide ? 176 : 155) { choices("排序", sorting, $sort) }
     }
 }
 

@@ -70,6 +70,7 @@ extension Session {
         case CDSessionIdle: return "空闲"
         case CDSessionError: return "异常"
         case CDSessionUnloaded: return "未加载"
+        case CDSessionCompleted: return "已完成"
         default: return "状态未知"
         }
     }

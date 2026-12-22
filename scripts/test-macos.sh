@@ -203,12 +203,16 @@ one, two = sandbox / "账号 A.json", sandbox / "账号 B.jsonl"
 paths = [str(one), str(two)]
 one.write_text('{"email":"first@example.invalid","group":"A"}', encoding="utf8")
 two.write_text("{", encoding="utf8")
+call("preview-import", paths=paths, ok=False)
 call("import", paths=paths, ok=False)
 assert "broken" not in call("contacts", text="second@example.invalid\nbroken", ok=False)
 assert call("list")["instances"] == before
 two.write_text('{"email":"second@example.invalid"}\n'
                '{"account_name":"third","access_token":"fixture-access","id_token":"fixture-id"}',
                encoding="utf8")
+library_before = call("list")["library"]
+assert call("preview-import", paths=paths) == {"total": 3, "privateFields": False}
+assert call("list")["library"] == library_before
 call("import", paths=paths)
 call("import", path=str(two))
 call("contacts", text="FIRST@example.invalid\r\n\nfourth@example.invalid")
@@ -223,6 +227,10 @@ new = {item["name"]: item for item in rows}
 assert new["first@example.invalid"]["options"]["group"] == "A"
 assert all(item["hasLogin"] == (name == "third") for name, item in new.items())
 out = sandbox / "迁移 文件.json"
+minimal_out = sandbox / "不含分组.json"
+call("export", path=str(minimal_out), ids=[new["first@example.invalid"]["id"]], includeDetails=False)
+minimal = json.loads(minimal_out.read_text(encoding="utf8"))[0]
+assert not {"group_name", "account_note", "tags", "account_password", "two_factor_secret"}.intersection(minimal)
 pending_out = sandbox / "待授权迁移.json"
 call("export", path=str(pending_out), ids=[new["fourth@example.invalid"]["id"]])
 assert stat.S_IMODE(pending_out.stat().st_mode) == 0o600

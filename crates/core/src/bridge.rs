@@ -42,6 +42,11 @@ pub extern "C" fn cd_classify(
 }
 
 #[no_mangle]
+pub extern "C" fn cd_account_sort_key(value: f64, reset: bool, descending: bool, now: f64) -> f64 {
+    crate::workbench::account_sort_key(value, reset, descending, now)
+}
+
+#[no_mangle]
 pub extern "C" fn cd_precedes(left: Observation, right: Observation) -> bool {
     Limits::from(left).compare(right.into()).is_lt()
 }
@@ -247,6 +252,36 @@ mod updates;
 
 mod workflows;
 
+#[repr(C)]
+pub struct CardHint {
+    bytes: [u8; 64],
+    length: usize,
+}
+
+#[no_mangle]
+pub extern "C" fn cd_account_card_hint(
+    left: f64,
+    reset: f64,
+    now: f64,
+    wakeable: bool,
+) -> CardHint {
+    let hint = crate::workbench::account_card_hint(
+        Some(left),
+        reset.is_finite().then_some(reset as i64),
+        now as i64,
+        wakeable,
+    );
+    let mut result = CardHint {
+        bytes: [0; 64],
+        length: 0,
+    };
+    if let Some(bytes) = result.bytes.get_mut(..hint.len()) {
+        bytes.copy_from_slice(hint.as_bytes());
+        result.length = hint.len();
+    }
+    result
+}
+
 #[no_mangle]
 pub extern "C" fn cd_task_matches(
     filter: usize,
@@ -263,8 +298,10 @@ pub extern "C" fn cd_usage_share(tokens: u64, total: u64) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn cd_workbench_label(group: u8, index: usize) -> StaticText {
-    use crate::workbench::{FILTERS, TOUR};
+    use crate::workbench::{FILTERS, TOUR, TOUR_COLLAPSED};
     match group {
+        1 if index == TOUR.len() => Some(TOUR_COLLAPSED.0),
+        2 if index == TOUR.len() => Some(TOUR_COLLAPSED.1),
         0 => FILTERS.get(index).copied(),
         1 => TOUR.get(index).map(|s| s.0),
         2 => TOUR.get(index).map(|s| s.1),
@@ -315,6 +352,17 @@ pub unsafe extern "C" fn cd_week_slot(date: *const u8, n: usize) -> i32 {
 #[no_mangle]
 pub extern "C" fn cd_usage_visible(filter: usize, bound: bool) -> bool {
     crate::workbench::usage_visible(filter, bound)
+}
+
+/// # Safety
+/// A non-null pointer must refer to seven readable i64 observations.
+#[no_mangle]
+pub unsafe extern "C" fn cd_daily_average(days: *const [i64; 7]) -> i64 {
+    let Some(days) = (unsafe { days.as_ref() }) else {
+        return -1;
+    };
+    crate::workbench::daily_average(&days.map(|value| u64::try_from(value).ok()))
+        .map_or(-1, |average| average as i64)
 }
 
 /// # Safety
