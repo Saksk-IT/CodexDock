@@ -40,33 +40,71 @@ fn description(m: &Model, target: Target) -> (String, Option<uuid::Uuid>) {
     }
 }
 
-pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 {
-    let l = 28. - c.left;
-    let end = WIDTH - l;
-    let width = end - l;
+pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds: Rect) -> f32 {
+    let Rect(l, _, width, _) = bounds;
+    let end = l + width;
     let ready = proxy::installed();
-    c.t(l, top + 23., 108., "代理管理", 22, INK, true);
-    c.t(
-        l + 112.,
-        top + 24.,
-        width - 266.,
-        "共用节点库，账号和实例分别设置",
-        13,
-        SUB,
-        false,
-    );
+    c.heading(Rect(l, top + 13., 310., 35.), "代理管理", 26, INK);
+    if ui.tab != 0 {
+        c.action(
+            Rect(end - 249., top + 13., 114., 35.),
+            "globe",
+            "检测出口",
+            ("proxyInspect", 0),
+            false,
+        );
+    }
     c.action(
-        Rect(end - 132., top + 18., 132., 36.),
+        Rect(end - 125., top + 13., 125., 35.),
         "upload",
         "导入 YAML",
         ("proxyFile", 0),
         true,
     );
-
-    let y = top + 72.;
-    c.panel(Rect(l, y, width, 82.));
-    c.fill(Rect(l + 18., y + 20., 42., 42.), LIGHT, 11.);
-    c.glyph("globe", l + 28., y + 30., 22., BLUE);
+    c.fill(Rect(l, top + 114., width, 1.), LINE, 0.);
+    let counts = [m.proxies.len(), m.accounts.len(), m.units.len()];
+    let mut x = l;
+    for (i, name) in [(2, "实例代理"), (1, "账号代理"), (0, "内核与节点")] {
+        let w = if i == 0 { 72. } else { 58. };
+        workspace::tab(
+            c,
+            Rect(x, top + 69., w, 46.),
+            name,
+            ui.tab == i,
+            ("proxyTab", i),
+        );
+        x += w + 28.;
+    }
+    let search = Rect(end - 250., top + 74., 250., 35.);
+    c.fill(search, PAPER, 8.);
+    c.outline(search, LINE, 8.);
+    c.hit(search, ("proxySearch", 0));
+    c.glyph("search", search.0 + 10., search.1 + 10., 16., SUB);
+    c.t(
+        search.0 + 34.,
+        search.1 + 4.,
+        180.,
+        if ui.filter.is_empty() {
+            ["搜索节点", "搜索账号", "搜索实例"][ui.tab]
+        } else {
+            &ui.filter
+        },
+        13,
+        SUB,
+        false,
+    );
+    if !ui.filter.is_empty() {
+        c.tile(
+            Rect(end - 31., search.1 + 3., 28., 28.),
+            "close",
+            ("proxyResetSearch", 0),
+            false,
+        );
+    }
+    let y = top + 139.;
+    c.panel(Rect(l, y, width, 86.));
+    c.fill(Rect(l + 18., y + 20., 42., 42.), PALES[0], 11.);
+    c.glyph("globe", l + 28., y + 30., 22., TONES[0]);
     c.t(l + 76., y + 14., 184., "Mihomo  1.19.33", 16, INK, true);
     let (label, fg, bg) = if ready {
         ("已找到内核", GREEN, PALES[0])
@@ -74,10 +112,14 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
         ("未安装", AMBER, PALES[2])
     };
     c.badge(Rect(l + 231., y + 16., 81., 23.), label, fg, bg);
+    let description_text = format!(
+        "{} 个节点  ·  Windows x64  ·  使用时校验内核和节点",
+        m.proxies.len()
+    );
     let info = if !ui.status.is_empty() {
         &ui.status
     } else if ready {
-        "使用时校验内核和节点。代理不可用时，该请求会失败。"
+        &description_text
     } else {
         "先安装内核，再使用代理。也可以导入官方 Windows x64 v1 压缩包。"
     };
@@ -90,7 +132,15 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
         if ui.busy() { BLUE } else { SUB },
         false,
     );
-    if !ui.busy() {
+    if ui.tab != 0 {
+        c.action(
+            Rect(end - 145., y + 25., 126., 35.),
+            "settings",
+            "管理内核",
+            ("proxyTab", 0),
+            false,
+        );
+    } else if !ui.busy() {
         c.button(
             Rect(end - 275., y + 23., 126., 36.),
             "本地 ZIP 安装",
@@ -109,50 +159,28 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
         );
     }
 
-    let y = top + 174.;
-    let counts = [m.proxies.len(), m.accounts.len(), m.units.len()];
-    for (i, title) in ["节点库", "账号代理", "实例代理"].iter().enumerate() {
-        let r = Rect(l + i as f32 * 133., y, 126., 36.);
-        let active = ui.tab == i;
-        c.hit(r, ("proxyTab", i));
-        if active || c.over(r) {
-            c.fill(r, if active { LIGHT } else { PAPER }, 9.);
-        }
-        c.center(
-            r,
-            &format!("{title}  {}", counts[i]),
-            14,
-            if active { BLUE } else { SUB },
-            active,
-        );
-    }
-    if !ui.filter.is_empty() {
-        c.right(end - 493., y + 5., 274., &ui.filter, 13, INK, false);
-        c.button(
-            Rect(end - 204., y, 92., 35.),
-            "清除筛选",
-            ("proxyResetSearch", 0),
-            0,
-        );
-    }
-    c.action(
-        Rect(end - 102., y, 102., 35.),
-        "sort",
-        "搜索",
-        ("proxySearch", 0),
-        false,
+    let y = top + 245.;
+    c.t(
+        l,
+        y,
+        92.,
+        ["代理节点", "账号分配", "实例分配"][ui.tab],
+        16,
+        INK,
+        true,
     );
     let (heads, note) = match ui.tab {
         1 => (["账号","生效方式","管理器使用的节点"], "授权、刷新、验证、唤醒和测智优先使用账号代理，其次跟随绑定实例，最后使用默认网络。"),
-        2 => (["实例","运行状态","下次启动使用的节点"], "实例代理随实例保留。运行中可预设下次启动的节点，当前窗口继续使用原网络。"),
+        2 => (["实例","运行状态","当前网络"], "实例代理随实例保留。运行中可预设下次启动的节点，当前窗口继续使用原网络。"),
         _ => (["节点名称","分配与选路","最近检测结果"], "自动选路可避免 Clash TUN 重复代理。点击「检测出口」会通过该节点访问 api.ipify.org，不发送账号资料。"),
     };
-    c.t(l + 3., y + 45., width - 6., note, 13, SUB, false);
-    let y = y + 83.;
+    c.t(l + 82., y + 1., width - 82., note, 12, SUB, false);
+    let y = y + 48.;
     let x1 = l + 22.;
-    let x2 = l + width * 0.34;
-    let x3 = l + width * 0.53;
-    let row = 61.;
+    let x2 = l + width * if ui.tab == 2 { 0.24 } else { 0.34 };
+    let x3 = l + width * if ui.tab == 2 { 0.40 } else { 0.53 };
+    let x4 = l + width * 0.62;
+    let row = if ui.tab == 2 { 78. } else { 61. };
     let mut usage = HashMap::new();
     if ui.tab == 0 {
         for id in m.accounts.iter().filter_map(|a| a.proxy) {
@@ -188,7 +216,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
     };
     c.panel(Rect(l, y, width, h));
     if ids.is_empty() {
-        c.glyph("globe", WIDTH / 2. - 15., y + 38., 30., BLUE);
+        c.glyph("globe", l + width / 2. - 15., y + 38., 30., BLUE);
         let message = match ui.tab {
             _ if !ui.filter.is_empty() => "没有匹配的结果",
             1 => "请先在账号库中添加账号",
@@ -203,12 +231,16 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
             _ => ("选择 YAML", ("proxyFile", 0)),
         };
         c.button(
-            Rect(WIDTH / 2. - 67., y + 133., 134., 36.),
+            Rect(l + width / 2. - 67., y + 133., 134., 36.),
             title,
             action,
             1,
         );
     } else {
+        c.fill(Rect(l + 1., y + 1., width - 2., 47.), BG, 11.);
+        if ui.tab == 2 {
+            c.t(x4, y + 12., 144., "下次启动", 13, SUB, true);
+        }
         for (x, title) in [x1, x2, x3].into_iter().zip(heads) {
             c.t(x, y + 12., 165., title, 13, SUB, true);
         }
@@ -219,7 +251,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
                 continue;
             }
             c.fill(Rect(l + 16., yy, width - 32., 1.), LINE, 0.);
-            let label_y = yy + 17.;
+            let label_y = yy + (row - 27.) / 2.;
             let text_width = x2 - x1 - 18.;
             if ui.tab == 0 {
                 let node = &m.proxies[k];
@@ -298,7 +330,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
                     (Target::Account(k), "accountProxy")
                 } else {
                     let u = &m.units[k];
-                    mark(c, x1, yy + 18., u.number, 25.);
+                    workspace::number(c, Rect(x1, yy + 24., 30., 30.), u.number);
                     c.t(
                         x1 + 36.,
                         label_y,
@@ -311,21 +343,51 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel) -> f32 
                     (Target::Unit(k), "proxy")
                 };
                 let (via, id) = description(m, target);
-                c.t(x2, label_y, x3 - x2 - 10., &via, 13, SUB, false);
-                c.t(
-                    x3,
-                    label_y,
-                    end - x3 - 144.,
-                    id.map_or("默认网络", |id| m.proxy_name(id)),
-                    14,
-                    if id.is_some() { BLUE } else { SUB },
-                    true,
-                );
-                c.button(
-                    Rect(end - 123., yy + 14., 104., 33.),
+                if ui.tab == 2 {
+                    let unit = &m.units[k];
+                    let running = unit.profile.last_pid.is_some();
+                    let color = if running { GREEN } else { SUB };
+                    c.dot(x2 + 3., yy + row / 2., 3., color);
+                    c.t(x2 + 12., label_y, x3 - x2 - 14., &via, 12, color, true);
+                    let current = if running {
+                        unit.proxy.map_or("默认网络", |v| m.proxy_name(v))
+                    } else {
+                        "—"
+                    };
+                    c.t(x3, label_y, x4 - x3 - 14., current, 14, INK, false);
+                    let pending = unit.pending_proxy.is_some();
+                    let next = if running && !pending {
+                        "保持当前网络"
+                    } else {
+                        id.map_or("默认网络", |v| m.proxy_name(v))
+                    };
+                    c.t(
+                        x4,
+                        label_y,
+                        end - x4 - 145.,
+                        next,
+                        13,
+                        if pending { BLUE } else { SUB },
+                        pending,
+                    );
+                } else {
+                    c.t(x2, label_y, x3 - x2 - 10., &via, 13, SUB, false);
+                    c.t(
+                        x3,
+                        label_y,
+                        end - x3 - 144.,
+                        id.map_or("默认网络", |v| m.proxy_name(v)),
+                        14,
+                        if id.is_some() { BLUE } else { SUB },
+                        true,
+                    );
+                }
+                c.action(
+                    Rect(end - 133., yy + (row - 35.) / 2., 112., 35.),
+                    "globe",
                     "设置代理",
                     (key, k),
-                    0,
+                    false,
                 );
             }
         }

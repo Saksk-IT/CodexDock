@@ -5,10 +5,11 @@ struct RecoveryBoard: View {
     let items: [Instance]
     let item: Instance
     var scoped = false
+    var openManual: (() -> Void)?
     @State private var editor: String?
     @State private var showPool = false
     @State private var history = false
-    @State private var roomForDetails = false
+    @State private var viewport = CGSize.zero
     @State private var expanded = [String: Bool]()
     @State private var rules = [String: RecoveryPlan]()
     @State private var loadIssues = [String: String]()
@@ -27,6 +28,37 @@ struct RecoveryBoard: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if !scoped { toolbar }
+            board
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            Text("会话恢复").font(.system(size: 26, weight: .bold)).frame(height: 35)
+                #if LAYOUT_TEST
+                .background(LayoutProbe(name: "restore-title"))
+                #endif
+            Spacer(minLength: 0)
+            if let openManual {
+                Button("手动恢复", action: openManual).buttonStyle(.plain).foregroundStyle(DockInk.blue)
+                    .padding(.trailing, 8).fixedSize()
+            }
+            Button(history ? "收起日志" : "恢复日志", systemImage: "clock.arrow.circlepath") { history.toggle() }
+                .buttonStyle(DockButton()).fixedSize()
+            if checking.isEmpty {
+                Button("检查全部", systemImage: "checkmark") { start(items) }
+                    .buttonStyle(DockButton(kind: .main)).fixedSize()
+                    .help("只检查各实例的会话，不会切换账号或发送消息")
+            } else {
+                ProgressView().controlSize(.small)
+                Text("待检查 \(checking.count)").font(.callout).fixedSize()
+            }
+        }
+    }
+
+    private var board: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -38,13 +70,11 @@ struct RecoveryBoard: View {
                             .id(editor)
                             .disabled(editor != RecoveryPlan.global && workspace.recoveryTasks[editor] != nil)
                     }
-                    header.padding(.top, 6)
+                    header.padding(.top, scoped ? 6 : 16)
                     if history { RecoveryHistory(workspace: workspace, items: items) }
                     list(proxy)
                 }.padding(.trailing, 3).padding(.bottom, 8)
-            }.onGeometryChange(for: Bool.self) { geometry in
-                geometry.size.width >= 620 && geometry.size.height >= 590
-            } action: { roomForDetails = $0 }
+            }.onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
         }
         .task(id: workspace.recoveryRevision) { load() }
         .onChange(of: items.map(\.id)) {
@@ -88,33 +118,36 @@ struct RecoveryBoard: View {
     private var banner: some View {
         let plan = rules[RecoveryPlan.global]
         let mode = plan?.options.mode.rawValue ?? (loadIssues[RecoveryPlan.global] == nil ? "已关闭" : "待迁移")
-        return HStack(spacing: 11) {
-            Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.medium))
-                .foregroundStyle(Color.accentColor).frame(width: 34, height: 34)
-                .background(Color.accentColor.opacity(0.11), in: Circle())
-            VStack(alignment: .leading, spacing: 4) {
-                Text("全局自动恢复 · \(mode)").font(.headline)
-                HStack(spacing: 9) {
-                    if let plan {
-                        Text("5 小时剩余 ≤ \(plan.short)% 或本周 ≤ \(plan.week)%")
-                    } else {
-                        Text(loadIssues[RecoveryPlan.global] ?? "可单独设置每个实例")
-                    }
-                    Button(showPool ? "收起账号" : "\(workspace.pool.count) 个未绑定账号") {
-                        showPool.toggle()
-                    }.buttonStyle(.link).foregroundStyle(Color.accentColor).fixedSize()
-                }.font(.callout).foregroundStyle(.secondary)
+        return HStack(spacing: 14) {
+            if viewport.width >= 490 {
+                Image(systemName: "arrow.counterclockwise").font(.title2.weight(.medium))
+                    .foregroundStyle(DockInk.blue).frame(width: 42, height: 42)
+                    .background(DockInk.tint, in: RoundedRectangle(cornerRadius: 11))
             }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    Text("全局自动恢复").font(.system(size: 16, weight: .bold)).foregroundStyle(DockInk.text)
+                    Text(mode).font(.caption.bold()).foregroundStyle(DockInk.blue)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(DockInk.tint, in: RoundedRectangle(cornerRadius: 5))
+                }.fixedSize()
+                if let plan {
+                    Text("5 小时剩余 ≤ \(plan.short)% 或本周剩余 ≤ \(plan.week)% 时触发")
+                } else {
+                    Text(loadIssues[RecoveryPlan.global] ?? "每个实例都可以单独设置恢复规则。")
+                }
+            }.font(.system(size: 13)).foregroundStyle(DockInk.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button(editor == RecoveryPlan.global ? "收起设置" : "全局设置") {
+            Button(showPool ? "收起账号" : "\(workspace.pool.count) 个备用账号") { showPool.toggle() }
+                .buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(DockInk.blue).fixedSize()
+            Button(editor == RecoveryPlan.global ? "收起设置" : "全局设置", systemImage: "slider.horizontal.3") {
                 editor = editor == RecoveryPlan.global ? nil : RecoveryPlan.global
-            }.fixedSize()
+            }.buttonStyle(DockButton()).fixedSize()
             #if LAYOUT_TEST
             .background(LayoutProbe(name: "recovery-settings"))
             #endif
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(Color.accentColor.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 18).padding(.vertical, 12).frame(minHeight: 84).dockPanel()
         #if LAYOUT_TEST
         .background(LayoutProbe(name: "recovery-banner"))
         #endif
@@ -150,13 +183,10 @@ struct RecoveryBoard: View {
                 VStack(alignment: .leading, spacing: 3) { heading; summary }
             }
             Spacer(minLength: 0)
-            Button(history ? "收起日志" : (scoped ? "实例日志" : "恢复日志")) { history.toggle() }.fixedSize()
-            if checking.isEmpty && !scoped {
-                Button("检查全部") { start(items) }
-                    .help("只检查各实例的会话，不会切号或发送消息").fixedSize()
-            } else if !checking.isEmpty {
-                ProgressView().controlSize(.small)
-                Text("待检查 \(checking.count)").font(.callout).fixedSize()
+            if scoped {
+                Button(history ? "收起日志" : "实例日志", systemImage: "clock.arrow.circlepath") { history.toggle() }
+                    .buttonStyle(DockButton()).fixedSize()
+                if !checking.isEmpty { ProgressView().controlSize(.small) }
             }
         }
     }
@@ -168,16 +198,17 @@ struct RecoveryBoard: View {
     }
 
     private func list(_ proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             ForEach(items) { row in
                 let id = row.id
                 let scope = RecoveryPlan.scope(id)
                 let rule = rules[scope]
                 let display = workspace.recoveryDisplay(row, rule: rule, unreadable: loadIssues[scope] != nil)
                 let issue = loadIssues[id]
+                // Reserve space for each collapsed instance before expanding a failed batch.
+                let roomForDetails = viewport.width >= 620 && viewport.height >= 390 + CGFloat(items.count) * 70
                 let autoShow = scoped || roomForDetails && display.tone == .failure && items.count <= 4 &&
                     (workspace.recoveryLog[id]?.first?.entries.count ?? 0) <= 3
-                if id != items.first?.id { Divider() }
                 RecoveryInstanceRow(workspace: workspace, item: row, rule: rule, independent: scope == id,
                                     display: issue.map { .init(.attention, "读取失败", $0) } ?? display,
                                     expanded: Binding(get: { expanded[id] ?? autoShow }, set: { expanded[id] = $0 }),
@@ -187,10 +218,9 @@ struct RecoveryBoard: View {
                                         editor = editor == id ? nil : id
                                         if editor != nil { proxy.scrollTo("rules", anchor: .top) }
                                     })
+                    .dockPanel()
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator.opacity(0.6)))
     }
 
     private func load() {

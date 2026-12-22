@@ -1265,6 +1265,17 @@ fn proxy(c: &mut Canvas, m: &Model, ui: &Workbench, y: f32, i: usize) -> f32 {
     ry + 16.
 }
 
+pub(super) fn session_status(status: codexdock_core::sessions::Status) -> (&'static str, u32) {
+    match status {
+        codexdock_core::sessions::Status::Waiting => ("等待交互", AMBER),
+        codexdock_core::sessions::Status::Running => ("执行中", BLUE),
+        codexdock_core::sessions::Status::Done => ("本轮完成", GREEN),
+        codexdock_core::sessions::Status::Stopped => ("已停止", SUB),
+        codexdock_core::sessions::Status::Failed => ("已失败", RED),
+        codexdock_core::sessions::Status::Unknown => ("待核对", SUB),
+    }
+}
+
 pub(super) fn sessions(c: &mut Canvas, m: &Model, ui: &Workbench, top: f32, local: bool) -> f32 {
     let Rect(x, _, w, _) = body(c, ui, top);
     let mut y = top + if local { 0. } else { 13. };
@@ -1323,14 +1334,7 @@ pub(super) fn sessions(c: &mut Canvas, m: &Model, ui: &Workbench, top: f32, loca
         c.t(x + 47., y + 16., 258., &t.title, 13, INK, true);
         c.t(x + 314., y + 16., 177., &t.project, 13, SUB, false);
         c.t(x + 501., y + 16., 140., &u.profile.name, 13, INK, false);
-        let (tag, ink) = match t.status {
-            codexdock_core::sessions::Status::Waiting => ("等待交互", AMBER),
-            codexdock_core::sessions::Status::Running => ("执行中", BLUE),
-            codexdock_core::sessions::Status::Done => ("本轮完成", GREEN),
-            codexdock_core::sessions::Status::Stopped => ("已停止", SUB),
-            codexdock_core::sessions::Status::Failed => ("已失败", RED),
-            codexdock_core::sessions::Status::Unknown => ("待核对", SUB),
-        };
+        let (tag, ink) = session_status(t.status);
         c.t(x + 656., y + 16., 104., tag, 13, ink, true);
         c.t(
             x + 770.,

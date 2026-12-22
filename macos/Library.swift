@@ -592,10 +592,13 @@ struct RoutesView: View {
     @State private var confirming = false
     @State private var running: Set<String> = []
     @State private var results: [String: String] = [:]
-    @State private var manager = false
-    @State private var accountMode = false
+    @State private var manager: NodeManager.Entry?
+    @State private var engine: EngineStatus?
+    @State private var routeTab = 0
+    @State private var compact = false
+    private var accountMode: Bool { routeTab == 1 }
     @State private var nodes: [ProxyNode] = []
-    @State private var routeSheet = false
+    @State private var routeSheet: Instance?
     @State private var client = ""
     @State private var taskRoute = ""
     @State private var customClient = false
@@ -630,9 +633,11 @@ struct RoutesView: View {
     }
 
     private func choose(_ item: Instance, route: String? = nil) {
+        customClient = false
+        customTask = false
         client = route ?? item.options.proxy
         taskRoute = item.options.taskProxy
-        routeSheet = true
+        routeSheet = item
     }
 
     private func networkRow(_ item: Instance, _ title: String, _ kind: String, _ value: String) -> some View {
@@ -709,81 +714,265 @@ struct RoutesView: View {
             nodeError = data == nil
             nodes = data ?? []
         }
-        .sheet(isPresented: $routeSheet) {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("设置代理 · \(item.name)").font(.title2.bold())
-                RouteEditor(title: "客户端", inherit: "跟随系统", address: $client, custom: $customClient)
-                RouteEditor(title: "后台任务", inherit: "跟随客户端", address: $taskRoute, custom: $customTask)
-                Text("客户端在下次启动时使用新设置。当前连接保持不变。").foregroundStyle(DockInk.muted)
-                HStack {
-                    Spacer()
-                    Button("取消") { routeSheet = false }.buttonStyle(DockButton()).keyboardShortcut(.cancelAction)
-                    Button("保存设置") {
-                        guard let current = workspace.active.first(where: { $0.id == item.id }) else { return }
-                        workspace.update(current) {
-                            $0.proxy = client.trimmingCharacters(in: .whitespacesAndNewlines)
-                            $0.taskProxy = taskRoute.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
-                        routeSheet = false
-                    }.buttonStyle(DockButton(kind: .main))
-                        .disabled(
-                            workspace.busy
-                                || (customClient && client.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                || (customTask && taskRoute.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+    }
+
+    private func editRoutes(_ item: Instance) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Text("设置代理 · \(item.name)").font(.title2.bold())
+            RouteEditor(title: "客户端", inherit: "跟随系统", address: $client, custom: $customClient)
+            RouteEditor(title: "后台任务", inherit: "跟随客户端", address: $taskRoute, custom: $customTask)
+            Text("客户端在下次启动时使用新设置。当前连接保持不变。").foregroundStyle(DockInk.muted)
+            HStack {
+                Spacer()
+                Button("取消") { routeSheet = nil }.buttonStyle(DockButton()).keyboardShortcut(.cancelAction)
+                Button("保存设置") {
+                    guard let current = workspace.active.first(where: { $0.id == item.id }) else { return }
+                    workspace.update(current) {
+                        $0.proxy = client.trimmingCharacters(in: .whitespacesAndNewlines)
+                        $0.taskProxy = taskRoute.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    routeSheet = nil
+                }.buttonStyle(DockButton(kind: .main))
+                    .disabled(
+                        workspace.busy
+                            || (customClient && client.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            || (customTask && taskRoute.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }
+        }.padding(26).frame(width: 575)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            Text("代理管理").font(.system(size: 26, weight: .bold)).frame(height: 35)
+                #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "route-title"))
+                #endif
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(nodes) { node in
+                    Button(node.name) { manager = .check(node) }.disabled(engine?.installed != true)
                 }
-            }.padding(26).frame(width: 575)
+                if nodes.isEmpty || engine?.installed != true {
+                    Button(nodes.isEmpty ? "导入节点…" : "安装内核…") { manager = nodes.isEmpty ? .importFile : .settings }
+                }
+            } label: {
+                Label("检测出口", systemImage: "globe")
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(DockInk.text)
+                .padding(.horizontal, 16).frame(height: 35).dockPanel(8)
+            Button("导入 YAML", systemImage: "square.and.arrow.down") { manager = .importFile }
+                .buttonStyle(DockButton(kind: .main))
+        }
+    }
+
+    private var scopes: some View {
+        HStack(spacing: 12) {
+            DockTabs(names: ["实例代理", "账号代理", "内核与节点"], index: $routeTab)
+                #if LAYOUT_TEST
+                    .background(LayoutProbe(name: "route-scope"))
+                    .background(SidebarProbe(key: "route-tabs"))
+                #endif
+            Spacer(minLength: 0)
+            HStack {
+                Image(systemName: "magnifyingglass")
+                TextField(["搜索实例或节点", "搜索账号或节点", "搜索节点或协议"][routeTab], text: $search)
+                    .textFieldStyle(.plain)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("清除搜索")
+                }
+            }.foregroundStyle(DockInk.muted).padding(.horizontal, 12).frame(maxWidth: 250, minHeight: 35)
+                .dockPanel(8)
+        }.overlay(alignment: .bottom) { DockInk.line.frame(height: 1).offset(y: 1) }
+            .onChange(of: routeTab) { search = "" }
+    }
+
+    private var engineCard: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "network").font(.title2).frame(width: 42, height: 42)
+                .foregroundStyle(DockInk.green).background(
+                    DockInk.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    Text("Mihomo").font(.system(size: 16, weight: .bold))
+                    if let engine {
+                        let tint = engine.installed ? DockInk.green : DockInk.muted
+                        Text(engine.installed ? "已安装" : "未安装").font(.caption.bold()).foregroundStyle(tint)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+                Text(
+                    nodeError
+                        ? "无法读取本机节点，请检查内核设置。"
+                        : "\(nodes.count) 个节点  ·  \(engine?.ports.count ?? 0) 个运行中  ·  Apple Silicon"
+                )
+                .foregroundStyle(DockInk.muted)
+            }
+            Spacer(minLength: 0)
+            Button("管理内核", systemImage: "slider.horizontal.3") { manager = .settings }.buttonStyle(DockButton())
+        }.padding(.horizontal, 18).frame(minHeight: 86).dockPanel()
+    }
+
+    private var visibleNodes: [ProxyNode] {
+        nodes.filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+                || $0.kind.localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    private func routeColumns(_ columns: [String]) -> some View {
+        HStack(spacing: 12) {
+            Text(columns[0]).frame(maxWidth: .infinity, alignment: .leading)
+            if !compact { Text(columns[1]).frame(width: 86, alignment: .leading) }
+            Text(columns[2]).frame(maxWidth: .infinity, alignment: .leading)
+            Text(columns[3]).frame(width: compact ? 86 : 120, alignment: .leading)
+            Text("操作").frame(width: 104)
+        }.padding(.horizontal, 18).frame(height: 42).font(.system(size: 12, weight: .semibold))
+            .lineLimit(1).foregroundStyle(DockInk.muted).background(DockInk.rail)
+    }
+
+    private func assignment(_ item: Instance) -> some View {
+        let task = background(item)
+        let running = item.pid != nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    if let index = workspace.active.firstIndex(where: { $0.id == item.id }) {
+                        UnitNumber(number: index + 1, size: 28)
+                    }
+                    Text(item.name).fontWeight(.semibold).truncationMode(.middle).help(item.name)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if !compact && accountMode {
+                    Text(workspace.related(item) == nil ? "未绑定" : "已绑定")
+                        .frame(width: 86, alignment: .leading).foregroundStyle(DockInk.muted)
+                } else if !compact {
+                    HStack(spacing: 6) {
+                        Circle().frame(width: 7, height: 7)
+                        Text(running ? "运行中" : "已停止")
+                    }.frame(width: 86, alignment: .leading).foregroundStyle(running ? DockInk.green : DockInk.muted)
+                }
+                Text(
+                    accountMode
+                        ? workspace.related(item)?.name ?? "—"
+                        : (item.options.proxy.isEmpty ? "默认网络" : item.options.route)
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(task.label).help(task.label).frame(width: compact ? 86 : 120, alignment: .leading).foregroundStyle(
+                    DockInk.muted)
+                Button("设置代理", systemImage: "globe") {
+                    if accountMode { edit(item) } else { choose(item) }
+                }.buttonStyle(DockButton(width: 104))
+            }.lineLimit(1).frame(minHeight: 48)
+            if !accountMode && !item.options.proxy.isEmpty && item.options.proxy != "direct" {
+                route(item, "客户端", "client", item.options.route, item.options.proxy)
+            }
+            if !task.route.isEmpty && task.route != "direct" {
+                route(item, accountMode ? "账号代理" : "后台任务", "task", task.label, task.route)
+            }
+        }.padding(.horizontal, 18).padding(.vertical, 14)
+            #if LAYOUT_TEST
+                .background(LayoutProbe(name: "route-assignment-" + item.id))
+            #endif
+    }
+
+    private var assignments: some View {
+        let isNode = routeTab == 2
+        let rows = routes
+        let matches = visibleNodes
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Text(["实例分配", "账号分配", "代理节点"][routeTab]).font(.system(size: 16, weight: .bold))
+                Text(["桌面版和 CLI 使用实例代理", "账号代理优先用于授权、额度查询和后台任务", "仅监听本机，不修改系统代理"][routeTab])
+                    .font(.callout).foregroundStyle(DockInk.muted)
+            }
+            VStack(spacing: 0) {
+                if isNode {
+                    routeColumns(["节点名称", "协议", "本机端口", "运行状态"])
+                    ForEach(matches) { node in
+                        let port = engine?.ports[node.id]
+                        Divider()
+                        HStack(spacing: 12) {
+                            Text(node.name).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).help(
+                                node.name)
+                            if !compact { Text(node.kind).frame(width: 86, alignment: .leading) }
+                            Text(port.map(String.init) ?? "—").frame(maxWidth: .infinity, alignment: .leading)
+                            Text(port == nil ? "已停止" : "运行中").foregroundStyle(
+                                port == nil ? DockInk.muted : DockInk.green
+                            )
+                            .frame(width: compact ? 86 : 120, alignment: .leading)
+                            Button("检测出口") { manager = .check(node) }.buttonStyle(DockButton(width: 104))
+                                .disabled(engine?.installed != true)
+                        }.padding(.horizontal, 18).lineLimit(1).frame(height: 64)
+                    }
+                } else {
+                    routeColumns(accountMode ? ["账号", "绑定状态", "绑定实例", "后台任务"] : ["实例", "运行状态", "客户端网络", "后台任务"])
+                    ForEach(rows) { item in
+                        Divider()
+                        assignment(item)
+                    }
+                }
+                if isNode ? matches.isEmpty : rows.isEmpty {
+                    Text(!search.isEmpty ? "没有匹配的结果" : ["还没有实例", "还没有账号", "尚未导入节点"][routeTab])
+                        .foregroundStyle(DockInk.muted).frame(maxWidth: .infinity, minHeight: 134)
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 12)).dockPanel()
+            HStack {
+                Label(
+                    ["更改客户端代理后，请重启实例。后台代理在下次执行任务时生效。", "未指定账号代理时，后台任务使用绑定实例的网络。", "节点配置以明文保存在本机，请勿共享数据目录。"][routeTab],
+                    systemImage: "info.circle")
+                Spacer(minLength: 0)
+                if !isNode {
+                    Button("查看节点") { routeTab = 2 }.buttonStyle(.plain).foregroundStyle(DockInk.blue).fixedSize()
+                }
+            }.font(.callout).foregroundStyle(DockInk.muted).padding(14).background(
+                DockInk.rail, in: RoundedRectangle(cornerRadius: 9))
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if unit == nil {
-            HStack {
-                Text("代理管理").font(.system(size: 26, weight: .bold)).frame(height: 35)
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "route-title"))
-                    #endif
-                Spacer()
-                Button("内核与节点…") { manager = true }.buttonStyle(.borderedProminent)
-            }
-            HStack {
-                Picker("代理范围", selection: $accountMode) {
-                    Text("实例").tag(false)
-                    Text("账号").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "route-scope"))
-                    #endif
-                TextField("搜索名称、分组或代理地址", text: $search).textFieldStyle(.roundedBorder)
-            }
-            }
-            if let unit { instanceRoutes(unit) } else {
-            Text(accountMode ? "账号代理用于授权、额度和后台任务，绑定后优先于实例的后台代理。" :
-                 "更改客户端代理后请重启实例。后台代理在下次执行任务时生效。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            List(routes) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: accountMode ? "person.crop.circle" : "rectangle.stack").foregroundStyle(.secondary)
-                        Text(item.name).font(.headline).lineLimit(1)
-                        Spacer()
-                        Button("配置…") { edit(item) }
+        VStack(alignment: .leading, spacing: 20) {
+            if let unit {
+                instanceRoutes(unit)
+            } else {
+                toolbar
+                scopes
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 26) {
+                        engineCard
+                        assignments
+                            #if LAYOUT_TEST
+                            .background(LayoutProbe(name: "route-table-\(routeTab)").id(routeTab))
+                            #endif
                     }
-                    if item.isAccount != true { route(item, "客户端", "client", item.options.route, item.options.proxy) }
-                    let task = background(item)
-                    route(item, accountMode ? "账号代理" : "后台任务", "task", task.label, task.route)
-                }.padding(.vertical, 8)
-            }.listStyle(.inset).scrollContentBackground(.hidden).dockPanel().overlay {
-                if routes.isEmpty { Text(search.isEmpty ? (accountMode ? "还没有账号" : "还没有实例") : "没有匹配的结果").foregroundStyle(.secondary) }
+                }
+                .onGeometryChange(for: Bool.self) {
+                    $0.size.width < 670
+                } action: {
+                    compact = $0
+                }
+                .task(id: manager?.id) {
+                    guard manager == nil else { return }
+                    let status = await Task.detached { try? ProxyEngine.shared.status() }.value
+                    guard !Task.isCancelled else { return }
+                    engine = status
+                    nodes = status?.nodes ?? []
+                    nodeError = status == nil
+                }
             }
+        }.padding(.horizontal, unit == nil ? 32 : 0).padding(.top, unit == nil ? 13 : 0).padding(.bottom, 18)
+            .disabled(workspace.busy)
+            .sheet(item: $routeSheet) { editRoutes($0) }
+            .sheet(item: $manager) { NodeManager(entry: $0) }
+            .confirmationDialog("通过所选节点检测出口 IP？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("检测出口") { check(pending) }
+            } message: {
+                Text("会通过代理访问 api.ipify.org，服务方可看到出口地址。请求不携带账号或登录信息。")
             }
-        }.padding(.horizontal, unit == nil ? 32 : 0).padding(.top,unit == nil ? 13 : 0).padding(.bottom,18).disabled(workspace.busy)
-        .sheet(isPresented: $manager) { NodeManager() }
-        .confirmationDialog("通过所选节点检测出口 IP？", isPresented: $confirming, titleVisibility: .visible) {
-            Button("检测出口") { check(pending) }
-        } message: {
-            Text("会通过代理访问 api.ipify.org，服务方可看到出口地址。请求不携带账号或登录信息。")
-        }
     }
 
     private func route(_ item: Instance, _ title: String, _ scope: String, _ label: String, _ value: String) -> some View {

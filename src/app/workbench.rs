@@ -40,6 +40,7 @@ pub(super) struct TerminalLaunch {
 
 struct TourOrigin {
     page: usize,
+    rules_open: bool,
     scope: Option<String>,
     tab: usize,
     scroll: f32,
@@ -60,6 +61,8 @@ pub struct Workbench {
     pub tour: Option<usize>,
     before_tour: Option<TourOrigin>,
     pub settings_tab: usize,
+    pub rules_open: bool,
+    pub recovery_checked: bool,
     pub recent: Vec<Recent>,
     pub loading: bool,
     pub unreadable: usize,
@@ -251,6 +254,7 @@ impl App {
                     }
                 } else {
                     self.go(origin.page);
+                    self.ui.rules_open = origin.rules_open;
                     self.scope = scope;
                 }
                 self.scroll = origin.scroll;
@@ -260,6 +264,7 @@ impl App {
         if self.ui.before_tour.is_none() {
             self.ui.before_tour = Some(TourOrigin {
                 page: self.page,
+                rules_open: self.ui.rules_open,
                 scope: self
                     .scope
                     .and_then(|i| self.data.units.get(i))

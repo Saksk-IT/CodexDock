@@ -2,6 +2,19 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct NodeManager: View {
+    enum Entry: Identifiable {
+        case settings, importFile, check(ProxyNode)
+
+        var id: String {
+            switch self {
+            case .settings: return "settings"
+            case .importFile: return "import"
+            case .check(let node): return "check-" + node.id
+            }
+        }
+    }
+
+    var entry: Entry = .settings
     @Environment(\.dismiss) private var dismiss
     @State private var state = EngineStatus()
     @State private var working = false
@@ -74,7 +87,19 @@ struct NodeManager: View {
                 .textSelection(.enabled).lineLimit(3).frame(minHeight: 36, alignment: .topLeading)
         }.frame(width: 566, height: 420).padding(22).disabled(working)
         .interactiveDismissDisabled(working)
-        .onAppear { run("node-status") { "" } }
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            switch entry {
+            case .settings:
+                run("node-status") { "" }
+            case .importFile:
+                choose(yaml: true)
+                if !working { run("node-status") { "" } }
+            case .check(let node):
+                run("node-status", onSuccess: { ask("检测出口", node) }) { "" }
+            }
+        }
         .confirmationDialog("从 GitHub 下载 Mihomo v1.19.33？", isPresented: $downloading, titleVisibility: .visible) {
             Button("下载并校验") {
                 run("node-download") {
@@ -121,7 +146,10 @@ struct NodeManager: View {
         }
     }
 
-    private func run(_ kind: String, _ action: @escaping @Sendable () async throws -> String) {
+    private func run(
+        _ kind: String, onSuccess: (() -> Void)? = nil,
+        _ action: @escaping @Sendable () async throws -> String
+    ) {
         guard !working else { return }
         working = true
         let request = UUID(), start = ProcessInfo.processInfo.systemUptime
@@ -135,6 +163,7 @@ struct NodeManager: View {
                 }.value
                 state = next
                 info = message
+                onSuccess?()
                 Journal.shared.add(kind, request: request, elapsed: ProcessInfo.processInfo.systemUptime - start)
             } catch {
                 info = error.localizedDescription

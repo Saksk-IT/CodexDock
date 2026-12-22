@@ -944,6 +944,10 @@ impl App {
             ),
             5 => activity::usage(c, m, &self.ui, top, self.week),
             SETTINGS => workspace::settings(c, m, &self.ui, top, &self.desktop),
+            2 if !self.ui.rules_open && self.scope.is_none() => {
+                automation::board(c, m, top, &self.ui, &self.operations, &self.tasks)
+            }
+            6 => proxy_view::draw(c, m, top, &self.proxy_ui, workspace::body(c, &self.ui, top)),
             _ => c.in_panel(left, width, |c| match self.page {
                 1 => library::draw(
                     c,
@@ -970,7 +974,6 @@ impl App {
                     self.custom_test,
                     &self.tested,
                 ),
-                6 => proxy_view::draw(c, m, top, &self.proxy_ui),
                 _ => top,
             }),
         };

@@ -99,13 +99,23 @@ struct RecoveryInstanceRow: View {
 
     private var identity: some View {
         Button { expanded.toggle() } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(spacing: 8) {
+                if let index = workspace.active.firstIndex(where: { $0.id == id }) {
+                    UnitNumber(number: index + 1, size: 28)
+                }
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.caption.bold()).frame(width: 11).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 7) {
                         Text(item.name).font(.headline).lineLimit(1).help(item.name)
-                        if independent { Text("独立设置").font(.caption).foregroundStyle(.secondary).fixedSize() }
+                        if let rule {
+                            Text(rule.options.mode.rawValue).font(.caption.bold()).foregroundStyle(DockInk.blue)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(DockInk.tint, in: RoundedRectangle(cornerRadius: 5))
+                                .help(independent ? "独立设置" : "跟随全局")
+                        } else if independent {
+                            Text("独立设置").font(.caption).foregroundStyle(.secondary).fixedSize()
+                        }
                     }
                     let name = workspace.related(item)?.name ?? item.email ?? workspace.desktopStatus(item)
                     Text(name).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(name)
@@ -178,6 +188,7 @@ struct RecoveryInstanceRow: View {
 
     private var checkButton: some View {
         Button(checking ? "检查中…" : "检查会话", action: check)
+            .buttonStyle(.plain).foregroundStyle(DockInk.blue)
             .disabled(scanBusy).help("只读取当前会话，不切号也不发送消息")
     }
 

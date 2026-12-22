@@ -150,20 +150,20 @@ struct RecoveryHub: View {
         let choices = workspace.active.filter { !$0.options.archived }
         let item = choices.first { $0.id == workspace.recoveryID } ?? choices.first { $0.hasLogin } ?? choices.first
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("会话恢复").font(.system(size: 26, weight: .bold)).frame(height: 35)
-                    #if LAYOUT_TEST
-                    .background(LayoutProbe(name: "restore-title"))
-                    #endif
-                Spacer()
-                Picker("恢复方式", selection: $automatic) {
-                    Text("自动恢复").tag(true)
-                    Text("手动恢复").tag(false)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            if !automatic || item == nil {
+                HStack {
+                    Text("会话恢复").font(.system(size: 26, weight: .bold)).frame(height: 35)
+                        #if LAYOUT_TEST
+                        .background(LayoutProbe(name: "restore-title"))
+                        #endif
+                    Spacer()
+                    Button("自动恢复", systemImage: "arrow.counterclockwise") { automatic = true }
+                        .buttonStyle(DockButton()).disabled(item == nil)
+                }
             }
             if let item {
                 if automatic {
-                    RecoveryBoard(workspace: workspace, items: choices, item: item)
+                    RecoveryBoard(workspace: workspace, items: choices, item: item, openManual: { automatic = false })
                 } else {
                     HStack(spacing: 10) {
                         Picker("实例", selection: Binding(get: { item.id }, set: { workspace.recoveryID = $0 })) {

@@ -848,6 +848,280 @@ pub(super) fn history(
     end
 }
 
+fn spare_count(m: &Model, rule: &Rule, ops: &Operations, tasks: &Tasks) -> usize {
+    m.candidate_ids(rule)
+        .filter(|&k| !tasks.busy(&m.accounts[k].id))
+        .filter(|&k| !ops.values().any(|op| op.reserves(&m.accounts[k].id)))
+        .count()
+}
+
+/// Read-only summary. Editing rules and dispatching work retain their own confirmation flows.
+pub(super) fn board(
+    c: &mut Canvas,
+    m: &Model,
+    top: f32,
+    ui: &crate::app::workbench::Workbench,
+    ops: &Operations,
+    tasks: &Tasks,
+) -> f32 {
+    let Rect(x, _, w, _) = workspace::body(c, ui, top);
+    let end = x + w;
+    let rule = &m.global;
+    let count = spare_count(m, rule, ops, tasks);
+    c.heading(Rect(x, top + 13., 260., 35.), "会话恢复", 26, INK);
+    c.action(
+        Rect(end - 242., top + 13., 116., 35.),
+        "history",
+        "恢复日志",
+        ("recoveryLog", 0),
+        false,
+    );
+    if ui.loading {
+        c.center(
+            Rect(end - 116., top + 13., 116., 35.),
+            "检查中…",
+            13,
+            SUB,
+            true,
+        );
+    } else {
+        c.action(
+            Rect(end - 116., top + 13., 116., 35.),
+            "refresh",
+            "检查全部",
+            ("checkAllSessions", 0),
+            true,
+        );
+    }
+    let y = top + 72.;
+    c.panel(Rect(x, y, w, 84.));
+    c.fill(Rect(x + 18., y + 21., 42., 42.), LIGHT, 11.);
+    c.glyph("history", x + 29., y + 32., 20., BLUE);
+    c.t(x + 76., y + 13., 110., "全局自动恢复", 16, INK, true);
+    c.badge(Rect(x + 188., y + 16., 92., 22.), rule.mode(), BLUE, LIGHT);
+    let note = if rule.quota_alert || rule.auto_resume {
+        format!(
+            "5 小时剩余 ≤ {}% 或本周剩余 ≤ {}% 时触发",
+            rule.hourly, rule.weekly
+        )
+    } else {
+        "每个实例都可以单独设置恢复规则。".into()
+    };
+    c.t(x + 76., y + 43., w - 386., &note, 13, SUB, false);
+    c.button(
+        Rect(end - 286., y + 24., 132., 35.),
+        &format!("{count} 个备用账号"),
+        ("viewCandidates", 0),
+        4,
+    );
+    c.action(
+        Rect(end - 138., y + 24., 118., 35.),
+        "settings",
+        "全局设置",
+        ("scope", 0),
+        false,
+    );
+    let y = y + 109.;
+    c.t(
+        x,
+        y,
+        170.,
+        &format!("全部实例  ·  {}", m.units.len()),
+        16,
+        INK,
+        true,
+    );
+    let mut recent = vec![Vec::new(); m.units.len()];
+    let mut total = 0;
+    for (j, row) in ui.recent.iter().enumerate() {
+        if let Some(i) = row.owner(m) {
+            recent[i].push(j);
+            total += 1;
+        }
+    }
+    if ui.recovery_checked && !ui.loading {
+        let mut summary = format!("已读取 {total} 条会话");
+        if ui.unreadable > 0 {
+            summary.push_str(&format!("  ·  {} 个实例读取失败", ui.unreadable));
+        }
+        c.right(
+            end - 400.,
+            y,
+            400.,
+            &summary,
+            13,
+            if ui.unreadable > 0 { AMBER } else { SUB },
+            false,
+        );
+    }
+    let mut y = y + 43.;
+    if m.units.is_empty() {
+        c.panel(Rect(x, y, w, 105.));
+        c.center(
+            Rect(x, y, w, 105.),
+            "请先创建实例，再检查可恢复的会话。",
+            14,
+            SUB,
+            false,
+        );
+        y += 105.;
+    }
+    for (i, indices) in recent.iter().enumerate() {
+        let unit = &m.units[i];
+        let rows = indices.len().min(5);
+        let h = 64.
+            + if rows > 0 {
+                36. + 42. * rows as f32
+            } else {
+                0.
+            };
+        if y + h < crate::frame::HEIGHT || y > c.height {
+            y += h + 11.;
+            continue;
+        }
+        let op = ops.get(&unit.profile.id);
+        let available = if unit.custom.is_some() {
+            spare_count(m, m.rule(i), ops, tasks)
+        } else {
+            count
+        };
+        let (status, ink) = readiness(m, i, available, op, tasks);
+        c.panel(Rect(x, y, w, h));
+        workspace::number(c, Rect(x + 18., y + 18., 28., 28.), unit.number);
+        c.t(
+            x + 57.,
+            y + 19.,
+            w * 0.23 - 62.,
+            &unit.profile.name,
+            14,
+            INK,
+            true,
+        );
+        c.badge(
+            Rect(x + w * 0.23, y + 21., 88., 22.),
+            m.rule(i).mode(),
+            BLUE,
+            LIGHT,
+        );
+        c.t(
+            x + w * 0.23 + 105.,
+            y + 19.,
+            132.,
+            if unit.custom.is_some() {
+                "独立规则"
+            } else {
+                "跟随全局"
+            },
+            13,
+            SUB,
+            false,
+        );
+        c.dot(x + w * 0.51, y + 32., 3., ink);
+        c.t(
+            x + w * 0.51 + 11.,
+            y + 19.,
+            w * 0.49 - 205.,
+            status,
+            13,
+            ink,
+            true,
+        );
+        let (name, key) = if op.is_some() {
+            ("查看进度", "progress")
+        } else if m.account(i).is_none() {
+            ("绑定账号", "pick")
+        } else {
+            ("检查会话", "checkSession")
+        };
+        c.button(Rect(end - 188., y + 15., 96., 34.), name, (key, i), 4);
+        c.action(
+            Rect(end - 90., y + 15., 76., 34.),
+            "settings",
+            "设置",
+            ("scope", i + 1),
+            false,
+        );
+        if rows > 0 {
+            let yy = y + 64.;
+            c.fill(Rect(x + 16., yy, w - 32., 1.), LINE, 0.);
+            for (dx, label) in [
+                (18., "项目"),
+                (w * 0.23, "最近会话"),
+                (w * 0.53, "当前状态"),
+                (w * 0.69, "最近更新"),
+            ] {
+                c.t(x + dx, yy + 4., 120., label, 12, SUB, true);
+            }
+            if rows < indices.len() {
+                c.button(
+                    Rect(end - 122., yy + 1., 107., 32.),
+                    &format!("全部 {} 条", indices.len()),
+                    ("detailRecent", i),
+                    4,
+                );
+            }
+            for (n, &j) in indices.iter().take(rows).enumerate() {
+                let t = &ui.recent[j].thread;
+                let yy = yy + 35. + n as f32 * 42.;
+                c.fill(Rect(x + 16., yy, w - 32., 1.), LINE, 0.);
+                c.t(x + 18., yy + 8., w * 0.23 - 32., &t.project, 13, SUB, false);
+                c.t(
+                    x + w * 0.23,
+                    yy + 8.,
+                    w * 0.30 - 16.,
+                    &t.title,
+                    13,
+                    INK,
+                    true,
+                );
+                let (tag, color) = workspace::session_status(t.status);
+                c.t(x + w * 0.53, yy + 8., w * 0.16 - 12., tag, 13, color, true);
+                c.t(
+                    x + w * 0.69,
+                    yy + 8.,
+                    w * 0.31 - 132.,
+                    &date(Some(t.updated)),
+                    12,
+                    SUB,
+                    false,
+                );
+                if unit.profile.last_pid.is_some() {
+                    c.button(
+                        Rect(end - 122., yy + 4., 107., 34.),
+                        "定位窗口",
+                        ("viewThread", j),
+                        4,
+                    );
+                } else {
+                    c.button(
+                        Rect(end - 122., yy + 4., 107., 34.),
+                        "查看实例",
+                        ("detailRecent", i),
+                        4,
+                    );
+                }
+            }
+        }
+        y += h + 11.;
+    }
+    c.t(
+        x,
+        y + 9.,
+        w - 180.,
+        "检查只读取本机会话，不会切换账号或发送消息。",
+        12,
+        SUB,
+        false,
+    );
+    c.button(
+        Rect(end - 140., y + 5., 140., 34.),
+        "全部任务记录  ›",
+        ("nav", crate::app::workbench::TASKS),
+        4,
+    );
+    y + 55.
+}
+
 pub(super) fn draw(
     c: &mut Canvas,
     m: &Model,
@@ -860,28 +1134,34 @@ pub(super) fn draw(
     let inherited: Vec<_> = (0..m.units.len())
         .filter(|&i| m.units[i].custom.is_none())
         .collect();
-    c.t(28., top + 15., 310., "自动恢复会话", 22, INK, true);
-    c.t(
-        28.,
-        top + 44.,
-        528.,
-        "开启后，额度不足时自动切换备用账号，在原会话中继续中断的任务。",
-        13,
-        SUB,
-        false,
+    c.heading(
+        Rect(28., top + 13., 268., 35.),
+        if scope.is_some() {
+            "实例恢复规则"
+        } else {
+            "全局恢复规则"
+        },
+        26,
+        INK,
+    );
+    c.button(
+        Rect(293., top + 13., 128., 35.),
+        "返回会话恢复",
+        ("recoveryBoard", 0),
+        4,
     );
     c.action(
-        Rect(565., top + 23., 113., 35.),
+        Rect(565., top + 13., 113., 35.),
         "list",
         "恢复日志",
         ("recoveryLog", 0),
         false,
     );
-    let r = Rect(694., top + 23., 274., 35.);
+    let r = Rect(694., top + 13., 274., 35.);
     c.hit(r, ("interval", 0));
     c.right(
         r.0,
-        top + 27.,
+        top + 17.,
         r.2 - 26.,
         &refresh_summary(m),
         13,
@@ -895,23 +1175,19 @@ pub(super) fn draw(
     c.glyph(
         "settings",
         950.,
-        top + 32.,
+        top + 22.,
         16.,
         if c.over(r) { BLUE } else { SUB },
     );
     c.action(
-        Rect(982., top + 23., 110., 35.),
+        Rect(982., top + 13., 110., 35.),
         "refresh",
         "刷新额度",
         ("refresh", 0),
         false,
     );
-    let y = top + 84.;
-    let count = m
-        .candidate_ids(rule)
-        .filter(|&k| !tasks.busy(&m.accounts[k].id))
-        .filter(|&k| !operations.values().any(|op| op.reserves(&m.accounts[k].id)))
-        .count();
+    let y = top + 72.;
+    let count = spare_count(m, rule, operations, tasks);
     let left = scopes(c, m, y, scope, inherited.len());
     let left = backups(c, count, left + 16.);
     let right = settings(c, m, scope, y);
@@ -933,12 +1209,7 @@ pub(super) fn local(
     ops: &Operations,
     tasks: &Tasks,
 ) -> f32 {
-    let rule = m.rule(i);
-    let count = m
-        .candidate_ids(rule)
-        .filter(|&k| !tasks.busy(&m.accounts[k].id))
-        .filter(|&k| !ops.values().any(|op| op.reserves(&m.accounts[k].id)))
-        .count();
+    let count = spare_count(m, m.rule(i), ops, tasks);
     c.panel(Rect(28., y, 242., 166.));
     c.t(48., y + 14., 200., "实例恢复规则", 16, INK, true);
     c.t(48., y + 52., 200., &m.units[i].profile.name, 14, SUB, false);

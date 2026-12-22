@@ -12,6 +12,7 @@ struct SidebarProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> TransparentView { TransparentView(frame: .zero) }
     func updateNSView(_ view: TransparentView, context: Context) {
         if key == "activities" { LayoutTest.activitiesRow = view }
+        if key == "route-tabs" { LayoutTest.routeTabs = view }
         if key == "account-skydive" { LayoutTest.accountSkydive = view }
         if key == "toolbar-progress" { LayoutTest.toolbarProgress = view }
         if key == "archived-menu" { LayoutTest.archivedMenu = view }
@@ -46,6 +47,7 @@ enum LayoutTest {
     }
     static var frames = [String: CGRect]()
     static weak var activitiesRow: NSView?
+    static weak var routeTabs: NSView?
     static weak var accountSkydive: NSView?
     static weak var toolbarProgress: NSView?
     static weak var archivedMenu: NSView?
@@ -1143,6 +1145,33 @@ enum LayoutTest {
         print("PASS recovery board, four instances, original receipt, retry scope and old logs")
     }
 
+    static func verifyRouteTabs(_ workspace: Workspace, in window: NSWindow, view: NSView) async throws {
+        guard let tabs = routeTabs, tabs.window === window else { throw LaunchError(message: "代理标签未显示") }
+        let rect = tabs.convert(tabs.bounds, to: nil)
+        for (index, x) in [(1, rect.midX), (2, rect.maxX - 30), (0, rect.minX + 25)] {
+            let table = "route-table-\(index)"
+            frames[table] = nil
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(
+                    with: kind, location: NSPoint(x: x, y: rect.midY), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: index * 2 + (kind == .leftMouseDown ? 1 : 2),
+                    clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0
+                ) else { throw LaunchError(message: "无法构造代理标签点击事件") }
+                NSApp.postEvent(event, atStart: false)
+            }
+            for _ in 0..<25 {
+                if frames[table] != nil { break }
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            guard workspace.selection == "routes", let row = frames[table], row.width > 400 else {
+                throw LaunchError(message: "代理范围切换失败 \(index)")
+            }
+            try capture(view, page: table)
+        }
+        print("PASS native instance, account and engine proxy tabs")
+    }
+
     static func verifyWidths(_ workspace: Workspace, in window: NSWindow, item: Instance) async throws {
         NSApp.activate()
         for (width, height) in [(800, 540), (1032, 668), (1280, 800), (1320, 780)] {
@@ -1189,6 +1218,12 @@ enum LayoutTest {
                 }
                 while let parent = view.superview { view = parent }
                 try capture(view, page: "\(page)-\(width)")
+                if page == "routes" {
+                    guard let row = frames["route-assignment-" + item.id], row.minX >= divider.maxX + 30,
+                          row.maxX <= CGFloat(width) - 30, row.height >= 60 else {
+                        throw LaunchError(message: "默认实例代理行未显示或被截断 \(width)")
+                    }
+                }
                 for name in names {
                     guard let rect = frames[name], rect.width > 10, abs(rect.minX - divider.maxX - 32) <= 2,
                           rect.maxX <= CGFloat(width) - 21 else {
@@ -1200,6 +1235,9 @@ enum LayoutTest {
                             throw LaunchError(message: "\(page) \(width) 标题高度异常 \(rect)")
                         }
                     }
+                }
+                if page == "routes" && width == 1280 {
+                    try await verifyRouteTabs(workspace, in: window, view: view)
                 }
                 if page == "overview" {
                     guard let refresh = frames["overview-refresh"], let create = frames["overview-create"],

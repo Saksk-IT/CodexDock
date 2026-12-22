@@ -43,6 +43,9 @@ impl App {
         let saved = self.data.clone();
         self.draw().unwrap();
         self.click_visible(("nav", 6));
+        assert_eq!(self.proxy_ui.tab, 2);
+        self.click_visible(("proxyInspect", 0));
+        assert_eq!(self.proxy_ui.tab, 0);
         snapshot(self, "proxy-empty");
         self.import_proxies(Catalog::parse(yaml.as_bytes()).unwrap())
             .unwrap();
@@ -496,6 +499,24 @@ impl App {
 
     pub(crate) fn verify_rules(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let has = |a: &App, action: Action| a.canvas.hits.iter().any(|(_, k)| *k == action);
+        for key in ["checkAllSessions", "scope", "recoveryLog", "viewCandidates"] {
+            assert!(has(self, (key, 0)), "missing recovery board action {key}");
+        }
+        self.click_visible(("checkAllSessions", 0));
+        wait(self, |a| !a.ui.loading);
+        self.draw().unwrap();
+        assert!(self.ui.recovery_checked && self.scope.is_none() && self.idle());
+        self.click_visible(("scope", 1));
+        self.draw().unwrap();
+        assert_eq!(self.scope, Some(0));
+        self.click_visible(("recoveryBoard", 0));
+        self.draw().unwrap();
+        assert!(
+            self.ui.recovery_checked && self.scope.is_none() && has(self, ("checkAllSessions", 0))
+        );
+        self.click_visible(("scope", 0));
+        self.draw().unwrap();
+        snapshot(self, "recovery-global-rules");
         for key in [
             "recoveryMode",
             "changeRule",

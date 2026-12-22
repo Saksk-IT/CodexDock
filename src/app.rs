@@ -217,6 +217,7 @@ impl App {
             updater: crate::update::Updater::default(),
             desktop: Default::default(),
         };
+        a.proxy_ui.tab = 2;
         if !cfg!(test) && !a.root.join("tour-complete").is_file() {
             a.show_tour(0)?;
         }
@@ -1029,6 +1030,8 @@ impl App {
     }
     pub fn go(&mut self, page: usize) {
         self.page = page;
+        self.ui.rules_open = false;
+        self.ui.recovery_checked = false;
         self.ui.reset_sessions();
         if page == workbench::SESSIONS {
             self.scope = None;
@@ -1518,6 +1521,10 @@ impl App {
                 self.proxy_ui.mail = Some(form);
                 self.open_proxy(Target::NewAccount);
             }
+            "proxyInspect" => {
+                self.proxy_manager("proxyTab", 0)?;
+                self.toast("请选择要检测的节点。检测时会通过该节点访问 api.ipify.org。");
+            }
             "proxyFile" | "proxyTab" | "proxyDelete" | "proxyPath" | "proxyTest" | "proxyDownload" | "proxyInstall" | "proxySearch" | "proxyResetSearch" => return self.proxy_manager(key, k),
             "recover" => {
                 self.old_profiles = launch::old_profiles(&self.root, &self.data)?;
@@ -1824,7 +1831,18 @@ impl App {
                     &[],
                 )?;
             }
+            "checkAllSessions" if self.page == 2 && self.scope.is_none() && !self.ui.loading => {
+                self.read_sessions();
+                self.ui.recovery_checked = true;
+            }
+            "recoveryBoard" => {
+                self.ui.rules_open = false;
+                self.scope = None;
+                self.scroll = 0.;
+            }
             "scope" => {
+                ensure!(k <= self.data.units.len(), "实例已变化");
+                self.ui.rules_open = true;
                 self.scope = k.checked_sub(1);
                 self.scroll = 0.
             }

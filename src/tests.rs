@@ -764,6 +764,7 @@ fn native_window_and_controls() {
         a.data.accounts[2].access = Access::Reauthorize;
         snapshot(&mut a, "verification-workspace");
         a.act(("nav", 1));
+        a.act(("layout", 0));
         snapshot(&mut a, "verification-cards");
         assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("refreshOne", 0)));
         a.act(("layout", 1));

@@ -466,10 +466,10 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     if let Some(time) = latest.and_then(|t| update_time(t, at)) {
         subtitle.push_str(&format!("    ·    最近更新  {time}"));
     }
-    let actions = end - if sel.is_empty() { 335. } else { 445. };
+    let actions = end - 445.;
     c.t(
         l + 79.,
-        top + 24.,
+        top + 17.,
         actions - l - 310.,
         &subtitle,
         12,
@@ -477,22 +477,30 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         false,
     );
     c.action(
-        Rect(actions - 222., top + 20., 103., 35.),
+        Rect(actions - 222., top + 13., 103., 35.),
         "history",
         "测试记录",
         ("history", 0),
         false,
     );
     c.action(
-        Rect(actions - 111., top + 20., 103., 35.),
+        Rect(actions - 111., top + 13., 103., 35.),
         "lab",
         "批量测智",
         ("libraryTest", 0),
         !sel.is_empty(),
     );
-    if !sel.is_empty() {
+    if sel.is_empty() {
         c.action(
-            Rect(end - 445., top + 20., 103., 35.),
+            Rect(end - 445., top + 13., 103., 35.),
+            "upload",
+            "导入",
+            ("files", 0),
+            false,
+        );
+    } else {
+        c.action(
+            Rect(end - 445., top + 13., 103., 35.),
             "bin",
             "删除所选",
             ("remove", 0),
@@ -500,7 +508,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         )
     }
     c.action(
-        Rect(end - 335., top + 20., 103., 35.),
+        Rect(end - 224., top + 13., 113., 35.),
         "refresh",
         if sel.is_empty() {
             "刷新验证"
@@ -511,14 +519,14 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
         false,
     );
     c.action(
-        Rect(end - 224., top + 20., 113., 35.),
+        Rect(end - 335., top + 13., 103., 35.),
         "export",
-        "导出 JSON",
+        "导出",
         ("backup", 0),
         false,
     );
     c.action(
-        Rect(end - 103., top + 20., 103., 35.),
+        Rect(end - 103., top + 13., 103., 35.),
         "plus",
         "添加账号",
         ("add", 0),
