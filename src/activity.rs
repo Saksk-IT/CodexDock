@@ -2,6 +2,239 @@
 use super::*;
 use std::collections::HashSet;
 
+pub(super) fn compose(
+    c: &mut Canvas,
+    m: &Model,
+    ids: &[usize],
+    d: &crate::app::composer::TaskDraft,
+) {
+    let wake = d.wake();
+    let count = d.selected.len();
+    if d.confirming {
+        let (x, y) = box_head(
+            c,
+            600.,
+            258.,
+            if wake {
+                "确认提前唤醒？"
+            } else {
+                "确认发送测智任务？"
+            },
+        );
+        c.glyph(
+            if wake { "alarm" } else { "lab" },
+            x + 29.,
+            y + 104.,
+            22.,
+            BLUE,
+        );
+        let summary = if wake {
+            format!("将向 {count} 个备用账号各发送一条唤醒请求。发送前会复查额度。")
+        } else {
+            format!(
+                "将向 {count} 个账号各发送一条请求，使用 {} · {}。",
+                d.settings.model, d.settings.effort
+            )
+        };
+        c.t(x + 66., y + 98., 510., &summary, 14, INK, true);
+        c.t(
+            x + 29.,
+            y + 141.,
+            544.,
+            "发送会消耗所选账号的额度。任务进入队列后请勿重复提交。",
+            13,
+            SUB,
+            false,
+        );
+        c.fill(Rect(x + 1., y + 190., 598., 1.), LINE, 0.);
+        c.button(
+            Rect(x + 351., y + 206., 76., 36.),
+            "返回",
+            ("reviseTask", 0),
+            0,
+        );
+        c.button(
+            Rect(x + 438., y + 206., 134., 36.),
+            "确认发送",
+            ("dispatchTask", 0),
+            1,
+        );
+        return;
+    }
+    let (x, y) = box_head(c, 624., 548., "新建任务");
+    let l = x + 27.;
+    c.fill(Rect(l, y + 88., 570., 36.), 0xe3e9f2, 8.);
+    for (i, caption) in ["自定义测智", "鹈鹕测试", "提前唤醒"]
+        .into_iter()
+        .enumerate()
+    {
+        let r = Rect(l + 3. + i as f32 * 188., y + 91., 188., 30.);
+        c.hit(r, ("composeMode", i));
+        if d.mode == i || c.over(r) {
+            c.fill(r, if d.mode == i { PAPER } else { LIGHT }, 6.);
+        }
+        c.center(
+            r,
+            caption,
+            13,
+            if d.mode == i { BLUE } else { SUB },
+            d.mode == i,
+        );
+    }
+    if wake {
+        c.t(l, y + 143., 92., "唤醒提示词", 13, SUB, true);
+        let r = Rect(l + 94., y + 138., 476., 36.);
+        c.hit(r, ("editTask", 0));
+        c.outline(r, if c.over(r) { BLUE } else { LINE }, 8.);
+        c.t(
+            r.0 + 12.,
+            r.1 + 5.,
+            421.,
+            &d.prompt().replace(['\n', '\r'], " "),
+            13,
+            INK,
+            false,
+        );
+        c.glyph("edit", r.0 + 446., r.1 + 10., 16., SUB);
+        c.fill(Rect(l, y + 194., 570., 96.), BG, 8.);
+        c.wrap(Rect(l+14.,y+207.,540.,75.),"仅向 5 小时额度剩余 100% 且重置时间已到或未提供的备用账号发送。周额度用完、普通请求不可用或标记为降智时跳过。发送前会复查额度。",13,SUB);
+    } else {
+        c.t(l, y + 144., 42., "模型", 13, SUB, false);
+        c.t(l + 310., y + 144., 70., "推理强度", 13, SUB, false);
+        for (dx, w, value) in [
+            (48., 240., &d.settings.model),
+            (382., 188., &d.settings.effort),
+        ] {
+            let r = Rect(l + dx, y + 139., w, 36.);
+            c.hit(r, ("editTask", 0));
+            c.outline(r, if c.over(r) { BLUE } else { LINE }, 8.);
+            c.t(r.0 + 12., r.1 + 5., w - 45., value, 13, INK, false);
+            c.glyph("edit", r.0 + w - 27., r.1 + 10., 16., SUB);
+        }
+        c.t(l, y + 191., 180., "测试内容", 13, INK, true);
+        let prompt = Rect(l, y + 221., 570., 68.);
+        c.hit(prompt, ("editTask", 0));
+        c.outline(prompt, if c.over(prompt) { BLUE } else { LINE }, 8.);
+        c.wrap(Rect(l + 12., y + 230., 509., 50.), d.prompt(), 13, INK);
+        c.glyph("edit", l + 543., y + 233., 16., SUB);
+    }
+    let start = d.offset.min(ids.len().saturating_sub(1) / 3 * 3);
+    let y0 = y + 305.;
+    c.t(
+        l,
+        y0,
+        178.,
+        &format!("已选账号   {count} / {}", ids.len()),
+        14,
+        INK,
+        true,
+    );
+    c.button(
+        Rect(l + 180., y0 - 2., 95., 30.),
+        "全选 / 取消",
+        ("taskAll", 0),
+        4,
+    );
+    if start > 0 {
+        c.button(
+            Rect(l + 335., y0 - 2., 69., 29.),
+            "上一页",
+            ("taskPage", start - 3),
+            4,
+        );
+    }
+    if ids.len() > start + 3 {
+        c.button(
+            Rect(l + 412., y0 - 2., 69., 29.),
+            "下一页",
+            ("taskPage", start + 3),
+            4,
+        );
+    }
+    c.button(
+        Rect(l + 483., y0 - 2., 88., 29.),
+        "完整列表",
+        ("fullTask", 0),
+        4,
+    );
+    if ids.is_empty() {
+        c.center(
+            Rect(l, y + 341., 570., 95.),
+            if wake {
+                "暂无已验证的备用账号"
+            } else {
+                "请在账号库中添加并验证账号"
+            },
+            13,
+            SUB,
+            false,
+        );
+    }
+    for (i, &k) in ids.iter().skip(start).take(3).enumerate() {
+        let a = &m.accounts[k];
+        let selected = d.selected.contains(&a.id);
+        let ok = d.enabled(a);
+        let row = Rect(l, y + 338. + i as f32 * 34., 570., 34.);
+        if ok || selected {
+            c.hit(row, ("taskAccount", k));
+            if c.over(row) {
+                c.fill(row, BG, 6.);
+            }
+            check(c, l + 3., row.1 + 8., selected, ("taskAccount", k));
+        }
+        c.t(
+            l + 29.,
+            row.1 + 4.,
+            239.,
+            &m.account_label(k),
+            13,
+            if ok { INK } else { SUB },
+            false,
+        );
+        c.t(
+            l + 277.,
+            row.1 + 4.,
+            135.,
+            m.owner(k)
+                .map_or("备用账号", |j| m.units[j].profile.name.as_str()),
+            12,
+            SUB,
+            false,
+        );
+        let status = if wake {
+            a.wake_blocker().map_or("可唤醒", |v| v.0)
+        } else {
+            "可发送"
+        };
+        c.center(
+            Rect(l + 412., row.1, 158., 34.),
+            status,
+            12,
+            if ok { GREEN } else { 0xaa5110 },
+            false,
+        );
+        c.fill(Rect(l, row.1 + 33., 570., 1.), LINE, 0.);
+    }
+    c.t(
+        l,
+        y + 444.,
+        562.,
+        "每个可用账号各发送一次请求，会消耗额度。打开完整列表会保留勾选并重置草稿。",
+        12,
+        SUB,
+        false,
+    );
+    c.fill(Rect(x + 1., y + 480., 622., 1.), LINE, 0.);
+    c.button(Rect(x + 421., y + 496., 76., 36.), "取消", ("back", 0), 0);
+    let next = Rect(x + 508., y + 496., 92., 36.);
+    if count > 0 {
+        c.button(next, "继续", ("reviewTask", 0), 1);
+    } else {
+        c.fill(next, BG, 8.);
+        c.center(next, "继续", 13, SUB, true);
+    }
+}
+
 fn heading(c: &mut Canvas, top: f32, title: &str, history: &str) {
     c.t(28., top + 23., 280., title, 22, INK, true);
     c.action(

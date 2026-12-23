@@ -901,7 +901,16 @@ impl App {
             workspace::tutorial(c, step, self.ui.collapsed, zoomed);
             return c.finish();
         }
-        let mut visible = self.visible_accounts();
+        let mut visible = if let Some(d) = self
+            .ui
+            .composer
+            .as_ref()
+            .filter(|_| self.popup == Some(Popup::NewTask))
+        {
+            self.visible_accounts_on(d.page())
+        } else {
+            self.visible_accounts()
+        };
         // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
         if matches!(self.page, 1 | 3 | 4) && self.form.is_none() && !self.selected.is_empty() {
@@ -1099,16 +1108,11 @@ impl App {
                         library::filters(c, draft)
                     }
                 }
-                Popup::NewTask => menu(
-                    c,
-                    "新建任务",
-                    vec![
-                        ("账号测智", "taskTest", 0),
-                        ("提前唤醒", "taskWake", 0),
-                        ("查看测智记录", "history", 0),
-                    ],
-                    0,
-                ),
+                Popup::NewTask => {
+                    if let Some(d) = &self.ui.composer {
+                        activity::compose(c, m, &visible, d);
+                    }
+                }
                 Popup::UnitMenu(i) => workspace::unit_menu(c, m, i, &self.ui),
                 Popup::DesktopUpdates => workspace::desktop_updates(c, m, &self.desktop),
                 Popup::BatchSettings => {

@@ -390,6 +390,20 @@ impl Form {
         self.layout(canvas);
         Ok(())
     }
+    pub fn restore_test_settings(&mut self, test: &TestSettings) -> Result<()> {
+        let picker = self
+            .model_picker
+            .ok_or_else(|| anyhow::anyhow!("请先打开测智设置"))?;
+        unsafe {
+            SetWindowTextW(picker, &HSTRING::from(test.model.as_str()))?;
+        }
+        self.effort = TEST_EFFORTS
+            .iter()
+            .find(|(id, _)| *id == test.effort)
+            .ok_or_else(|| anyhow::anyhow!("请选择思考强度"))?
+            .0;
+        Ok(())
+    }
     pub fn model_selected(&mut self, hwnd: HWND) {
         if self.model_picker == Some(hwnd) {
             let index = unsafe { SendMessageW(hwnd, CB_GETCURSEL, WPARAM(0), LPARAM(0)) };

@@ -20,6 +20,7 @@ use std::{
 };
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 mod batches;
+pub(crate) mod composer;
 mod operations;
 mod panels;
 pub(crate) mod workbench;
@@ -1029,9 +1030,12 @@ impl App {
         self.show_test_results() || changed
     }
     pub fn visible_accounts(&self) -> Vec<usize> {
+        self.visible_accounts_on(self.page)
+    }
+    pub(crate) fn visible_accounts_on(&self, page: usize) -> Vec<usize> {
         use codexdock_core::catalog::{Row, Scope};
         let owner = self.data.identity_owners();
-        let scope = match (self.page, self.filter.group) {
+        let scope = match (page, self.filter.group) {
             (3, _) => Scope::Free,
             (4, _) => Scope::All,
             (_, 1) => Scope::Bound,
@@ -1045,7 +1049,7 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(k, a)| {
-                self.page != 1
+                page != 1
                     || (self.filter.matches_tag(a)
                         && self.filter.matches_quality(a)
                         && self.filter.matches_query(&self.data, *k))
@@ -1057,7 +1061,7 @@ impl App {
                     Scope::Free => owner(*k).is_some(),
                     _ => false,
                 };
-                (self.page != 4 || a.active())
+                (page != 4 || a.active())
                     && scope.matches(Row {
                         bound,
                         ready: a.active(),
@@ -1152,7 +1156,7 @@ impl App {
         if self.form.take().is_none()
             || !matches!(
                 self.popup,
-                Some(Popup::TestResults(_) | Popup::Proxy(_) | Popup::RuleEditor)
+                Some(Popup::TestResults(_) | Popup::Proxy(_) | Popup::RuleEditor | Popup::NewTask)
             )
         {
             self.sheet = 0.;
@@ -1179,6 +1183,7 @@ impl App {
                         self.notice.clear();
                     }
                 }
+                Some(Popup::NewTask) => self.ui.composer = None,
                 Some(Popup::RuleEditor) => self.ui.rule_edit = None,
                 Some(Popup::LibraryFilters) => self.ui.library_filters = None,
                 Some(Popup::TestHistory) => self.test_history = None,
@@ -1470,6 +1475,9 @@ impl App {
             }
             return Ok(());
         }
+        if self.popup == Some(Popup::NewTask) {
+            return self.compose_action(key, k);
+        }
         if self.popup == Some(Popup::RuleEditor) {
             return self.edit_rule_dialog(key, k);
         }
@@ -1534,8 +1542,6 @@ impl App {
                 self.ui.settings_tab = k;
                 self.scroll = 0.;
             }
-            "taskTest" => self.go(4),
-            "taskWake" => self.go(3),
             "recordSettings"=>{self.go(workbench::SETTINGS);self.ui.settings_tab=2;}
             "accountTest" | "accountWake" => {
                 let page = if key=="accountTest" {4} else {3};
@@ -1550,7 +1556,10 @@ impl App {
             }
             "taskMenu" => self.popup = Some(Popup::TaskMenu),
             "scanSessions" if self.ui.recovery_checked && !self.ui.loading && self.scope.is_none() && self.page == 2 => self.navigate(workbench::SESSIONS,true),
-            "newTask" => self.popup = Some(Popup::NewTask),
+            "newTask" if self.page==workbench::TASKS => {
+                self.ui.composer=Some(composer::TaskDraft::new()?);
+                self.popup=Some(Popup::NewTask);
+            }
             "taskKinds"=>self.popup=Some(Popup::TaskKinds),
             "sessionUnits"=>self.popup=Some(Popup::SessionUnits(k)),
             "taskKind"|"sessionUnit"=>return self.workbench_action(key,k),
@@ -2150,6 +2159,7 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "draftMessage" => return self.apply_message(v),
             "draftLimit" | "draftPrompt" => return self.edit_rule_field(key, &v),
             "sessionSearch" => {
                 self.ui.session_query = v[0].trim().to_owned();
@@ -2462,24 +2472,7 @@ impl App {
                         Some(form.test_settings()?),
                     )
                 };
-                let label = if wake {
-                    "提前唤醒"
-                } else if custom {
-                    "自定义测试"
-                } else {
-                    PELICAN_LABEL
-                };
-                let kind = if wake { Kind::Wake } else { Kind::Test };
-                ensure!(
-                    !targets.iter().any(|&k| {
-                        let id = &self.data.accounts[k].id;
-                        self.reserved(id)
-                            || self.tasks.contains(kind, id)
-                            || self.tasks.contains(Kind::Login, id)
-                    }),
-                    "所选账号中有正在授权、操作实例或执行同类任务的账号，请核对后再发送"
-                );
-                return self.send_messages(targets, test, label, v[0].clone());
+                return self.queue_messages(targets, test, custom, v[0].clone());
             }
             "tags" => {
                 ensure!(

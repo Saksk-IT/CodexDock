@@ -130,8 +130,8 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         for (page, name) in [
             (0, "list"),
             (1, "gridacct"),
-            (3, "wake"),
-            (4, "compose"),
+            (3, "wake-full"),
+            (4, "compose-full"),
             (5, "week"),
             (6, "netacct"),
             (6, "nodes"),
@@ -212,6 +212,41 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         assert!(a.popup == Some(Popup::NewTask));
         a.dismiss();
         (a.ui.records, a.ui.tests) = saved;
+        a.draw().unwrap();
+        a.click_visible(("newTask", 0));
+        let click_task = |a: &mut App, key| {
+            a.draw().unwrap();
+            a.click_visible(key);
+        };
+        for i in 0..3 {
+            click_task(a, ("taskAccount", i));
+        }
+        shot(a, "compose");
+        click_task(a, ("taskPage", 3));
+        click_task(a, ("taskPage", 0));
+        click_task(a, ("reviewTask", 0));
+        shot(a, "confirmtest");
+        click_task(a, ("reviseTask", 0));
+        click_task(a, ("composeMode", 1));
+        assert_eq!(a.ui.composer.as_ref().unwrap().selected.len(), 3);
+        shot(a, "compose-pelican");
+        let old = a.data.accounts[3..5].to_vec();
+        for acct in &mut a.data.accounts[3..5] {
+            acct.quota=Some(quota_from_protocol(&json!({"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":now()-60},"secondary":{"usedPercent":34,"windowDurationMins":10080,"resetsAt":now()+195000}})).unwrap());
+        }
+        click_task(a, ("composeMode", 2));
+        assert!(a.ui.composer.as_ref().unwrap().selected.is_empty());
+        click_task(a, ("taskAccount", 3));
+        click_task(a, ("taskAccount", 4));
+        shot(a, "wake");
+        click_task(a, ("reviewTask", 0));
+        shot(a, "confirmwake");
+        a.data.accounts[3..5].clone_from_slice(&old);
+        click_task(a, ("reviseTask", 0));
+        click_task(a, ("reviewTask", 0));
+        assert!(!a.ui.composer.as_ref().unwrap().confirming && a.idle());
+        a.act(("back", 0));
+        assert!(a.ui.composer.is_none());
         for (i, label) in [(1, "live"), (2, "fails"), (3, "replies")] {
             a.act(("taskFilter", i));
             shot(a, label);
@@ -1032,6 +1067,28 @@ fn review_desktop_window() {
         press(("taskMenu", 0));
         capture(hwnd, "window-moretask");
         press(("back", 0));
+        press(("newTask", 0));
+        press(("taskAccount", 0));
+        press(("taskAccount", 1));
+        press(("taskAccount", 2));
+        capture(hwnd, "window-compose");
+        press(("editTask", 0));
+        press(("testEffort", 1));
+        press(("submit", 0));
+        APP.with(|cell| {
+            let state = cell.borrow();
+            let a = state.as_ref().unwrap();
+            assert!(
+                a.form.is_none() && a.ui.composer.as_ref().unwrap().settings.effort == "medium"
+            );
+        });
+        press(("reviewTask", 0));
+        capture(hwnd, "window-confirmtest");
+        press(("reviseTask", 0));
+        press(("composeMode", 2));
+        capture(hwnd, "window-wake");
+        press(("back", 0));
+        assert!(APP.with(|cell| cell.borrow().as_ref().unwrap().idle()));
         press(("batchRecord", 0));
         for _ in 0..80 {
             pump();
