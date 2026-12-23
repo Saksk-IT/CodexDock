@@ -173,6 +173,7 @@ pub struct Workbench {
     pub session_unit: Option<String>,
     pub session_query: String,
     pub session_tab: usize,
+    pub session_tools: bool,
     pub session_hidden: bool,
     pub session_oldest: bool,
     pub marked: HashSet<usize>,
@@ -727,6 +728,17 @@ impl App {
                     _ => self.ui.session_query.clear(),
                 }
                 self.ui.marked.clear();
+                self.scroll = 0.;
+            }
+            "sessionTools" if self.page == DETAIL && self.ui.tab == 1 => {
+                self.ui.session_tools = !self.ui.session_tools;
+                if !self.ui.session_tools {
+                    self.ui.session_query.clear();
+                    self.ui.marked.clear();
+                    if self.ui.session_tab != 3 {
+                        self.ui.session_tab = 0;
+                    }
+                }
                 self.scroll = 0.;
             }
             "sessionSort" => {

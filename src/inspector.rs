@@ -1,7 +1,7 @@
 //! Native workbench dialogs. No credential or callback text is drawn here.
 use super::*;
 use crate::app::inspector::{Inspector, Notice as Message, Page};
-pub(super) fn footer(
+pub(crate) fn footer(
     c: &mut Canvas,
     r: Rect,
     cancel: &str,
@@ -44,7 +44,7 @@ pub(super) fn footer(
         c.button(button, label, action, 1);
     }
 }
-pub(super) fn head(c: &mut Canvas, w: f32, h: f32, title: &str) -> Rect {
+pub(crate) fn head(c: &mut Canvas, w: f32, h: f32, title: &str) -> Rect {
     let (x, y) = box_head(c, w, h, title);
     Rect(x, y, w, h)
 }

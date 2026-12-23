@@ -464,7 +464,7 @@ pub(super) fn picker(
     };
     let running = unit.is_some_and(|u| u.profile.last_pid.is_some());
     let pending = unit.is_some_and(|u| u.pending_proxy.is_some());
-    let h = (c.height - 28.).min(if unit.is_some() { 574. } else { 486. });
+    let h = (c.height - 28.).min(if unit.is_some() { 574. } else { 484. });
     let title = unit.map_or_else(
         || "设置账号代理".to_string(),
         |u| format!("设置实例代理 · {}", u.profile.name),
@@ -505,7 +505,7 @@ pub(super) fn picker(
             INK,
             true,
         );
-        y + 242.
+        y + 248.
     } else {
         if let Target::Account(k) = target {
             let (via, id) = description(m, target);
@@ -556,7 +556,7 @@ pub(super) fn picker(
                 .map(|(k, _)| Some(k)),
         )
         .collect::<Vec<_>>();
-    let viewport = (bottom - top - 137.).max(48.);
+    let viewport = (bottom - top - 135.).max(48.);
     let limit = (rows.len() as f32 * 47. - viewport).max(0.);
     *offset = offset.clamp(0., limit);
 
@@ -625,9 +625,9 @@ pub(super) fn picker(
         Some(_) => "指定节点不可用时不会自动直连。只适用于遵循代理设置的程序。".into(),
         None => "只影响账号授权、验证与刷新等请求。指定节点不可用时不会自动直连。".into(),
     };
-    c.fill(Rect(l, bottom - 127., 544., 46.), BG, 8.);
-    c.glyph("info", l + 13., bottom - 112., 16., SUB);
-    c.t(l + 40., bottom - 117., 495., &note, 13, SUB, false);
+    c.fill(Rect(l, bottom - 131., 544., 46.), BG, 8.);
+    c.glyph("info", l + 13., bottom - 116., 16., SUB);
+    c.t(l + 40., bottom - 121., 495., &note, 13, SUB, false);
     if pending {
         c.button(
             Rect(l, bottom - 52., 104., 36.),

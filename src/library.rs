@@ -815,9 +815,14 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
         c,
         x + 15.,
         y + 12.,
-        state.ids.iter().all(|k| state.selected.contains(k)),
+        !state.ids.is_empty() && state.ids.iter().all(|k| state.selected.contains(k)),
         ("all", 0),
     );
+    if state.ids.iter().any(|id| state.selected.contains(id))
+        && state.ids.iter().any(|id| !state.selected.contains(id))
+    {
+        partial(c, x + 15., y + 12.);
+    }
     for (col, text) in [
         (x + 46., "账号与套餐"),
         (owner_x, "绑定实例"),
@@ -934,7 +939,25 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
                 false,
             );
         }
-        if !a.active()
+        if a.access == Access::Reauthorize
+            && state
+                .authorizations
+                .get(&a.id)
+                .and_then(|r| r.label())
+                .is_none()
+        {
+            for left in qs {
+                c.t(left, y + 16., 48., "—", 13, SUB, false);
+            }
+            c.t(status_x, y + 16., 78., "重新授权", 12, BLUE, true);
+            c.hit(Rect(status_x - 3., y + 9., 76., 40.), ("authFull", k));
+            c.tile(
+                Rect(right - 78., y + 15., 30., 29.),
+                "key",
+                ("authFull", k),
+                false,
+            );
+        } else if !a.active()
             || state
                 .authorizations
                 .get(&a.id)
@@ -1123,6 +1146,11 @@ pub(super) fn filters(c: &mut Canvas, d: &crate::app::workbench::FilterDraft) {
     }
 }
 
+fn partial(c: &Canvas, x: f32, y: f32) {
+    c.fill(Rect(x, y, 17., 17.), BLUE | FIXED, 4.);
+    c.line(x + 4., y + 8.5, x + 13., y + 8.5, PAPER | FIXED, 2.);
+}
+
 fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64) -> f32 {
     let (ids, sel, filter, order, cards) = (
         &state.ids,
@@ -1148,7 +1176,7 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64)
         if key == 5 && filter.group != 5 {
             continue;
         }
-        let w = if n > 9 { w + 10. } else { w };
+        let w = w + 7. + 8. * (n.to_string().len() - 1) as f32;
         workspace::tab(
             c,
             Rect(x, fixed + 69., w, 46.),
@@ -1156,7 +1184,7 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64)
             filter.group == key,
             ("filter", key),
         );
-        x += w + 27.;
+        x += w + 19.;
     }
     workspace::search_box(
         c,
@@ -1234,6 +1262,9 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64)
             ids.iter().all(|j| sel.contains(j)),
             ("all", 0),
         );
+        if ids.iter().any(|j| !sel.contains(j)) {
+            partial(c, l + 15., y + 10.);
+        }
         c.t(
             l + 44.,
             y + 6.,

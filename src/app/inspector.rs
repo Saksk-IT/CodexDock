@@ -453,7 +453,10 @@ impl App {
                 }
             }
             (Export, "includeField") if k < 3 => {
-                d.complete_export = false;
+                if d.complete_export {
+                    d.complete_export = false;
+                    d.export = [true; 3];
+                }
                 d.export[k] = !d.export[k];
             }
             (Export, "fullExport") => d.complete_export = !d.complete_export,

@@ -193,8 +193,26 @@ impl Drop for Form {
         }
     }
 }
+// Only the native EDIT controls we own receive this tag. During painting the app
+// may already be borrowed. Read the palette from the control, not the app.
+const EDIT_THEME: isize = 0x43440000;
+pub(crate) unsafe fn edit_brush(wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let style = GetWindowLongPtrW(HWND(lp.0 as _), GWLP_USERDATA);
+    if style & !3 != EDIT_THEME {
+        return None;
+    }
+    let dark = style & 1 != 0;
+    let source = style & 2 != 0;
+    let color = |n| COLORREF(Canvas::palette(dark, n).swap_bytes() >> 8);
+    let dc = HDC(wp.0 as _);
+    let paper = color(if source { 0xf5f7fb } else { PAPER });
+    SetTextColor(dc, color(if source { BLUE } else { INK }));
+    SetBkColor(dc, paper);
+    SetDCBrushColor(dc, paper);
+    Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize))
+}
 impl Form {
-    fn input_font(height: i32) -> HFONT {
+    fn input_font(height: i32, source: bool) -> HFONT {
         unsafe {
             CreateFontW(
                 -height,
@@ -210,7 +228,11 @@ impl Form {
                 0,
                 5,
                 0,
-                w!("Microsoft YaHei UI"),
+                if source {
+                    w!("Consolas")
+                } else {
+                    w!("Microsoft YaHei UI")
+                },
             )
         }
     }
@@ -224,7 +246,7 @@ impl Form {
         items: &[(&str, String)],
     ) -> Result<Self> {
         let font_height = (15. * canvas.scale) as i32;
-        let font = Self::input_font(font_height);
+        let font = Self::input_font(font_height, false);
         let mut f = Self {
             title: title.to_string(),
             key,
@@ -242,7 +264,7 @@ impl Form {
             reply_kind: None,
             unit_confirmation: None,
         };
-        let mut y = if help.is_empty() { 56. } else { 111. };
+        let mut y = if help.is_empty() { 84. } else { 142. };
         if key.0 == "libraryTest" {
             f.other_prompt = crate::upstream::PELICAN.into();
             y += 46.;
@@ -258,7 +280,7 @@ impl Form {
             let h = if key.0 == "resumeSelected" {
                 (value.lines().count() as f32 * 23. + 12.).min(256.)
             } else if read {
-                320.
+                290.
             } else if multi {
                 134.
             } else {
@@ -313,9 +335,9 @@ impl Form {
                 y += h + 41.;
             }
         }
-        f.rect.3 = y + 90.;
+        f.rect.3 = if items.is_empty() { 260. } else { y + 99. };
         if key.0 == "interval" {
-            f.rect.3 = 280.;
+            f.rect.3 = 318.;
         }
         if key.0 == "authorize" {
             f.rect = Rect(0., 0., AUTH_SIZE.0, AUTH_SIZE.1);
@@ -374,7 +396,7 @@ impl Form {
                 .ok_or_else(|| anyhow::anyhow!("缺少默认测智模型"))?;
             SendMessageW(picker, CB_SETCURSEL, WPARAM(default), LPARAM(0));
         }
-        self.rect.3 += 80.;
+        self.rect.3 += 84.;
         self.layout(canvas);
         Ok(())
     }
@@ -416,13 +438,35 @@ impl Form {
         ensure!(len <= 128, "模型名称过长");
         TestSettings::new(&String::from_utf16_lossy(&buf[..len]), self.effort)
     }
+    #[cfg(test)]
+    pub(crate) unsafe fn print_review(&self, dc: HDC, c: &Canvas) {
+        // WM_PRINTCLIENT paints the real EDIT at its origin on our memory DC.
+        for e in &self.fields {
+            let saved = SaveDC(dc);
+            assert!(saved > 0);
+            let x = ((c.left + self.rect.0 + e.rect.0 + 8.) * c.scale) as i32;
+            let y = ((self.rect.1 + e.rect.1 + 5.) * c.scale) as i32;
+            assert!(SetViewportOrgEx(dc, x, y, None).as_bool());
+            let mut r = RECT::default();
+            GetClientRect(e.hwnd, &mut r).unwrap();
+            IntersectClipRect(dc, 0, 0, r.right, r.bottom);
+            SendMessageW(
+                e.hwnd,
+                WM_PRINTCLIENT,
+                WPARAM(dc.0 as usize),
+                LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize),
+            );
+            assert!(RestoreDC(dc, saved).as_bool());
+        }
+    }
     pub fn layout(&mut self, c: &Canvas) {
         self.rect.1 = (c.height - self.rect.3) * 0.5;
+        self.theme_controls(c);
         // A modeless authorization window can move to a monitor with a
         // different scale while its callback EDIT contains unsent input.
-        let height = (15. * c.scale) as i32;
+        let height = ((if self.reply_kind.is_some() { 16. } else { 15. }) * c.scale) as i32;
         if height != self.font_height && !self.fields.is_empty() {
-            let font = Self::input_font(height);
+            let font = Self::input_font(height, self.reply_kind.is_some());
             if !font.is_invalid() {
                 unsafe {
                     for field in &self.fields {
@@ -541,7 +585,8 @@ impl Form {
             self.title = "回复原文".into();
         }
         self.rect = Rect((WIDTH - 794.) / 2., 0., 794., 566.);
-        self.fields[0].rect = Rect(27., 144., 740., 309.);
+        self.fields[0].rect = Rect(74., 158., 690., 282.);
+        self.font_height = 0;
         self.layout(canvas);
     }
     fn draw_reply(&self, c: &mut Canvas, kind: &str) {
@@ -565,10 +610,10 @@ impl Form {
         );
         c.t(x + 64., y + 89., 610., &self.help, 15, INK, true);
         c.badge(Rect(x + w - 76., y + 91., 47., 24.), kind, BLUE, LIGHT);
-        let Rect(l, t, b, a) = self.fields[0].rect;
-        let body = Rect(x + l, y + t, b, a);
-        c.fill(body, PAPER, 9.);
+        let body = Rect(x + 27., y + 144., 740., 309.);
+        c.fill(body, 0xf5f7fb, 9.);
         c.outline(body, LINE, 9.);
+        self.draw_line_numbers(c);
         c.t(x + 27., y + 461., w - 54., &self.error, 13, RED, false);
         c.line(x + 1., y + h - 68., x + w - 1., y + h - 68., LINE, 1.);
         c.button(
@@ -584,27 +629,80 @@ impl Form {
             1,
         );
     }
+    fn draw_line_numbers(&self, c: &mut Canvas) {
+        use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINEINDEX, EM_POSFROMCHAR};
+        let e = &self.fields[0];
+        let y = self.rect.1 + e.rect.1 + 5.;
+        let x = self.rect.0 + 30.;
+        let h = e.rect.3 - 8.;
+        let get = |id, index| unsafe { SendMessageW(e.hwnd, id, WPARAM(index), LPARAM(0)).0 };
+        let first = get(EM_GETFIRSTVISIBLELINE, 0).max(0) as usize;
+        c.clip(Rect(x, y, 48., h));
+        for number in first..first + 64 {
+            let idx = get(EM_LINEINDEX, number);
+            if idx < 0 {
+                break;
+            }
+            let point = get(EM_POSFROMCHAR, idx as usize);
+            if point == -1 {
+                break;
+            }
+            let offset = ((point >> 16) as i16) as f32 / c.scale;
+            if offset >= h {
+                break;
+            }
+            c.center(
+                Rect(x, y + offset - 4., 46., 26.),
+                &(number + 1).to_string(),
+                12,
+                SUB,
+                false,
+            );
+        }
+        c.pop();
+    }
+    pub fn theme_controls(&self, c: &Canvas) {
+        let style = EDIT_THEME | c.dark as isize | ((self.reply_kind.is_some() as isize) << 1);
+        for field in &self.fields {
+            unsafe {
+                if GetWindowLongPtrW(field.hwnd, GWLP_USERDATA) != style {
+                    SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, style);
+                    let _ = InvalidateRect(field.hwnd, None, true);
+                }
+            }
+        }
+    }
     pub fn draw(&self, c: &mut Canvas, _updater: &crate::update::Updater) {
+        self.theme_controls(c);
         if let Some(kind) = self.reply_kind {
             self.draw_reply(c, kind);
             return;
         }
         let Rect(x, y, w, h) = self.rect;
-        c.panel(self.rect);
-        c.t(x + 26., y + 19., w - 90., &self.title, 20, INK, true);
-        c.tile(
-            Rect(x + w - 52., y + 13., 36., 34.),
-            "close",
-            ("back", 0),
-            false,
+        use crate::view::inspector::{footer, head};
+        head(c, w, h, &self.title);
+        let warn = matches!(
+            self.key.0,
+            "forceRestart" | "remove" | "removeUnit" | "proxyDelete" | "redeem"
         );
-        c.wrap(Rect(x + 26., y + 57., w - 52., 51.), &self.help, 14, SUB);
+        if self.fields.is_empty() {
+            c.glyph(
+                if warn { "alert" } else { "info" },
+                x + 26.,
+                y + 93.,
+                24.,
+                if warn { RED } else { BLUE },
+            );
+            c.wrap(Rect(x + 66., y + 91., w - 94., 66.), &self.help, 14, INK);
+        } else {
+            c.wrap(Rect(x + 26., y + 82., w - 52., 55.), &self.help, 13, SUB);
+        }
         if self.key.0 == "libraryTest" {
             for (mode, dx, icon, label) in [
                 (1, 0., "pen", "自定义提示词"),
                 (0, 270., "lab", PELICAN_LABEL),
             ] {
-                let r = Rect(x + 26. + dx, y + 106., 262., 36.);
+                let r = Rect(x + 26. + dx, y + 138., 262., 36.);
                 let selected = self.key.1 == mode;
                 let ink = if selected { BLUE } else { INK };
                 c.hit(r, ("testMode", mode));
@@ -619,8 +717,8 @@ impl Form {
         }
         for e in &self.fields {
             let r = e.rect;
-            c.t(x + r.0, y + r.1 - 29., r.2, &e.label, 13, INK, true);
-            c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xc8d4e4, 7.);
+            c.t(x + r.0, y + r.1 - 29., r.2, &e.label, 14, INK, false);
+            c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xcbd9ff, 8.);
         }
         if self.model_picker.is_some() {
             let top = y + h - 140.;
@@ -651,24 +749,14 @@ impl Form {
                 c.center(r, label, 13, if selected { BLUE } else { SUB }, selected);
             }
         }
-        c.t(x + 26., y + h - 84., w - 52., &self.error, 13, RED, false);
-        if self.key.0 != "view" {
-            c.button(
-                Rect(x + w - 270., y + h - 56., 88., 36.),
-                "取消",
-                ("back", 0),
-                0,
-            )
-        }
-        c.button(
-            Rect(x + w - 170., y + h - 56., 144., 36.),
+        c.t(x + 26., y + h - 97., w - 52., &self.error, 13, RED, false);
+        footer(
+            c,
+            self.rect,
+            if self.key.0 == "view" { "" } else { "取消" },
             &self.submit,
             ("submit", 0),
-            if self.key.0.starts_with("remove") {
-                2
-            } else {
-                1
-            },
+            warn,
         );
     }
 }

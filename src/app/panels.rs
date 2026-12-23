@@ -401,6 +401,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         );
         return LRESULT(0);
     }
+    if matches!(msg, WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC) {
+        if let Some(result) = crate::forms::edit_brush(wp, lp) {
+            return result;
+        }
+    }
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
     }

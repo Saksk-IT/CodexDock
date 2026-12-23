@@ -684,6 +684,9 @@ fn native_window_and_controls() {
         a.act(("fullExport", 0));
         assert!(a.inspector.complete_export);
         snapshot(&mut a, "backup");
+        a.act(("includeField", 1));
+        assert!(!a.inspector.complete_export);
+        assert_eq!(a.inspector.export, [true, false, true]);
         a.dismiss();
         a.act(("nav", 0));
         a.act(("pick", 0));
@@ -986,8 +989,8 @@ fn native_window_and_controls() {
         assert!(Store::open(&t.0).unwrap().read().unwrap().units[0]
             .restore_from
             .is_none());
-        a.act(("editUnit", 0));
-        a.act(("submit", 0));
+        a.act(("unitSheet", 0));
+        a.act(("applyUnit", 0));
         assert!(a.form.is_none());
         // Exercise real non-client layout and command dispatch on the hidden test HWND.
         SetWindowPos(hwnd, None, 60, 60, 1120, 768, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();

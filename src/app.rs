@@ -1119,6 +1119,7 @@ impl App {
         self.ui.refresh_batch = None;
         self.ui.recovery_checked = false;
         self.ui.session_tab = 0;
+        self.ui.session_tools = false;
         self.ui.session_unit = None;
         self.ui.session_query.clear();
         if !retain_scan {
@@ -1613,8 +1614,12 @@ impl App {
                 } else {
                     ensure!(a.can_wake() && self.data.identity_owner(k).is_none(),"请先核对账号绑定和可用额度");
                 }
-                self.go(page);
-                self.selected.insert(k);
+                let mut draft=composer::TaskDraft::new()?;
+                draft.mode=if page==3 {2} else {0};
+                draft.selected.insert(a.id.clone());
+                draft.offset=self.visible_accounts_on(page).iter().position(|&idx|idx==k).unwrap_or(0)/3*3;
+                self.ui.composer=Some(draft);
+                self.popup=Some(Popup::NewTask);
             }
             "taskMenu" => self.popup = Some(Popup::TaskMenu),
             "clearArchive"|"applyClear"|"queuedWake"|"queuedTest"|"failedRefresh"=>return self.task_dialog(key,k),
@@ -1627,7 +1632,7 @@ impl App {
             "sessionUnits"=>self.popup=Some(Popup::SessionUnits(k)),
             "taskKind"|"sessionUnit"=>return self.workbench_action(key,k),
             "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"clearTaskFilters"|"taskFilter"|"searchTasks"|
-            "closeToTray"|"sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
+            "closeToTray"|"sessionTools"|"sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
             "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"dialogue"|"viewThread"|"record"|
             "expandTask"|"batchChild"|"batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
             "showAuth" => {
@@ -1755,18 +1760,6 @@ impl App {
                 "删除实例",
                 &[],
             )?,
-            "new" | "editUnit" => {
-                let u = if key == "new" {
-                    None
-                } else {
-                    self.data.units.get(k)
-                };
-                self.form((key,k),if u.is_none(){"新建实例"}else{"编辑实例"},"每个实例保留自己的配置、项目和会话。项目目录留空时使用独立工作区。","保存实例",&[
-                    ("实例名称",u.map(|u|u.profile.name.clone()).unwrap_or_default()),
-                    ("项目目录（可选，填写完整路径）",u.and_then(|u|u.profile.working_dir.clone()).unwrap_or_default()),
-                    ("启动方式（App 桌面版 / CLI 命令行）",if u.is_some_and(|u|u.profile.launch_mode==InstanceLaunchMode::Cli){"CLI"}else{"App"}.into())
-                ])?;
-            }
             "select" => {
                 if !self.selected.remove(&k) {
                     self.selected.insert(k);
@@ -1815,28 +1808,6 @@ impl App {
                 self.cards_view = k == 0;
                 self.scroll = 0.
             }
-            "tags" => {
-                let tags = self
-                    .data
-                    .accounts
-                    .iter()
-                    .flat_map(|a| a.contact.tags.iter().cloned())
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>();
-                let choices = if tags.is_empty() {
-                    "尚未设置标签，可在编辑账号中添加。".to_owned()
-                } else {
-                    tags.join("、")
-                };
-                self.form(
-                    ("tags", 0),
-                    "按标签筛选",
-                    &choices,
-                    "应用筛选",
-                    &[("标签名称（留空清除标签筛选）", self.filter.tag.clone())],
-                )?;
-            }
             "refresh" => {
                 let ids = if self.page == 0 {
                     self.data
@@ -1875,24 +1846,6 @@ impl App {
                 }
             }
             "login" => self.start_login(k, false)?,
-            "edit" => {
-                let a = &self.data.accounts[k].contact;
-                self.form(
-                    ("edit", k),
-                    "编辑账号",
-                    &a.email.clone(),
-                    "保存修改",
-                    &[
-                        ("显示名", a.alias.clone()),
-                        (
-                            "账号标签（逗号分隔，降智标签会排除自动候选）",
-                            a.tags.join("，"),
-                        ),
-                        ("订阅有效期（YYYY-MM-DD，手动记录）", a.until.clone()),
-                        ("备注", a.note.clone()),
-                    ],
-                )?
-            }
             "flag" => {
                 self.toggle_low_quality(k)?;
             }
@@ -2207,15 +2160,6 @@ impl App {
             "assign" => {
                 let i = k / 100000;
                 self.begin(i, k % 100000, self.data.units[i].profile.last_pid.is_some())?
-            }
-            "edit" => {
-                let mut contact = self.data.accounts[k].contact.clone();
-                contact.alias = v[0].clone();
-                contact.tags = v[1].split([',', '，']).map(String::from).collect();
-                contact.until = v[2].clone();
-                contact.note = v[3].clone();
-                contact.clean()?;
-                self.data.accounts[k].edit_contact(contact);
             }
             "remove" => {
                 self.check_removal()?;

@@ -982,7 +982,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
             Rect(
                 x + [0., 70., 154., 238.][j],
                 top + 69.,
-                [43., 56., 56., 56.][j],
+                [64., 80., 80., 80.][j],
                 46.,
             ),
             &format!("{label}  {}", counts[j]),
@@ -1718,13 +1718,31 @@ fn filter_box(c: &mut Canvas, x: f32, top: f32, label: &str, action: Action) {
 pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, scroll: f32) {
     use crate::app::workbench::TASK_KINDS;
     let Rect(l, _, w, _) = body(c, ui, 0.);
-    let x = l + w - if p == Popup::TaskKinds { 435. } else { 444. };
+    if p == Popup::TaskKinds {
+        let icons = [
+            "", "lab", "alarm", "refresh", "history", "key", "focus", "more",
+        ];
+        let options = TASK_KINDS
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                (
+                    if n == ui.task_kind { "check" } else { icons[n] },
+                    *name,
+                    ("taskKind", n),
+                )
+            })
+            .collect::<Vec<_>>();
+        let anchor = Rect(l + w - 422., crate::frame::HEIGHT + 73. - scroll, 184., 35.);
+        drop_menu(c, Some(anchor), &options);
+        return;
+    }
+    let x = l + w - 444.;
     let y = (crate::frame::HEIGHT + 114. - scroll).max(42.);
-    let (key, start, total) = if let Popup::SessionUnits(page) = p {
-        ("sessionUnit", page, m.units.len() + 1)
-    } else {
-        ("taskKind", 0, TASK_KINDS.len())
+    let Popup::SessionUnits(start) = p else {
+        return;
     };
+    let total = m.units.len() + 1;
     let range = start..(start + 9).min(total);
     let pages = total > 9;
     let h = range.len() as f32 * 36. + 12. + if pages { 38. } else { 0. };
@@ -1744,9 +1762,7 @@ pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, s
     }
     c.panel(r);
     for (j, i) in range.enumerate() {
-        let (name, chosen) = if p == Popup::TaskKinds {
-            (TASK_KINDS[i].to_owned(), ui.task_kind == i)
-        } else if i == 0 {
+        let (name, chosen) = if i == 0 {
             ("全部实例".into(), ui.session_unit.is_none())
         } else {
             let u = &m.units[i - 1];
@@ -1756,25 +1772,14 @@ pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, s
             )
         };
         let row = Rect(x + 6., y + 6. + 36. * j as f32, 180., 35.);
-        c.hit(row, (key, i));
+        c.hit(row, ("sessionUnit", i));
         if chosen || c.over(row) {
             c.fill(row, if chosen { LIGHT } else { BG }, 6.);
         }
-        if p == Popup::TaskKinds && i > 0 {
-            c.glyph(
-                [
-                    "check", "lab", "alarm", "refresh", "history", "key", "focus", "more",
-                ][i],
-                x + 16.,
-                row.1 + 10.,
-                15.,
-                SUB,
-            );
-        }
         c.t(
-            x + if p == Popup::TaskKinds { 40. } else { 16. },
+            x + 16.,
             row.1 + 4.,
-            if p == Popup::TaskKinds { 117. } else { 143. },
+            143.,
             &name,
             13,
             if chosen { BLUE } else { INK },
@@ -1815,96 +1820,130 @@ pub(super) fn sessions(
     let right = x + w;
     let mut rows = ui.session_rows(m, scope);
     let local = scope.is_some();
+    let compact = local && !ui.session_tools;
     let top = if local { top - 13. } else { top };
     let y = top + 13.;
+    let hidden = ui.session_hidden;
     if local {
-        c.t(x, y + 5., 190., "最近会话", 16, INK, true);
-        c.button(
-            Rect(right - 436., y, 96., 35.),
-            "会话恢复",
-            ("detailTab", 2),
-            3,
+        c.t(x, y + 5., 100., "最近会话", 16, INK, true);
+        c.tile(
+            Rect(right - if compact { 253. } else { 381. }, y, 35., 35.),
+            if compact { "more" } else { "close" },
+            ("sessionTools", 0),
+            false,
         );
     } else {
         title(c, x, top, w - 485., "会话总览");
     }
-    let hidden = ui.session_hidden;
-    c.button(
-        Rect(right - 332., y, 87., 35.),
-        if hidden {
-            "显示标题"
-        } else {
-            "隐藏标题"
-        },
-        ("sessionPrivacy", 0),
-        4,
-    );
-    if ui.loading {
-        c.center(Rect(right - 237., y, 93., 35.), "读取中…", 13, SUB, false);
-    } else {
-        c.action(
-            Rect(right - 237., y, 93., 35.),
-            "refresh",
-            "刷新",
-            ("readSessions", 0),
-            false,
-        );
-    }
-    let btn = Rect(right - 135., y, 135., 35.);
-    if hidden || ui.marked.is_empty() || ui.loading {
-        c.fill(btn, LIGHT, 8.);
-        c.center(btn, "恢复所选", 13, SUB, true);
-    } else {
-        c.action(btn, "history", "恢复所选", ("confirmSessions", 0), true);
-    }
-    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
-    let mut left = x;
-    for (j, label) in ["全部", "执行中", "等待交互", "已完成", "其他"]
-        .iter()
-        .enumerate()
-    {
-        let n = rows
+    if compact {
+        let b = Rect(right - 218., y, 218., 35.);
+        c.fill(b, LINE, 8.);
+        let done = rows
             .iter()
-            .filter(|(k, _)| ui.recent[*k].thread.status.in_tab(j))
+            .filter(|(k, _)| ui.recent[*k].thread.status.in_tab(3))
             .count();
-        let tw = [56., 73., 88., 73., 66.][j];
-        tab(
-            c,
-            Rect(left, top + 69., tw, 46.),
-            &format!("{label}  {n}"),
-            ui.session_tab == j,
-            ("sessionTab", j),
+        for (i, label, count) in [(0, "全部", rows.len()), (3, "已完成", done)] {
+            let r = Rect(b.0 + if i == 0 { 3. } else { 109. }, y + 3., 106., 29.);
+            let on = ui.session_tab == i;
+            if on || c.over(r) {
+                c.fill(r, PAPER, 6.);
+            }
+            c.hit(r, ("sessionTab", i));
+            c.center(
+                r,
+                &format!("{label}  {count}"),
+                13,
+                if on { BLUE } else { SUB },
+                on,
+            );
+        }
+    } else {
+        c.button(
+            Rect(right - 332., y, 87., 35.),
+            if hidden {
+                "显示标题"
+            } else {
+                "隐藏标题"
+            },
+            ("sessionPrivacy", 0),
+            4,
         );
-        left += tw + 20.;
-    }
-    if !local {
-        let selected = ui
-            .session_unit
-            .as_ref()
-            .and_then(|id| m.units.iter().find(|u| &u.profile.id == id));
-        filter_box(
-            c,
-            right - 444.,
-            top,
-            selected.map_or("全部实例", |u| &u.profile.name),
-            ("sessionUnits", 0),
-        );
-    }
-    search_box(
-        c,
-        Rect(right - 303., top + 74., 303., 35.),
-        &ui.session_query,
-        if hidden {
-            "搜索实例"
+        if ui.loading {
+            c.center(Rect(right - 237., y, 93., 35.), "读取中…", 13, SUB, false);
         } else {
-            "搜索会话标题、项目或实例"
-        },
-        ("sessionSearch", 0),
-        ("clearSession", 0),
-    );
+            c.action(
+                Rect(right - 237., y, 93., 35.),
+                "refresh",
+                "刷新",
+                ("readSessions", 0),
+                false,
+            );
+        }
+        let btn = Rect(right - 135., y, 135., 35.);
+        if hidden || ui.marked.is_empty() || ui.loading {
+            c.fill(btn, LIGHT, 8.);
+            c.center(btn, "恢复所选", 13, SUB, true);
+        } else {
+            c.action(btn, "history", "恢复所选", ("confirmSessions", 0), true);
+        }
+        c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+        let mut left = x;
+        for (j, label) in ["全部", "执行中", "等待交互", "已完成", "其他"]
+            .iter()
+            .enumerate()
+        {
+            let n = rows
+                .iter()
+                .filter(|(k, _)| ui.recent[*k].thread.status.in_tab(j))
+                .count();
+            let tw = [56., 73., 88., 73., 66.][j];
+            tab(
+                c,
+                Rect(left, top + 69., tw, 46.),
+                &format!("{label}  {n}"),
+                ui.session_tab == j,
+                ("sessionTab", j),
+            );
+            left += tw + 20.;
+        }
+        if !local {
+            let selected = ui
+                .session_unit
+                .as_ref()
+                .and_then(|id| m.units.iter().find(|u| &u.profile.id == id));
+            filter_box(
+                c,
+                right - 444.,
+                top,
+                selected.map_or("全部实例", |u| &u.profile.name),
+                ("sessionUnits", 0),
+            );
+        }
+        search_box(
+            c,
+            Rect(right - 303., top + 74., 303., 35.),
+            &ui.session_query,
+            if hidden {
+                "搜索实例"
+            } else {
+                "搜索会话标题、项目或实例"
+            },
+            ("sessionSearch", 0),
+            ("clearSession", 0),
+        );
+    }
     let total = rows.len();
+    let projects = rows
+        .iter()
+        .map(|(k, _)| &ui.recent[*k].thread.project)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
     rows.retain(|(j, _)| ui.recent[*j].thread.status.in_tab(ui.session_tab));
-    let info = if local && ui.unreadable > 0 {
+    let info = if local && ui.loading {
+        "读取中…".to_string()
+    } else if local && !hidden && ui.unreadable == 0 {
+        format!("{projects} 个项目  ·  {total} 条会话")
+    } else if local && ui.unreadable > 0 {
         "无法读取会话，请核对登录和客户端".to_owned()
     } else {
         format!("{total} 条会话")
@@ -1918,16 +1957,25 @@ pub(super) fn sessions(
         SUB,
         false,
     );
-    let mut y = top + if local { 124. } else { 139. };
+    let mut y = top
+        + if compact {
+            69.
+        } else if local {
+            124.
+        } else {
+            139.
+        };
     let project = x + w * if local { 0.357 } else { 0.325 };
     let owner = x + w * 0.537;
     let state = x + w * if local { 0.566 } else { 0.704 };
     let stamp = x + w * if local { 0.745 } else { 0.83 };
-    let ops = right - 78.;
-    c.panel(Rect(x, y, w, 43. + rows.len().max(1) as f32 * 59.));
+    let ops = right - if compact { 110. } else { 78. };
+    let inset = if compact { 24. } else { 53. };
+    let row_h = if compact { 67. } else { 59. };
+    c.panel(Rect(x, y, w, 43. + rows.len().max(1) as f32 * row_h));
     c.fill(Rect(x + 1., y + 1., w - 2., 41.), 0xf5f7fb, 10.);
     c.fill(Rect(x + 1., y + 26., w - 2., 16.), 0xf5f7fb, 0.);
-    if !hidden && !rows.is_empty() {
+    if !compact && !hidden && !rows.is_empty() {
         check(c, x + 17., y + 13., false, ("markSessions", 0));
         if !ui.marked.is_empty() {
             c.fill(Rect(x + 17., y + 13., 17., 17.), BLUE | FIXED, 4.);
@@ -1935,7 +1983,7 @@ pub(super) fn sessions(
         }
     }
     for (dx, label) in [
-        (x + 53., "会话标题"),
+        (x + inset, "会话标题"),
         (project, "项目"),
         (owner, if local { "" } else { "所属实例" }),
         (state, "状态"),
@@ -1967,27 +2015,40 @@ pub(super) fn sessions(
     for (j, i) in rows {
         let u = &m.units[i];
         let t = &ui.recent[j].thread;
-        let r = Rect(x + 1., y, w - 2., 59.);
-        if y + 59. >= crate::frame::HEIGHT && y < c.height {
+        let r = Rect(x + 1., y, w - 2., row_h);
+        if y + row_h >= crate::frame::HEIGHT && y < c.height {
             let selected = ui.marked.contains(&j);
             if selected || c.over(r) {
                 c.fill(r, if selected { 0xf2f6ff } else { BG }, 4.);
             }
             c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
             let running = u.profile.last_pid.is_some();
-            if !hidden && running && t.status.can_resume() && t.turn.is_some() {
+            if compact {
+                if !hidden {
+                    c.hit(r, ("dialogue", j));
+                }
+            } else if !hidden && running && t.status.can_resume() && t.turn.is_some() {
                 c.hit(r, ("markSession", j));
                 check(c, x + 17., y + 21., selected, ("markSession", j));
             } else {
                 c.outline(Rect(x + 17., y + 21., 17., 17.), LINE, 4.);
             }
-            c.glyph("msg", x + 54., y + 22., 15., SUB);
+            let y = y + (row_h - 59.) / 2.;
+            c.glyph("msg", x + inset, y + 22., 15., SUB);
             let label = if hidden {
                 format!("会话 {:02}", j + 1)
             } else {
                 t.title.clone()
             };
-            c.t(x + 80., y + 16., project - x - 94., &label, 13, INK, true);
+            c.t(
+                x + inset + 27.,
+                y + 16.,
+                project - x - inset - 41.,
+                &label,
+                13,
+                INK,
+                true,
+            );
             if !hidden {
                 c.glyph("folder", project, y + 21., 16., SUB);
                 c.t(
@@ -2037,9 +2098,31 @@ pub(super) fn sessions(
                 c.center(Rect(ops, y + 12., 70., 35.), "已隐藏", 12, SUB, false);
             } else {
                 c.button(Rect(ops, y + 12., 70., 35.), "查看", ("dialogue", j), 4);
+                if compact {
+                    c.glyph("right", right - 35., y + 23., 14., SUB);
+                }
             }
         }
-        y += 59.;
+        y += row_h;
+    }
+    if compact {
+        c.glyph("clock", x, y + 30., 15., SUB);
+        c.t(
+            x + 24.,
+            y + 25.,
+            w - 198.,
+            "只显示当前实例的本地会话。点击更多可搜索、隐藏标题或批量恢复。",
+            12,
+            SUB,
+            false,
+        );
+        c.button(
+            Rect(right - 141., y + 20., 141., 34.),
+            "查看恢复进度  ›",
+            ("detailTab", 2),
+            4,
+        );
+        y += 58.;
     }
     y + 8.
 }
@@ -2372,7 +2455,12 @@ pub(super) fn records(
             let count = rows.iter().filter(|r| r.matches(j)).count();
             tab(
                 c,
-                Rect(x + j as f32 * 108., top + 69., 83., 46.),
+                Rect(
+                    x + [0., 70., 154., 224.][j],
+                    top + 69.,
+                    [64., 80., 64., 84.][j],
+                    46.,
+                ),
                 &format!("{name}  {count}"),
                 j == ui.task_filter,
                 ("taskFilter", j),
@@ -2380,14 +2468,14 @@ pub(super) fn records(
         }
         filter_box(
             c,
-            right - 435.,
+            right - 422.,
             top,
             TASK_KINDS[ui.task_kind],
             ("taskKinds", 0),
         );
         search_box(
             c,
-            Rect(right - 295., top + 73., 295., 35.),
+            Rect(right - 282., top + 73., 282., 35.),
             &ui.task_search,
             "搜索账号、实例或任务",
             ("searchTasks", 0),
@@ -3029,11 +3117,17 @@ pub(super) fn settings(
 // Anchor to the actual hit rectangle after scrolling, folding or changing views.
 pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &str, Action)]) {
     let width = 184.;
-    let height = rows.len() as f32 * 37. + 14.;
+    // Keep the catch-all category accessible within the same menu bounds.
+    let step = if rows.first().is_some_and(|r| r.2 .0 == "taskKind") {
+        32.5
+    } else {
+        37.
+    };
+    let height = rows.len() as f32 * step + 14.;
     let Rect(ax, ay, aw, ah) = anchor.unwrap_or(Rect(WIDTH + c.left - 48., 64., 16., 22.));
     let (inset, gap) = match rows.first().map(|x| x.2 .0) {
         Some("unitCli") if ay > 100. => (4., 4.),
-        Some("profileSheet") => (1., if aw <= 40. { 18. } else { 6. }),
+        Some("profileSheet") => (1., if aw <= 40. { 9. } else { 6. }),
         _ => (0., 5.),
     };
     let x = (ax + aw + inset - width).clamp(8. - c.left, WIDTH + c.left - width - 8.);
@@ -3068,18 +3162,19 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
     c.fill(panel, PAPER, 11.);
     c.outline(panel, LINE, 11.);
     for (j, &(icon, label, action)) in rows.iter().enumerate() {
-        let top = y + 7. + j as f32 * 37.;
-        let hit = Rect(x + 5., top, width - 10., 37.);
+        let row_y = y + 7. + j as f32 * step;
+        let top = row_y + (step - 37.) * 0.5;
+        let hit = Rect(x + 5., row_y, width - 10., step);
         c.hit(hit, action);
         c.menu_actions.push(action);
         let warning = matches!(
             action.0,
-            "removeOne" | "archiveUnit" | "stop" | "clearArchive"
+            "removeOne" | "archiveUnit" | "stop" | "clearArchive" | "forceRestart"
         );
         if c.menu_focus
             .map_or_else(|| c.over(hit), |key| key == action)
         {
-            let r = Rect(x + 5., top + 2., width - 10., 33.);
+            let r = Rect(x + 5., row_y + 2., width - 10., step - 4.);
             c.fill(
                 r,
                 if c.pressed == Some(action) {

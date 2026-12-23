@@ -168,7 +168,10 @@ impl Canvas {
         }
     }
     fn themed(&self, c: u32) -> u32 {
-        if !self.dark {
+        Self::palette(self.dark, c)
+    }
+    pub(crate) fn palette(dark: bool, c: u32) -> u32 {
+        if !dark {
             return c;
         }
         match c {

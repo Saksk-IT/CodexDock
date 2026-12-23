@@ -32,13 +32,61 @@ fn expect_color(app: &App, color: [u8; 3]) -> Result<()> {
 }
 
 fn expect_view_color(view: &State, color: [u8; 3]) -> Result<()> {
+    with_frame(view, |info, pixels| {
+        let pos =
+            (info.width * (info.height / 2) + info.width / 2) as usize * info.color_type.samples();
+        pixels[pos..pos + 3] == color
+    })
+}
+
+// The Direct2D test surface does not contain WebView2 child surfaces.
+// Read the two actual frames at the controller's pixel bounds, never the screen.
+impl Renderer {
+    pub(crate) fn print_review(&self, dest: &mut [u8], width: usize) -> Result<()> {
+        let view = &self.0;
+        with_frame(view, |info, pixels| {
+            let Some(r) = view.bounds.get() else {
+                return false;
+            };
+            let n = info.color_type.samples();
+            if !self.presented()
+                || r.left < 0
+                || r.top < 0
+                || n < 3
+                || r.right as usize > width
+                || r.bottom as usize * width * 4 > dest.len()
+                || r.right - r.left != info.width as i32
+                || r.bottom - r.top != info.height as i32
+            {
+                return false;
+            }
+            // Wait for the isolated example document to replace the blank startup frame.
+            if pixels
+                .chunks_exact(n)
+                .filter(|p| p[0].abs_diff(p[2]) > 24)
+                .take(500)
+                .count()
+                < 500
+            {
+                return false;
+            }
+            for (y, row) in pixels.chunks_exact(info.width as usize * n).enumerate() {
+                let off = ((r.top as usize + y) * width + r.left as usize) * 4;
+                for (p, d) in row.chunks_exact(n).zip(dest[off..].as_chunks_mut::<4>().0) {
+                    d.copy_from_slice(&[p[2], p[1], p[0], 255]);
+                }
+            }
+            true
+        })
+    }
+}
+fn with_frame(view: &State, mut accept: impl FnMut(&png::OutputInfo, &[u8]) -> bool) -> Result<()> {
     let start = Instant::now();
-    let mut last = None;
     loop {
         pump();
         assert!(
             start.elapsed().as_secs() < 18,
-            "expected {color:?}, last frame {last:?}"
+            "WebView2 did not present the expected frame within 18 seconds"
         );
         assert!(!view.failed.get(), "WebView2 failed to initialize");
         let Some(controller) = view.controller.get() else {
@@ -79,10 +127,7 @@ fn expect_view_color(view: &State, color: [u8; 3]) -> Result<()> {
             let mut reader = png::Decoder::new(Cursor::new(&data)).read_info()?;
             let mut pixels = vec![0u8; reader.output_buffer_size().unwrap()];
             let info = reader.next_frame(&mut pixels)?;
-            let pos = (info.width * (info.height / 2) + info.width / 2) as usize
-                * info.color_type.samples();
-            last = Some(<[u8; 3]>::try_from(&pixels[pos..pos + 3])?);
-            if last == Some(color) {
+            if accept(&info, &pixels[..info.buffer_size()]) {
                 return Ok(());
             }
         }

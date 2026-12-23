@@ -124,6 +124,15 @@ impl Previews {
     }
 
     #[cfg(test)]
+    pub fn print_review_pair(&self, dest: &mut [u8], width: usize) -> Result<()> {
+        anyhow::ensure!(self.pair.len() == 2, "预期两个预览控件");
+        for (_, renderer) in &self.pair {
+            renderer.print_review(dest, width)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn pair_presented(&self) -> bool {
         self.pair.len() == 2 && self.pair.iter().all(|(_, view)| view.presented())
     }

@@ -294,7 +294,7 @@ mod activity;
 #[path = "automation.rs"]
 mod automation;
 #[path = "inspector.rs"]
-mod inspector;
+pub(crate) mod inspector;
 #[path = "library.rs"]
 mod library;
 #[path = "unit_editor.rs"]
@@ -664,17 +664,6 @@ fn switcher(
 
 #[path = "proxy_view.rs"]
 mod proxy_view;
-fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: usize) {
-    let (x, y) = box_head(c, 454., 91. + items.len() as f32 * 49., title);
-    for (j, (label, key, style)) in items.into_iter().enumerate() {
-        c.button(
-            Rect(x + 24., y + 82. + j as f32 * 49., 406., 39.),
-            label,
-            (key, ix),
-            style,
-        )
-    }
-}
 pub fn progress_size(op: &Operation) -> (f32, f32) {
     (
         580.,
@@ -870,16 +859,13 @@ impl App {
             workspace::tutorial(c, step, self.ui.collapsed, zoomed);
             return c.finish();
         }
-        let mut visible = if let Some(d) = self
+        let mut visible = self.visible_accounts();
+        let draft_accounts = self
             .ui
             .composer
             .as_ref()
             .filter(|_| self.popup == Some(Popup::NewTask))
-        {
-            self.visible_accounts_on(d.page())
-        } else {
-            self.visible_accounts()
-        };
+            .map(|d| self.visible_accounts_on(d.page()));
         // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
         if matches!(self.page, 1 | 3 | 4) && self.form.is_none() && !self.selected.is_empty() {
@@ -943,14 +929,13 @@ impl App {
                 },
             ),
             _ => c.in_panel(left, width, |c| match self.page {
-                3 => activity::wake(c, m, top, &visible, &self.selected),
-                4 => activity::tests(
+                3 | 4 => activity::recipients(
                     c,
                     m,
                     top,
                     &visible,
                     &self.selected,
-                    self.custom_test,
+                    (self.page == 4).then_some(self.custom_test),
                     &self.tested,
                 ),
                 _ => top,
@@ -994,7 +979,7 @@ impl App {
         let anchor = self.popup.and_then(|popup| {
             let key = match popup {
                 Popup::More(k) | Popup::AccountTools(k) => ("more", k),
-                Popup::UnitMenu(i) => (
+                Popup::UnitMenu(i) | Popup::Options(i) => (
                     if self.page == DETAIL {
                         "unitMenu"
                     } else {
@@ -1022,6 +1007,7 @@ impl App {
                 self.popup,
                 Some(
                     Popup::UnitMenu(_)
+                        | Popup::Options(_)
                         | Popup::TaskKinds
                         | Popup::SessionUnits(_)
                         | Popup::More(_)
@@ -1034,8 +1020,8 @@ impl App {
             ) {
                 c.fade(
                     Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
-                    0x182845,
-                    0.37,
+                    0x101c33,
+                    0.32,
                 );
             }
         }
@@ -1139,7 +1125,7 @@ impl App {
                 }
                 Popup::NewTask => {
                     if let Some(d) = &self.ui.composer {
-                        activity::compose(c, m, &visible, d);
+                        activity::compose(c, m, draft_accounts.as_deref().unwrap_or_default(), d);
                     }
                 }
                 Popup::UnitMenu(i) => workspace::unit_menu(
@@ -1326,54 +1312,38 @@ impl App {
                 }
                 Popup::Options(i) => {
                     let u = &m.units[i];
-                    let mut actions = vec![
-                        ("启动 CLI", "unitCli", 0),
-                        ("编辑实例", "unitSheet", 0),
-                        ("实例代理", "proxy", 0),
-                        ("会话恢复", "rule", 0),
+                    let mut items = vec![
+                        ("terminal", "启动 CLI", ("unitCli", i)),
+                        ("pen", "编辑实例", ("unitSheet", i)),
+                        ("globe", "设置代理", ("proxy", i)),
+                        ("history", "会话恢复", ("rule", i)),
+                        (
+                            "swap",
+                            if u.bound().is_some() {
+                                "切换账号"
+                            } else {
+                                "绑定账号"
+                            },
+                            ("pick", i),
+                        ),
                     ];
-                    if self.ui.list && self.page == 0 {
-                        actions.insert(
-                            0,
-                            (
-                                if u.bound().is_some() {
-                                    "切换账号"
-                                } else {
-                                    "选择账号"
-                                },
-                                "pick",
-                                0,
-                            ),
-                        );
-                    }
                     if u.profile.last_pid.is_some() {
-                        actions.push(("重启实例", "restart", 0));
-                        actions.push(("停止实例", "stop", 0))
+                        items.push(("refresh", "重启实例", ("restart", i)));
+                        items.push(("stop", "退出实例", ("stop", i)));
                     }
                     if u.bound().is_some() {
-                        actions.push(("强制关闭并重启", "forceRestart", 2));
-                        actions.push(("解除账号绑定", "release", 0))
+                        items.push(("refresh", "强制关闭并重启", ("forceRestart", i)));
+                        items.push(("unbound", "解除绑定", ("release", i)));
                     }
-                    actions.push(if u.restore_from.is_some() {
-                        ("取消恢复旧数据", "cancelRestore", 0)
+                    items.push(if u.restore_from.is_some() {
+                        ("history", "取消恢复旧数据", ("cancelRestore", i))
                     } else {
-                        ("找回旧实例数据", "recover", 0)
+                        ("history", "找回旧实例数据", ("recover", i))
                     });
-                    actions.push(("归档实例", "archiveUnit", 2));
-                    menu(
-                        c,
-                        &format!(
-                            "实例 {:02}  ·  {}",
-                            u.number,
-                            if u.profile.launch_mode == InstanceLaunchMode::Cli {
-                                "CLI"
-                            } else {
-                                "桌面版"
-                            }
-                        ),
-                        actions,
-                        i,
-                    )
+                    if u.profile.last_pid.is_none() {
+                        items.push(("archive", "归档实例", ("archiveUnit", i)));
+                    }
+                    workspace::drop_menu(c, anchor, &items);
                 }
                 Popup::Recover(i) => {
                     let n = self.old_profiles.len();

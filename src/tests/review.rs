@@ -6,13 +6,37 @@ use crate::launch::threads::Thread;
 use codexdock_core::sessions::Status;
 use uuid::Uuid;
 
+fn lighthouse(i: usize) -> String {
+    let (sky, sea, red, sun) = if i == 0 {
+        ("#ffe9cf", "#284e6b", "#d4523d", 313)
+    } else {
+        ("#daf1f4", "#226582", "#007c74", 122)
+    };
+    format!(
+        r#"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 200' width='100%' height='100%' preserveAspectRatio='xMidYMid slice'><path fill='{sky}' d='M0 0H420V200H0Z'/><circle cx='{sun}' cy='110' r='44' fill='#f5af51'/><path fill='#94c6ca' d='M0 100L76 124 190 90 284 115 420 90V200H0Z'/><path fill='{sea}' d='M0 141Q75 128 190 147T420 140V200H0Z'/><path stroke='#b9dddf' fill='none' stroke-width='2' d='M0 179L182 163 308 179 420 165M211 185L324 190 392 184'/><g transform='translate({} 0)'><path fill='#243a50' d='M-101 153L-39 129 -7 127 73 143 125 150Z M-20 40L0 27 20 40ZM-15 42H15V60H-15Z'/><path fill='#f6a848' d='M-10 45H10V55H-10Z'/><path fill='white' d='M-12 60H12L21 135H-21Z'/><path fill='{red}' d='M-14 75L13 67 15 82 -16 91ZM-18 106L17 96 19 112 -20 122Z'/></g></svg>"#,
+        if i == 0 { 135 } else { 292 }
+    )
+}
+
+// The library design assumes this import order, while unit actions below
+// refer to assigned accounts by their original IDs. Never reorder production data.
+const LIBRARY_ORDER: [usize; 8] = [2, 3, 4, 1, 5, 0, 6, 7];
+fn library_order(a: &mut App) -> Vec<Account> {
+    let original = std::mem::take(&mut a.data.accounts);
+    a.data.accounts = LIBRARY_ORDER.map(|i| original[i].clone()).into();
+    original
+}
 fn scene(a: &mut App) {
     let mut m = crate::view::workspace::tutorial_sample(3);
     m.updates.automatic = false;
+    m.global.quota_alert = true;
+    m.global.parallel = 3;
+    m.global.serial_directory = true;
     for i in 0..3 {
         let pid = m.units[i].profile.last_pid.take();
         m.units[i].profile.bind_account_id = None;
         m.accounts[i].id = new_id();
+        m.accounts[i].contact.group = "研发组".into();
         m.assign(i, Some(i)).unwrap();
         m.units[i].profile.last_pid = pid;
     }
@@ -23,6 +47,24 @@ fn scene(a: &mut App) {
         let mut user = account(3 + i);
         user.contact.email = format!("{name}.studio@example.com");
         user.skydive = m.accounts[i % 3].skydive.clone();
+        if i < 4 {
+            let (five, minutes, week, hours, remaining, sky_minutes) = [
+                (100, 0, 72, 53, 60., 36),
+                (100, 0, 51, 96, 36., 22),
+                (63, 120, 32, 48, 45., 27),
+                (41, 180, 39, 72, 28., 17),
+            ][i];
+            user.contact.group = "备用组".into();
+            user.contact.plan = "Plus".into();
+            let q = user.quota.as_mut().unwrap();
+            q.hourly_percentage = five;
+            q.hourly_reset_time = (minutes != 0).then_some(now() + minutes * 60);
+            q.weekly_percentage = week;
+            q.weekly_reset_time = Some(now() + hours * 3600);
+            let sky = user.skydive.as_mut().unwrap();
+            sky.remaining = remaining;
+            sky.minutes = sky_minutes;
+        }
         if i == 4 {
             user.access = Access::Reauthorize;
             user.quota = None;
@@ -160,7 +202,14 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         for dark in [false, true] {
             a.draw_theme(dark).unwrap();
             let _ = GdiFlush();
-            let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
+            if let Some(f) = &a.form {
+                f.print_review(dc, &a.canvas);
+                let _ = GdiFlush();
+            }
+            let pixels = std::slice::from_raw_parts_mut(data.cast::<u8>(), (w * h * 4) as usize);
+            if key == "compare" {
+                a.previews.print_review_pair(pixels, w as usize).unwrap();
+            }
             if suffix.is_empty() && matches!(key, "unit0_proxy" | "rail_unit0_proxy") {
                 // Blank header space between labels, with the rail open or folded.
                 let p = (420 * w as usize + 590) * 4;
@@ -223,15 +272,23 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 "about" => a.ui.settings_tab = 3,
                 _ => (),
             }
-            shot(a, name);
+            if name == "gridacct" {
+                let original = library_order(a);
+                shot(a, name);
+                a.data.accounts = original;
+            } else {
+                shot(a, name);
+            }
         }
         a.week = false;
         a.proxy_ui.tab = 2;
         a.ui.settings_tab = 0;
         a.page = 1;
         a.cards_view = false;
+        let original = library_order(a);
         a.selected.extend([0, 3, 5]);
         shot(a, "selected");
+        a.data.accounts = original;
         a.selected.clear();
     }
     a.cards_view = false;
@@ -243,6 +300,13 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.click_visible(("batchRecord", 0));
         shot(a, "compare");
         assert_eq!(a.previews.comparison, Some(0));
+        for (key, n) in [("source0", 1), ("source1", 2)] {
+            a.click_visible(("readResult", n));
+            assert!(a.form.is_some());
+            shot(a, key);
+            a.click_visible(("back", 0));
+            a.draw().unwrap();
+        }
         a.click_visible(("compareResults", 2));
         shot(a, "compare-page2");
         a.click_visible(("back", 0));
@@ -314,10 +378,12 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         shot(a, "wake");
         click_task(a, ("reviewTask", 0));
         shot(a, "confirmwake");
-        a.data.accounts[3..5].clone_from_slice(&old);
+        // The account becomes ineligible during the confirmation step.
+        a.data.accounts[3].quota.as_mut().unwrap().hourly_percentage = 63;
         click_task(a, ("reviseTask", 0));
         click_task(a, ("reviewTask", 0));
         assert!(!a.ui.composer.as_ref().unwrap().confirming && a.idle());
+        a.data.accounts[3..5].clone_from_slice(&old);
         a.act(("back", 0));
         assert!(a.ui.composer.is_none());
         for (i, label) in [(1, "live"), (2, "fails"), (3, "replies")] {
@@ -405,7 +471,25 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         let recent = std::mem::take(&mut a.ui.recent);
         a.click_visible(("accountTest", 0));
         a.ui.recent = recent;
-        assert!(a.selected.len() == 1 && a.selected.contains(&0) && a.idle());
+        let draft = a.ui.composer.as_ref().unwrap();
+        assert!(
+            draft.selected.len() == 1
+                && draft.selected.contains(&a.data.accounts[0].id)
+                && a.idle()
+        );
+        shot(a, "account-test");
+        a.click_visible(("reviewTask", 0));
+        assert!(a.ui.composer.as_ref().unwrap().confirming);
+        a.dismiss();
+        a.draw().unwrap();
+        a.click_visible(("libraryMenu", 0));
+        shot(a, "library-menu");
+        a.draw().unwrap();
+        a.click_visible(("newTask", 0));
+        a.draw().unwrap();
+        a.click_visible(("composeMode", 2));
+        assert!(a.ui.composer.as_ref().unwrap().wake());
+        a.dismiss();
         a.selected.clear();
         a.page = 1;
         for (group, name) in [(1, "bound"), (2, "spare"), (3, "expa")] {
@@ -540,33 +624,43 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 shot(a, &format!("acct{i}_refresh"));
                 a.dismiss();
             }
+            let original = library_order(a);
+            let index = LIBRARY_ORDER.iter().position(|k| *k == i).unwrap();
             a.draw_theme(false).unwrap();
-            a.click_visible(("more", i));
+            a.click_visible(("more", index));
             shot(a, &format!("acct{i}_more"));
             let row = a
                 .canvas
                 .hits
                 .iter()
-                .find(|(_, k)| *k == ("profileSheet", i))
+                .find(|(_, k)| *k == ("profileSheet", index))
                 .unwrap()
                 .0;
             assert!(row.0 + row.2 <= 1280. && row.1 >= 44. && row.1 + 6. * 37. <= 800.);
             eprintln!("account {i} menu {:.0} {:.0}", row.0 - 5., row.1 - 7.);
             if i == 0 {
                 assert!(a.menu_key(40));
-                assert_eq!(a.canvas.menu_focus, Some(("profileSheet", 0)));
+                assert_eq!(a.canvas.menu_focus, Some(("profileSheet", index)));
                 shot(a, "acct0-hover");
-                a.canvas.pressed = Some(("profileSheet", 0));
+                a.canvas.pressed = Some(("profileSheet", index));
                 shot(a, "acct0-press");
                 a.canvas.pressed = None;
                 assert!(a.menu_key(13));
                 assert!(a.popup == Some(Popup::Inspector));
-                assert_eq!(a.inspector.current(&a.data).unwrap(), 0);
+                assert_eq!(a.inspector.current(&a.data).unwrap(), index);
             }
             a.dismiss();
+            a.data.accounts = original;
+            if i < 3 {
+                a.page = DETAIL;
+                a.scope = Some(i);
+                a.ui.tab = 0;
+            }
             a.act(("accountProxy", i));
             shot(a, &format!("acct{i}_proxy"));
             a.dismiss();
+            a.page = 1;
+            a.scope = None;
         }
         let recent = std::mem::take(&mut a.ui.recent);
         a.complete_fixture_refresh(0, true);
@@ -582,6 +676,16 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, name);
         }
         a.act(("overviewFilter", 0));
+    }
+    // Render the task board independently of the preceding quota update tests.
+    a.ui.completed.clear();
+    a.ui.records = Workbench::tutorial(4, false)
+        .records
+        .into_iter()
+        .skip(1)
+        .collect();
+    if a.ui.expanded_test.is_none() && !a.ui.tests.is_empty() {
+        a.act(("expandTask", 0));
     }
     for folded in [false, true] {
         a.ui.collapsed = folded;
@@ -615,7 +719,13 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 "unit0_proxy" => 3,
                 _ => 0,
             };
-            shot(a, &format!("{rail}{name}"));
+            if name == "accounts" {
+                let original = library_order(a);
+                shot(a, &format!("{rail}{name}"));
+                a.data.accounts = original;
+            } else {
+                shot(a, &format!("{rail}{name}"));
+            }
         }
     }
     a.ui.collapsed = false;
@@ -788,6 +898,18 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 shot(a, &format!("unit{i}_{label}"));
                 a.dismiss();
             }
+            if i == 0 {
+                press(a, ("unitSheet", i));
+                press(a, ("unitOption", 0));
+                let edited = a.inspector.unit.pin;
+                a.act(("unitTools", 0));
+                assert!(a.popup == Some(Popup::Inspector) && a.inspector.unit.pin == edited);
+                press(a, ("unitOption", 0));
+                press(a, ("unitTools", 0));
+                assert!(a.popup == Some(Popup::Options(i)));
+                shot(a, "unit-maintenance");
+                a.dismiss();
+            }
             if i == 2 {
                 press(a, ("unitMenu", i));
                 press(a, ("archiveUnit", i));
@@ -805,9 +927,11 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.act(("profileSheet", a.data.account(i).unwrap()));
             shot(a, &format!("unit{i}_profile"));
             a.dismiss();
-            a.ui.tab = 2;
+            a.ui.tab = 0;
             a.act(("openRule", i + 1));
-            a.act(("draftMode", 4));
+            if i == 0 {
+                a.act(("draftMode", 4));
+            }
             shot(a, &format!("unit{i}_auto"));
             let previous = a.data.units[i].custom.clone();
             for mode in 0..5 {
@@ -834,6 +958,11 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 a.dismiss();
             }
             a.ui.tab = 1;
+            if i == 0 {
+                press(a, ("sessionTools", 0));
+                shot(a, "local-tools");
+                press(a, ("sessionTools", 0));
+            }
             a.act(("sessionTab", 3));
             shot(a, &format!("unit{i}_completed"));
             a.act(("sessionTab", 0));
@@ -1011,6 +1140,13 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         tap(a, ("monitorInfo", 0));
         shot(a, "permission");
         a.dismiss();
+        a.ui.settings_tab = 1;
+        tap(a, ("rateMenu", 0));
+        shot(a, "rate-menu");
+        tap(a, ("interval", 0));
+        assert_eq!(a.form.as_ref().unwrap().key.0, "interval");
+        shot(a, "rate-input");
+        a.act(("back", 0));
         a.ui.settings_tab = 3;
         tap(a, ("aboutCheck", 0));
         for _ in 0..150 {
@@ -1117,16 +1253,16 @@ fn review_workbench() {
                 &a.data,
                 &[0, 1, 2],
                 "自定义测智",
-                "用一句话描述海边的灯塔。".into(),
+                "用 SVG 绘制海边的灯塔。".into(),
                 &TestSettings::new("test", "medium").unwrap(),
             )
             .unwrap();
         for (row, msg) in batch.rows.iter_mut().zip([
-            "灯塔在暮色中为归航的船只指路。",
-            "海浪拍打礁石，灯光穿过薄雾。",
-            "海上的第一束光来自山崖上的灯塔。",
+            lighthouse(0),
+            lighthouse(1),
+            "海上的第一束光来自山崖上的灯塔。".into(),
         ]) {
-            row.outcome = Some(Ok(msg.into()));
+            row.outcome = Some(Ok(msg.replace("><", ">\n<")));
             db.record_test(batch.id, row).unwrap();
         }
         a.ui.tests = db.test_history().unwrap();
@@ -1452,7 +1588,10 @@ fn review_desktop_dialogs() {
             a.ui.tab = 0;
             a.ui.settings_tab = if name == "threshold" { 1 } else { 0 };
             a.act(action);
-            assert!(a.form.is_some(), "{name} expected a confirmation or editor");
+            assert!(
+                a.form.is_some() || a.popup.is_some(),
+                "{name} expected a confirmation or editor"
+            );
             a.draw().unwrap();
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -1465,7 +1604,7 @@ fn review_desktop_dialogs() {
             assert!(a.form.is_none() && a.idle());
         };
         for (page, key, i, name) in [
-            (0, "editUnit", 0, "edit"),
+            (0, "unitSheet", 0, "edit"),
             (0, "choose", 3, "swconfirm"),
             (0, "restart", 0, "restart"),
             (0, "stop", 0, "shutdown"),
@@ -1474,20 +1613,25 @@ fn review_desktop_dialogs() {
             (1, "addSheet", 0, "add"),
             (1, "importSheet", 0, "import"),
             (1, "exportSheet", 0, "export"),
-            (1, "edit", 0, "accountdetail"),
+            (1, "profileSheet", 0, "accountdetail"),
             (SETTINGS, "changeRule", 0, "threshold"),
             (SETTINGS, "interval", 0, "update"),
         ] {
             show(page, None, (key, i), name);
         }
         for i in 0..8 {
-            show(1, None, ("edit", i), &format!("acct{i}_profile"));
+            show(1, None, ("profileSheet", i), &format!("acct{i}_profile"));
         }
         for i in 0..3 {
             let unit = format!("unit{i}");
-            show(DETAIL, Some(i), ("editUnit", i), &format!("{unit}_edit"));
-            show(DETAIL, Some(i), ("edit", i), &format!("{unit}_profile"));
-            show(DETAIL, Some(i), ("interval", 0), &format!("{unit}_rate"));
+            show(DETAIL, Some(i), ("unitSheet", i), &format!("{unit}_edit"));
+            show(
+                DETAIL,
+                Some(i),
+                ("profileSheet", i),
+                &format!("{unit}_profile"),
+            );
+            show(DETAIL, Some(i), ("showRate", i), &format!("{unit}_rate"));
             if i < 2 {
                 show(DETAIL, Some(i), ("restart", i), &format!("{unit}_restart"));
                 show(DETAIL, Some(i), ("stop", i), &format!("{unit}_quit"));
@@ -1712,17 +1856,26 @@ fn review_desktop_window() {
         press(("confirmSessions", 0));
         capture(hwnd, "window-manual");
         press(("back", 0));
-        APP.with(|cell|{
-            let mut state=cell.borrow_mut();let a=state.as_mut().unwrap();
-            let mut db=Store::open(&tmp.0).unwrap();
+        APP.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let a = state.as_mut().unwrap();
+            let mut db = Store::open(&tmp.0).unwrap();
             db.save(&a.data).unwrap();
-            let mut batch=db.start_test(&a.data,&[0,1],"自定义测智","用 SVG 绘制海边的灯塔。".into(),&TestSettings::new("test","medium").unwrap()).unwrap();
-            for (i,row) in batch.rows.iter_mut().enumerate(){
-                let (sky,sea,red,sun)=if i==0{("#ffe9cf","#284e6b","#d4523d",313)}else{("#daf1f4","#226582","#007c74",122)};
-                let body=format!(r#"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 200' width='100%' height='100%' preserveAspectRatio='xMidYMid slice'><path fill='{sky}' d='M0 0H420V200H0Z'/><circle cx='{sun}' cy='110' r='44' fill='#f5af51'/><path fill='#94c6ca' d='M0 100L76 124 190 90 284 115 420 90V200H0Z'/><path fill='{sea}' d='M0 141Q75 128 190 147T420 140V200H0Z'/><path stroke='#b9dddf' fill='none' stroke-width='2' d='M0 179L182 163 308 179 420 165M211 185L324 190 392 184'/><g transform='translate({} 0)'><path fill='#243a50' d='M-101 153L-39 129 -7 127 73 143 125 150Z M-20 40L0 27 20 40ZM-15 42H15V60H-15Z'/><path fill='#f6a848' d='M-10 45H10V55H-10Z'/><path fill='white' d='M-12 60H12L21 135H-21Z'/><path fill='{red}' d='M-14 75L13 67 15 82 -16 91ZM-18 106L17 96 19 112 -20 122Z'/></g></svg>"#,if i==0{135}else{292});
-                row.outcome=Some(Ok(body.replace("><", ">\n<")));db.record_test(batch.id,row).unwrap();
+            let mut batch = db
+                .start_test(
+                    &a.data,
+                    &[0, 1],
+                    "自定义测智",
+                    "用 SVG 绘制海边的灯塔。".into(),
+                    &TestSettings::new("test", "medium").unwrap(),
+                )
+                .unwrap();
+            for (i, row) in batch.rows.iter_mut().enumerate() {
+                let body = lighthouse(i);
+                row.outcome = Some(Ok(body.replace("><", ">\n<")));
+                db.record_test(batch.id, row).unwrap();
             }
-            a.ui.tests=db.test_history().unwrap();
+            a.ui.tests = db.test_history().unwrap();
         });
         show_page(TASKS);
         press(("taskMenu", 0));

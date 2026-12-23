@@ -10,6 +10,7 @@ pub struct Draft {
     pub path: String,
     pub cli: bool,
     pub pin: bool,
+    pub detail: bool,
     pub run: bool,
     pub account: Option<usize>,
     pub route: Option<Uuid>,
@@ -190,6 +191,7 @@ impl App {
                 _ => Page::UnitEdit,
             };
             d.unit = Draft {
+                detail: self.page == workbench::DETAIL,
                 id: Some(p.id.clone()),
                 name: p.name.clone(),
                 path: p.working_dir.clone().unwrap_or_default(),
@@ -302,6 +304,15 @@ impl App {
             (UnitEdit | UnitClient, "unitMode") => d.unit.cli = !d.unit.cli,
             (UnitEdit, "unitTools") => {
                 let i = d.unit.index(&self.data).context("实例已变化")?;
+                let profile = &self.data.units[i].profile;
+                ensure!(
+                    profile.name == d.unit.name
+                        && profile.working_dir.as_deref().unwrap_or_default() == d.unit.path
+                        && (profile.launch_mode == InstanceLaunchMode::Cli) == d.unit.cli
+                        && self.ui.pins.contains(&profile.id) == d.unit.pin
+                        && d.unit.original == d.unit.route,
+                    "请先保存实例改动，再打开维护菜单"
+                );
                 self.dismiss();
                 return self.handle(("unitTools", i));
             }

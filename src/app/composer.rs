@@ -67,7 +67,10 @@ impl App {
         Ok(())
     }
     pub(super) fn compose_action(&mut self, key: &str, k: usize) -> Result<()> {
-        ensure!(self.page == workbench::TASKS, "请返回任务记录");
+        ensure!(
+            matches!(self.page, workbench::TASKS | 1),
+            "请返回任务记录或账号库"
+        );
         let page = self.ui.composer.as_ref().context("请重新打开任务")?.page();
         let rows = self.visible_accounts_on(page);
         let d = self.ui.composer.as_mut().unwrap();

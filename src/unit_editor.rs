@@ -44,6 +44,8 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector) {
         UnitEdit => {
             let r = if new {
                 head(c, 600., 590., "新建实例")
+            } else if !u.detail {
+                head(c, 600., 590., "编辑实例")
             } else {
                 head(c, 620., 598., &format!("编辑实例 · {name}"))
             };
@@ -81,7 +83,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector) {
             }
             if !new {
                 c.button(
-                    Rect(x + 432., y + 390., 113., 36.),
+                    Rect(x + r.2 - 170., y + 390., 113., 36.),
                     "实例维护",
                     ("unitTools", 0),
                     4,
