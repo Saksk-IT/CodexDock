@@ -26,12 +26,23 @@ pub(super) fn footer(
             0,
         );
     }
-    c.button(
-        Rect(right - bw, bottom, bw, 36.),
-        label,
-        action,
-        if warn { 2 } else { 1 },
-    );
+    let button = Rect(right - bw, bottom, bw, 36.);
+    if warn {
+        c.hit(button, action);
+        let color = if c.over(button) {
+            if c.pressed == Some(action) {
+                0x9d2030
+            } else {
+                0xbc2638
+            }
+        } else {
+            0xd53545
+        };
+        c.fill(button, color | FIXED, 8.);
+        c.center(button, label, 13, PAPER | FIXED, true);
+    } else {
+        c.button(button, label, action, 1);
+    }
 }
 pub(super) fn head(c: &mut Canvas, w: f32, h: f32, title: &str) -> Rect {
     let (x, y) = box_head(c, w, h, title);
@@ -660,7 +671,12 @@ fn live_log(c: &mut Canvas, m: &Model, d: &Inspector) {
         return;
     };
     let v = b.live.lock().unwrap();
-    let r = head(c, 820., 638., &format!("本批日志 · {}", unit.profile.name));
+    let title = if b.detail {
+        format!("本批日志 · {}", unit.profile.name)
+    } else {
+        "恢复日志".to_string()
+    };
+    let r = head(c, 820., 638., &title);
     let (l, y) = (r.0 + 28., r.1);
     let projects = v
         .rows
@@ -668,22 +684,33 @@ fn live_log(c: &mut Canvas, m: &Model, d: &Inspector) {
         .map(|r| r.project_no)
         .max()
         .unwrap_or_default();
+    let name_width = (unit.profile.name.chars().count() as f32 * 16. + 18.).clamp(84., 206.);
     c.t(
         l,
         y + 90.,
-        451.,
-        &format!(
-            "{}     批次 {:03}     {projects} 个项目 · {} 条会话",
-            unit.profile.name,
-            v.batch,
-            v.rows.len()
-        ),
-        14,
+        name_width - 8.,
+        &unit.profile.name,
+        15,
         INK,
         true,
     );
+    c.badge(
+        Rect(l + name_width, y + 92., 73., 23.),
+        &format!("批次 {:03}", v.batch),
+        BLUE,
+        LIGHT,
+    );
+    c.t(
+        l + name_width + 90.,
+        y + 91.,
+        400. - name_width,
+        &format!("{projects} 个项目 · {} 条会话", v.rows.len()),
+        13,
+        SUB,
+        false,
+    );
     c.button(
-        Rect(l + 498., y + 85., 126., 36.),
+        Rect(l + 500., y + 85., 122., 36.),
         &if b.project == 0 {
             "全部项目".into()
         } else {
@@ -693,7 +720,7 @@ fn live_log(c: &mut Canvas, m: &Model, d: &Inspector) {
         0,
     );
     c.button(
-        Rect(l + 636., y + 85., 128., 36.),
+        Rect(l + 632., y + 85., 132., 36.),
         if b.pending {
             "仅待核对"
         } else {
@@ -702,31 +729,37 @@ fn live_log(c: &mut Canvas, m: &Model, d: &Inspector) {
         ("pendingFilter", 0),
         0,
     );
+    c.fill(Rect(l, y + 138., 764., 1.), LINE, 0.);
     let mut rows = vec![];
     for row in &v.rows {
         let stage = v.display_stage(row);
         if b.project != 0 && b.project != row.project_no || b.pending && stage != Stage::Unknown {
             continue;
         }
+        let (why, color) = automation::log_status(&v, row);
         rows.push((
-            "当前".to_string(),
-            format!("项目 {:02} · #{}", row.project_no, row.number),
-            stage.label().to_string(),
+            "当前",
+            automation::short_stage(stage),
+            color,
+            format!("项目 {:02} · 会话 #{}　{}", row.project_no, row.number, why),
             (stage == Stage::Unknown && v.active).then_some(row.number),
         ));
     }
     if !b.pending {
         for event in &b.events {
             if b.project == 0 || event.message.contains(&format!("项目 {} · ", b.project)) {
+                let (label, color) = automation::event_label(&event.event);
                 rows.push((
-                    event.time.clone(),
-                    "批次日志".into(),
+                    event.time.as_str(),
+                    label,
+                    color,
                     event.message.clone(),
                     None,
                 ));
             }
         }
     }
+    drop(v);
     if rows.is_empty() {
         c.center(
             Rect(l, y + 171., 760., 270.),
@@ -736,41 +769,64 @@ fn live_log(c: &mut Canvas, m: &Model, d: &Inspector) {
             false,
         );
     }
-    for (n, (stamp, project, msg, check)) in rows.iter().skip(d.start).take(8).enumerate() {
-        let yy = y + 145. + n as f32 * 49.;
-        c.fill(Rect(l, yy, 764., 1.), LINE, 0.);
-        c.t(l, yy + 11., 112., stamp, 13, SUB, false);
-        c.t(l + 118., yy + 11., 140., project, 13, INK, true);
+    let start = d.start.min((rows.len().saturating_sub(1) / 7) * 7);
+    for (n, (stamp, stage, color, msg, check)) in rows.iter().skip(start).take(7).enumerate() {
+        let yy = y + 149. + n as f32 * 49.;
+        if n > 0 {
+            c.line(l + 95., yy - 18., l + 95., yy + 15., LINE, 1.);
+        }
         c.t(
-            l + 259.,
+            l,
             yy + 11.,
-            if check.is_some() { 380. } else { 500. },
+            85.,
+            stamp,
+            if stamp.len() > 8 { 10 } else { 13 },
+            SUB,
+            false,
+        );
+        c.dot(l + 95., yy + 24., 4., *color);
+        c.t(l + 117., yy + 11., 127., stage, 13, INK, true);
+        c.t(
+            l + 258.,
+            yy + 11.,
+            if check.is_some() { 388. } else { 500. },
             msg,
             13,
-            if check.is_some() { AMBER } else { INK },
+            INK,
             false,
         );
         if let Some(number) = check {
             c.button(
-                Rect(l + 665., yy + 7., 92., 34.),
+                Rect(l + 662., yy + 7., 87., 34.),
                 "核对",
                 ("liveCheck", *number),
                 4,
             );
         }
     }
-    pager(c, l + 280., y + 535., d.start, rows.len(), 8);
+    c.fill(Rect(l, y + 510., 764., 46.), BG, 9.);
+    c.glyph("info", l + 13., y + 526., 16., SUB);
+    c.t(
+        l + 41.,
+        y + 520.,
+        395.,
+        "导出仅含批次、项目序号与会话状态，排除对话正文。",
+        13,
+        SUB,
+        false,
+    );
+    pager(c, l + 449., y + 518., start, rows.len(), 7);
     c.button(
-        Rect(l, y + 586., 114., 36.),
-        "恢复日志",
-        ("allHistory", 0),
+        Rect(l + 654., y + 516., 98., 34.),
+        "导出诊断",
+        ("liveExport", 0),
         4,
     );
     c.button(
-        Rect(l + 127., y + 586., 114., 36.),
-        "导出诊断",
-        ("liveExport", 0),
-        0,
+        Rect(l, y + 586., 114., 36.),
+        "历史记录",
+        ("allHistory", 0),
+        4,
     );
-    footer(c, r, "", "完成", ("back", 0), false);
+    footer(c, r, "返回", "完成", ("back", 0), false);
 }

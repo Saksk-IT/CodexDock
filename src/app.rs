@@ -1192,7 +1192,36 @@ impl App {
         );
         Ok(())
     }
+    pub fn menu_key(&mut self, vk: usize) -> bool {
+        if self.form.is_some() || self.popup.is_none() || self.canvas.menu_actions.is_empty() {
+            return false;
+        }
+        let c = &mut self.canvas;
+        let actions = &c.menu_actions;
+        let count = actions.len();
+        let selected = c
+            .menu_focus
+            .and_then(|key| actions.iter().position(|a| *a == key));
+        let next = match vk {
+            38 => selected.map_or(count - 1, |n| (n + count - 1) % count),
+            40 => selected.map_or(0, |n| (n + 1) % count),
+            36 => 0,
+            35 => count - 1,
+            13 => {
+                if let Some(n) = selected {
+                    let action = actions[n];
+                    self.act(action);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        c.menu_focus = Some(actions[next]);
+        true
+    }
     pub fn dismiss(&mut self) {
+        self.canvas.menu_focus = None;
+        self.canvas.menu_actions.clear();
         // A nested details or search form returns to the underlying popup.
         if self.form.take().is_none()
             || !matches!(
@@ -1313,6 +1342,8 @@ impl App {
         Ok(())
     }
     pub fn act(&mut self, a: Action) {
+        self.canvas.menu_focus = None;
+        self.canvas.menu_actions.clear();
         self.notice.clear();
         if let Err(e) = self.handle(a) {
             diagnostic!(

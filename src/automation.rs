@@ -11,6 +11,52 @@ mod editor;
 pub(super) use dialogs::{batch_dialog, batch_settings};
 pub(super) use editor::rule_editor;
 
+pub(super) fn event_label(event: &str) -> (&'static str, u32) {
+    match event {
+        "monitor" => ("监测中", GREEN),
+        "handoff" => ("已保留任务", BLUE),
+        "thread" => ("会话进度", BLUE),
+        "batch" => ("恢复批次", BLUE),
+        "config" => ("设置变更", SUB),
+        "check" => ("检查额度", SUB),
+        "trigger" => ("触发恢复", BLUE),
+        "wait" => ("等待", AMBER),
+        "skip" => ("未换号", AMBER),
+        "retry" => ("重试", AMBER),
+        "candidate" => ("核验账号", BLUE),
+        "verified" => ("核验通过", GREEN),
+        "session" => ("检查会话", BLUE),
+        "close" => ("关闭实例", BLUE),
+        "closed" => ("已关窗", BLUE),
+        "switch" => ("切换账号", BLUE),
+        "switched" => ("已换号", GREEN),
+        "resume" => ("续跑", BLUE),
+        "prompt" => ("提交提示词", BLUE),
+        "cancel" => ("取消续跑", AMBER),
+        "rollback" => ("还原绑定", AMBER),
+        "resumed" => ("续跑完成", GREEN),
+        "restart" => ("重开实例", BLUE),
+        "reopened" => ("已重开", GREEN),
+        "unknown" => ("待确认", AMBER),
+        "error" => ("失败", RED),
+        _ => ("记录", SUB),
+    }
+}
+
+pub(super) fn short_stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Queued => "排队中",
+        Stage::Running => "执行中",
+        Stage::Waiting => "等待交互",
+        Stage::Unknown => "待核对",
+        s => s.label(),
+    }
+}
+
+pub(super) fn log_status(v: &View, row: &crate::launch::batch::Row) -> (String, u32) {
+    (dialogs::status_text(v, row), dialogs::status_ink(v, row))
+}
+
 fn scopes(c: &mut Canvas, m: &Model, y: f32, scope: Option<usize>, inherited: usize) -> f32 {
     let h = 63. + 61. * (m.units.len() + 1) as f32;
     c.panel(Rect(28., y, 242., h));
@@ -722,35 +768,7 @@ pub(super) fn history(
         if top >= body.1 + body.3 {
             break;
         }
-        let (label, fg) = match entry.event.as_str() {
-            "monitor" => ("监测中", GREEN),
-            "handoff" => ("已保留任务", BLUE),
-            "thread" => ("会话进度", BLUE),
-            "batch" => ("恢复批次", BLUE),
-            "config" => ("设置变更", SUB),
-            "check" => ("检查额度", SUB),
-            "trigger" => ("触发恢复", BLUE),
-            "wait" => ("等待", AMBER),
-            "skip" => ("未换号", AMBER),
-            "retry" => ("重试", AMBER),
-            "candidate" => ("核验账号", BLUE),
-            "verified" => ("核验通过", GREEN),
-            "session" => ("检查会话", BLUE),
-            "close" => ("关闭实例", BLUE),
-            "closed" => ("已关窗", BLUE),
-            "switch" => ("切换账号", BLUE),
-            "switched" => ("已换号", GREEN),
-            "resume" => ("续跑", BLUE),
-            "prompt" => ("提交提示词", BLUE),
-            "cancel" => ("取消续跑", AMBER),
-            "rollback" => ("还原绑定", AMBER),
-            "resumed" => ("续跑完成", GREEN),
-            "restart" => ("重开实例", BLUE),
-            "reopened" => ("已重开", GREEN),
-            "unknown" => ("待确认", AMBER),
-            "error" => ("失败", RED),
-            _ => ("记录", SUB),
-        };
+        let (label, fg) = event_label(&entry.event);
         let left = body.0;
         let number = if entry.unit == 0 {
             "全局".into()
@@ -1603,13 +1621,7 @@ fn local_rows(
             state + 16.,
             top + 16.,
             reason - state - 27.,
-            match v.display_stage(row) {
-                Stage::Queued => "排队中",
-                Stage::Running => "执行中",
-                Stage::Waiting => "等待交互",
-                Stage::Unknown => "待核对",
-                s => s.label(),
-            },
+            short_stage(v.display_stage(row)),
             13,
             ink,
             true,

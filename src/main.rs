@@ -314,6 +314,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let y = (lp.0 >> 16) as i16 as f32 / scale;
                 let point = a.canvas.which(x, y);
                 let prev = a.canvas.which(a.canvas.mouse.0, a.canvas.mouse.1);
+                let keyboard = a.canvas.menu_focus.take().is_some();
                 a.canvas.mouse = (x, y);
                 if msg == WM_LBUTTONDOWN {
                     a.canvas.pressed = point;
@@ -343,12 +344,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             SetCursor(cursor);
                         }
                     }
-                    repaint = point != prev;
+                    repaint = keyboard || point != prev;
                 }
             }
             WM_MOUSEWHEEL => {
                 a.scroll_by(-((wp.0 >> 16) as i16) as f32 * 0.78);
             }
+            WM_ACTIVATE if wp.0 as u16 == 0 && !a.canvas.menu_actions.is_empty() => {
+                // Dismiss only the flyout. The next window owns keyboard focus.
+                a.popup = None;
+                a.sheet = 0.;
+                a.canvas.menu_focus = None;
+                a.canvas.menu_actions.clear();
+                a.canvas.pressed = None;
+            }
+            WM_KEYDOWN if a.menu_key(wp.0) => {}
             WM_KEYDOWN => match wp.0 {
                 13 | 27 | 37 | 39 | 219
                     if a.ui.tour.is_some() && a.form.is_none() && a.popup.is_none() =>

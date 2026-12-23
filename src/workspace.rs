@@ -2981,16 +2981,23 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
         let top = y + 7. + j as f32 * 37.;
         let hit = Rect(x + 5., top, width - 10., 37.);
         c.hit(hit, action);
+        c.menu_actions.push(action);
         let warning = matches!(
             action.0,
             "removeOne" | "archiveUnit" | "stop" | "clearArchive"
         );
-        if c.over(hit) {
+        if c.menu_focus
+            .map_or_else(|| c.over(hit), |key| key == action)
+        {
             let r = Rect(x + 5., top + 2., width - 10., 33.);
             c.fill(
                 r,
                 if c.pressed == Some(action) {
-                    LINE
+                    if warning {
+                        0xffdedf
+                    } else {
+                        0xdce8ff
+                    }
                 } else if warning {
                     0xffeeee
                 } else {

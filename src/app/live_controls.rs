@@ -12,6 +12,7 @@ pub struct Review {
     pub project: usize,
     pub pending: bool,
     pub events: Vec<recovery::Entry>,
+    pub detail: bool,
 }
 
 pub(crate) fn snapshot(v: &View) -> String {
@@ -48,6 +49,7 @@ impl App {
             project: 0,
             pending: false,
             events: vec![],
+            detail,
         };
         let (title, line, info, icon, button, action) = match key {
             "liveLog" => {

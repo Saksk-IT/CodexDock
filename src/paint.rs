@@ -62,6 +62,8 @@ pub struct Canvas {
     dpi_scale: f32,
     pub dark: bool,
     pub pressed: Option<Action>,
+    pub menu_focus: Option<Action>,
+    pub menu_actions: Vec<Action>,
     render: ID2D1RenderTarget,
     write: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
@@ -93,6 +95,8 @@ impl Canvas {
                 art: art::Artwork::new(&factory, &render)?,
                 dpi_scale: (windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) as f32 / 96.).max(1.),
                 pressed: None,
+                menu_focus: None,
+                menu_actions: vec![],
                 dark: false,
                 factory,
                 write,
@@ -239,6 +243,7 @@ impl Canvas {
     }
     pub fn start(&mut self) {
         self.hits.clear();
+        self.menu_actions.clear();
         unsafe {
             self.render.BeginDraw();
             self.render.Clear(Some(&color(self.themed(BG), 1.)))

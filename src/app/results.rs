@@ -232,7 +232,7 @@ impl App {
                 self.toast(format!("已复制{title}"));
             }
             "readResult" => {
-                self.form = Some(Form::new(
+                let mut form = Form::new(
                     self.hwnd,
                     &self.canvas,
                     ("view", k),
@@ -240,7 +240,15 @@ impl App {
                     detail,
                     "返回测试结果",
                     &[("*完整内容（只读）", text.into())],
-                )?);
+                )?;
+                if k != 0 {
+                    form.show_reply(
+                        &self.canvas,
+                        text,
+                        matches!(batch.rows[k - 1].outcome, Some(Err(_))),
+                    );
+                }
+                self.form = Some(form);
             }
             _ => {}
         }

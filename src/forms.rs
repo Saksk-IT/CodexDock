@@ -183,6 +183,7 @@ pub struct Form {
     pub auto_update: bool,
     pub install_on_exit: bool,
     other_prompt: String,
+    reply_kind: Option<&'static str>,
 }
 impl Drop for Form {
     fn drop(&mut self) {
@@ -249,6 +250,7 @@ impl Form {
             auto_update: false,
             install_on_exit: true,
             other_prompt: String::new(),
+            reply_kind: None,
         };
         let mut y = if help.is_empty() { 56. } else { 111. };
         if key.0 == "libraryTest" {
@@ -695,7 +697,71 @@ impl Form {
             )
         }
     }
+    // Keep the original text in the native read-only EDIT. Classification is
+    // only a label and is never used to choose a renderer or change the reply.
+    pub fn show_reply(&mut self, canvas: &Canvas, text: &str, failed: bool) {
+        let source = text.trim_start();
+        self.reply_kind = Some(if failed {
+            "错误"
+        } else if source.starts_with("<svg") {
+            "SVG"
+        } else if source.starts_with("<html") || source.starts_with("<!DOCTYPE html") {
+            "HTML"
+        } else {
+            "文本"
+        });
+        if !failed {
+            self.title = "回复原文".into();
+        }
+        self.rect = Rect((WIDTH - 794.) / 2., 0., 794., 566.);
+        self.fields[0].rect = Rect(27., 144., 740., 309.);
+        self.layout(canvas);
+    }
+    fn draw_reply(&self, c: &mut Canvas, kind: &str) {
+        let Rect(x, y, w, h) = self.rect;
+        c.panel(self.rect);
+        c.t(x + 26., y + 21., w - 100., &self.title, 20, INK, true);
+        c.tile(
+            Rect(x + w - 54., y + 20., 32., 32.),
+            "close",
+            ("back", 0),
+            false,
+        );
+        c.line(x + 1., y + 65., x + w - 1., y + 65., LINE, 1.);
+        let n = self.key.1;
+        let tone = (n.saturating_sub(1)) % TONES.len();
+        c.badge(
+            Rect(x + 28., y + 90., 27., 26.),
+            &format!("{n:02}"),
+            TONES[tone],
+            PALES[tone],
+        );
+        c.t(x + 64., y + 89., 610., &self.help, 15, INK, true);
+        c.badge(Rect(x + w - 76., y + 91., 47., 24.), kind, BLUE, LIGHT);
+        let Rect(l, t, b, a) = self.fields[0].rect;
+        let body = Rect(x + l, y + t, b, a);
+        c.fill(body, PAPER, 9.);
+        c.outline(body, LINE, 9.);
+        c.t(x + 27., y + 461., w - 54., &self.error, 13, RED, false);
+        c.line(x + 1., y + h - 68., x + w - 1., y + h - 68., LINE, 1.);
+        c.button(
+            Rect(x + w - 230., y + h - 52., 76., 36.),
+            "返回",
+            ("submit", 0),
+            0,
+        );
+        c.button(
+            Rect(x + w - 144., y + h - 52., 120., 36.),
+            "复制回复",
+            ("copyResult", n),
+            1,
+        );
+    }
     pub fn draw(&self, c: &mut Canvas, updater: &crate::update::Updater) {
+        if let Some(kind) = self.reply_kind {
+            self.draw_reply(c, kind);
+            return;
+        }
         if matches!(self.key.0, "mail" | "files" | "text") {
             self.add_account(c);
             return;
