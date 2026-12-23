@@ -200,7 +200,13 @@ fn popup_fits_high_dpi_top_and_bottom_taskbars_and_negative_coordinates() {
                             && menu.top >= work.top
                             && menu.bottom <= work.bottom
                     );
-                    assert!(r.top >= bar.bottom || r.bottom <= bar.top);
+                    let gap = if y == 0 {
+                        r.top - bar.bottom
+                    } else {
+                        bar.top - r.bottom
+                    };
+                    assert_eq!(gap, 12 * dpi as i32 / 96);
+                    assert_eq!(r.right - r.left, 396 * dpi as i32 / 96);
                 }
             }
         }
@@ -303,13 +309,15 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 .unwrap();
             }
         };
-        for dpi in [96, 192] {
+        for dpi in [96, 120, 144, 192] {
             let size = SIZE {
-                cx: 3 * CELL * dpi / 96,
+                cx: 3 * ((CELL * dpi + 48) / 96),
                 cy: 40 * dpi / 96,
             };
-            draw::paint(dc, size, dpi as u32, &entries, Some(1), &monitor).unwrap();
-            snapshot(&format!("strip-{dpi}"));
+            for (light, theme) in [(true, ""), (false, "-dark")] {
+                draw::paint(dc, size, dpi as u32, &entries, Some(1), &monitor, light).unwrap();
+                snapshot(&format!("strip-{dpi}{theme}"));
+            }
         }
         c.bind_test_dc(dc, 1120, 768).unwrap();
         c.left = 0.;
@@ -332,7 +340,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 all,
             );
             c.height = geo.height as f32;
-            View {
+            let view = View {
                 entry: &entries[1],
                 slot,
                 visible: &rows[..rows.len().min(geo.limit)],
@@ -345,10 +353,11 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 pages: rows.len().div_ceil(geo.limit),
                 start: 0,
                 pitch: geo.pitch as f32,
+            };
+            for (light, theme) in [(true, ""), (false, "-dark")] {
+                view.draw_theme(&mut c, light).unwrap();
+                snapshot(&format!("{}{theme}", if all { "all" } else { "unit" }));
             }
-            .draw(&mut c)
-            .unwrap();
-            snapshot(if all { "all" } else { "unit" });
             assert_eq!(c.which(328., 28.), Some(("scope", 0)));
             assert_eq!(c.which(340., c.height - 17.), Some(("privacy", 0)));
             assert_eq!(c.which(68., 99.), Some(("open", 0)));
@@ -378,5 +387,96 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
         let _ = DeleteObject(bitmap);
         DestroyWindow(hwnd).unwrap();
         CoUninitialize();
+    }
+}
+
+#[test]
+#[ignore = "shows fixture quota strip and flyouts in Explorer's verified free area"]
+fn review_explorer_strip() {
+    use crate::tests::review::capture;
+    use windows::Win32::{System::Com::*, UI::HiDpi::*};
+    unsafe {
+        let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let (monitor, mut entries) = sample();
+        entries[1].remaining = [Some(8), Some(48)];
+        entries[2].remaining = [None, None];
+        let mut bar = QuotaBar::default();
+        bar.monitor = monitor;
+        bar.sync(entries[..1].to_vec());
+        let layout = bar.layout.expect("No free taskbar area");
+        assert_eq!(layout.count, 1);
+        capture(bar.hwnd, "strip-single");
+        bar.sync(entries.clone());
+        let layout = bar.layout.unwrap();
+        eprintln!(
+            "Explorer: {} slots, {} DPI, {} monitors, light={}",
+            layout.count,
+            layout.dpi,
+            GetSystemMetrics(SM_CMONITORS),
+            draw::light_theme()
+        );
+        eprintln!("Actual strip {:?}", layout.rect);
+        capture(bar.hwnd, "strip-multi");
+        let slot = 1.min(layout.count - 1);
+        let now = Instant::now();
+        bar.flyout
+            .hover
+            .update(Some(entries[slot].number), false, now);
+        for (key, click) in [
+            ("unit", None),
+            ("all", Some(Click::Scope)),
+            ("next", Some(Click::Next)),
+            ("private", Some(Click::Privacy)),
+            ("return", Some(Click::Scope)),
+        ] {
+            if let Some(click) = click {
+                bar.flyout.activate(click);
+            }
+            bar.flyout
+                .update(layout, slot, &entries[slot], &bar.monitor, true, now + OPEN)
+                .unwrap();
+            assert!(IsWindowVisible(bar.flyout.hwnd).as_bool());
+            capture(bar.flyout.hwnd, key);
+            assert_eq!(taskbar(entries.len()).unwrap().1, layout);
+        }
+        assert!(bar.flyout.mask && !bar.flyout.all && bar.flyout.page == 0);
+        bar.flyout.close();
+        let mut data = Model::fresh();
+        data.units[slot].profile.last_pid = Some(500 + slot as u32);
+        data.accounts.push(account(slot));
+        data.units[slot].profile.last_pid = None;
+        data.assign(slot, Some(0)).unwrap();
+        data.units[slot].profile.last_pid = Some(500 + slot as u32);
+        bar.menu(&data, slot).unwrap();
+        capture(bar.context.hwnd, "menu");
+        if layout.count < entries.len() {
+            bar.hover = Some(slot);
+            let start = Instant::now();
+            while start.elapsed() < PAGE_TIME + Duration::from_millis(150) {
+                bar.position();
+                assert_eq!(bar.first, 0);
+                assert_eq!(bar.layout, Some(layout));
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            bar.context.close();
+            let start = Instant::now();
+            while bar.first == 0 {
+                bar.position();
+                assert_eq!(bar.layout, Some(layout));
+                assert!(start.elapsed() < PAGE_TIME + Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(start.elapsed() >= PAGE_TIME - Duration::from_millis(180));
+            assert_eq!(bar.number_at(15), Some(entries[bar.first].number));
+            eprintln!("First rotation after menu dismissal: {:?}", start.elapsed());
+            capture(bar.hwnd, "strip-rotate");
+        }
+        bar.context.close();
+        bar.sync(Vec::new());
+        assert!(!IsWindowVisible(bar.hwnd).as_bool());
+        drop(bar);
+        CoUninitialize();
+        SetThreadDpiAwarenessContext(prev);
     }
 }

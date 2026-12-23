@@ -39,7 +39,7 @@ impl Selection {
 
 #[derive(Default)]
 pub(super) struct Menu {
-    hwnd: HWND,
+    pub(super) hwnd: HWND,
     canvas: Option<Canvas>,
     selected: Option<Selection>,
     highlighted: Option<usize>,
@@ -108,8 +108,11 @@ impl QuotaBar {
             menu.selected = Some(Selection::read(unit));
             menu.highlighted = None;
             menu.pressed = None;
-            menu.draw(data, i)?;
             let _ = ShowWindow(menu.hwnd, SW_SHOW);
+            if let Err(err) = menu.draw(data, i) {
+                menu.close();
+                return Err(err);
+            }
             let _ = SetForegroundWindow(menu.hwnd);
         }
         Ok(())

@@ -93,7 +93,7 @@ pub(super) unsafe fn present(
     let dc = CreateCompatibleDC(None);
     let previous = SelectObject(dc, bitmap);
     let result = (|| {
-        paint(dc, size, layout.dpi, page, hover, monitor)?;
+        paint(dc, size, layout.dpi, page, hover, monitor, light_theme())?;
         UpdateLayeredWindow(
             hwnd,
             None,
@@ -127,6 +127,7 @@ pub(super) unsafe fn paint(
     page: &[Entry],
     hover: Option<usize>,
     monitor: &Monitor,
+    light: bool,
 ) -> Result<()> {
     let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
     let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
@@ -175,10 +176,9 @@ pub(super) unsafe fn paint(
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER,
     )?;
-    let light = light_theme();
     let accent = accents(light);
     let (ink, muted, empty) = if light {
-        (0x182337, 0x61718a, 0xb42318)
+        (0x192337, 0x617087, 0xbb3943)
     } else {
         (0xffffff, 0xd3d6dc, 0xff9287)
     };

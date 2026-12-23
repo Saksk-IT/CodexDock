@@ -1,5 +1,5 @@
 use super::*;
-mod review;
+pub(crate) mod review;
 use crate::transfer::parse_backup;
 use crate::{model::*, store::Store, upstream::quota_from_protocol};
 use serde_json::json;

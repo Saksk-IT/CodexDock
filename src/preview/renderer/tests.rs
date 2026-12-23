@@ -28,7 +28,10 @@ fn pump() {
 
 // Check pixels rendered by the actual engine, not just whether navigation started.
 fn expect_color(app: &App, color: [u8; 3]) -> Result<()> {
-    let view = &app.previews.renderer.as_ref().unwrap().0;
+    expect_view_color(&app.previews.renderer.as_ref().unwrap().0, color)
+}
+
+fn expect_view_color(view: &State, color: [u8; 3]) -> Result<()> {
     let start = Instant::now();
     let mut last = None;
     loop {
@@ -186,6 +189,44 @@ fn pelican_preview_renders_isolated_html_and_replays_svg() -> Result<()> {
         app.act(("reply", 0));
         assert!(app.previews.renderer.is_none());
         app.dismiss();
+        // A custom drawing batch may return complete documents too. Both
+        // panes must use their own private controllers and original row IDs.
+        let mut pair = db.start_test(
+            &data,
+            &[0, 1],
+            "自定义测智",
+            "本机绘图样本".into(),
+            &TestSettings::new("test", "low")?,
+        )?;
+        for (row, msg) in pair.rows.iter_mut().zip([html, svg.to_string()]) {
+            row.outcome = Some(Ok(msg));
+            db.record_test(pair.id, row)?;
+        }
+        app.go(crate::app::workbench::TASKS);
+        app.act(("batchRecord", 0));
+        app.draw()?;
+        assert_eq!(app.previews.pair.len(), 2);
+        assert_eq!(app.previews.pair[0].0, 1);
+        assert_eq!(app.previews.pair[1].0, 2);
+        let left = &app.previews.pair[0].1 .0;
+        let right = &app.previews.pair[1].1 .0;
+        expect_view_color(left, [23, 156, 101])?;
+        expect_view_color(right, [20, 85, 215])?;
+        assert!(left.bounds.get().unwrap().right < right.bounds.get().unwrap().left);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        app.act(("readResult", 2));
+        app.draw()?;
+        assert!(app
+            .previews
+            .pair
+            .iter()
+            .all(|(_, r)| r.0.bounds.get().is_none()));
+        app.dismiss();
+        app.dismiss();
+        assert!(app.previews.pair.is_empty());
         drop(app);
         DestroyWindow(hwnd)?;
         CoUninitialize();

@@ -131,7 +131,16 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
     let sandbox = Sandbox::new();
     unsafe {
         let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if taskbar(3).is_none() {
+        if let Some((shell, layout)) = taskbar(3) {
+            eprintln!(
+                "Explorer taskbar {:?} dpi={} slots={} strip={:?}",
+                bounds(shell),
+                layout.dpi,
+                layout.count,
+                layout.rect
+            );
+        } else {
+            eprintln!("Explorer taskbar has no verified free area");
             SetThreadDpiAwarenessContext(previous);
             return; // No visible horizontal Explorer taskbar on a headless desktop.
         }

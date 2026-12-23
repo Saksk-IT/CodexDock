@@ -294,3 +294,237 @@ fn review_workbench() {
         CoUninitialize();
     }
 }
+
+// Screen evidence is restricted to a visible window in this test process.
+// Never record the desktop, other taskbar buttons or the notification area.
+pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
+    use std::thread::sleep;
+    use std::time::Duration;
+    let Some(dir) = std::env::var_os("CODEXDOCK_TEST_IMAGES") else {
+        return;
+    };
+    sleep(Duration::from_millis(360));
+    windows::Win32::Graphics::Dwm::DwmFlush().unwrap();
+    assert!(IsWindowVisible(hwnd).as_bool());
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    assert_eq!(pid, std::process::id());
+    let mut r = RECT::default();
+    GetWindowRect(hwnd, &mut r).unwrap();
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let main = label.starts_with("window-");
+    let pad = if main && IsZoomed(hwnd).as_bool() {
+        (GetDpiForWindow(hwnd) as i32 / 96) * 9
+    } else if main {
+        5
+    } else if label.starts_with("strip") {
+        0
+    } else {
+        12
+    };
+    let (w, h) = (w - pad * 2, h - pad * 2);
+    assert!(w > 0 && h > 0);
+    for y in (0..h).step_by(18) {
+        for x in (0..w).step_by(18) {
+            assert_eq!(
+                WindowFromPoint(POINT {
+                    x: r.left + x + pad,
+                    y: r.top + y + pad
+                }),
+                hwnd,
+                "test area occluded"
+            );
+        }
+    }
+    let screen = GetDC(None);
+    let dc = CreateCompatibleDC(screen);
+    let mut data = std::ptr::null_mut();
+    let bitmap = CreateDIBSection(
+        dc,
+        &BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        DIB_RGB_COLORS,
+        &mut data,
+        None,
+        0,
+    )
+    .unwrap();
+    let previous = SelectObject(dc, bitmap);
+    BitBlt(
+        dc,
+        0,
+        0,
+        w,
+        h,
+        screen,
+        r.left + pad,
+        r.top + pad,
+        SRCCOPY | CAPTUREBLT,
+    )
+    .unwrap();
+    let _ = GdiFlush();
+    let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
+    if main {
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .filter(|p| p[0].abs_diff(p[2]) > 80)
+                .count()
+                > 500,
+            "the native window has not presented"
+        );
+    } else if !label.starts_with("strip") {
+        let covered = pixels
+            .chunks_exact(4)
+            .filter(|p| {
+                matches!(
+                    &p[..3],
+                    [253, 249, 247] | [48, 41, 36] | [58, 50, 44] | [59, 43, 32]
+                )
+            })
+            .count();
+        assert!(
+            covered > pixels.len() / 8,
+            "unexpected popup surface {label}, not capturing"
+        );
+    }
+    std::fs::write(
+        PathBuf::from(dir).join(format!("screen-{label}-{w}x{h}.bgra")),
+        pixels,
+    )
+    .unwrap();
+    let _ = SelectObject(dc, previous);
+    let _ = DeleteObject(bitmap);
+    let _ = DeleteDC(dc);
+    let _ = ReleaseDC(None, screen);
+}
+
+#[test]
+#[ignore = "opens an interactive, isolated Win32 workbench for local inspection"]
+fn review_desktop_window() {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let tmp = Sandbox::new();
+    unsafe {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = create_window().unwrap();
+        let (w, h) = size(hwnd).unwrap();
+        let mut a = App::open(
+            hwnd,
+            paint::Canvas::create(hwnd, w, h).unwrap(),
+            tmp.0.clone(),
+        )
+        .unwrap();
+        // Use the same sandbox-only, noninteractive data as the first-run tour.
+        a.data.updates.automatic = false;
+        a.act(("tour", 0));
+        SetWindowTextW(hwnd, w!("CodexDock · Native UI Review")).unwrap();
+        APP.with(|cell| *cell.borrow_mut() = Some(a));
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = UpdateWindow(hwnd);
+        let pump = || {
+            let mut msg = MSG::default();
+            for _ in 0..14 {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            let _ = UpdateWindow(hwnd);
+        };
+        let press = |key| {
+            let lp = APP.with(|cell| {
+                let a = cell.borrow();
+                let c = &a.as_ref().unwrap().canvas;
+                let r = c
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|(_, k)| *k == key)
+                    .unwrap_or_else(|| panic!("missing {key:?}"))
+                    .0;
+                assert_eq!(c.which(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(key));
+                let x = ((c.left + r.0 + r.2 / 2.) * c.scale) as isize;
+                let y = ((r.1 + r.3 / 2.) * c.scale) as isize;
+                LPARAM(x + (y << 16))
+            });
+            for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                SendMessageW(hwnd, msg, WPARAM(0), lp);
+            }
+            pump();
+        };
+        pump();
+        eprintln!(
+            "Native window {:?} at {} DPI",
+            size(hwnd).unwrap(),
+            GetDpiForWindow(hwnd)
+        );
+        for step in 0..6 {
+            assert_eq!(
+                APP.with(|a| a.borrow().as_ref().unwrap().ui.tour),
+                Some(step)
+            );
+            if step == 2 {
+                press(("tour", 1));
+                press(("tour", 2));
+                capture(hwnd, "window-tour3");
+            }
+            if step == 5 {
+                press(("rail", 0));
+                capture(hwnd, "window-rail");
+            }
+            press(("tour", step + 1));
+        }
+        APP.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let a = state.as_mut().unwrap();
+            assert!(a.ui.tour.is_none() && a.data.accounts.is_empty() && a.tray.ensure_manager());
+            scene(a);
+        });
+        let _ = InvalidateRect(hwnd, None, false);
+        pump();
+        capture(hwnd, "window-home");
+        press(("maximize", 0));
+        assert!(IsZoomed(hwnd).as_bool());
+        capture(hwnd, "window-max");
+        press(("maximize", 0));
+        assert!(!IsZoomed(hwnd).as_bool());
+        press(("nav", 1));
+        press(("layout", 0));
+        capture(hwnd, "window-cards");
+        press(("layout", 1));
+        capture(hwnd, "window-accounts");
+        SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        assert!(!IsWindowVisible(hwnd).as_bool());
+        SendMessageW(
+            hwnd,
+            tray::TRAY_EVENT,
+            WPARAM(tray::MANAGER_ID as _),
+            LPARAM(WM_LBUTTONUP as _),
+        );
+        assert!(IsWindowVisible(hwnd).as_bool());
+        SendMessageW(hwnd, WM_COMMAND, WPARAM(tray::SETTINGS), LPARAM(0));
+        pump();
+        assert_eq!(
+            APP.with(|cell| cell.borrow().as_ref().unwrap().page),
+            SETTINGS
+        );
+        capture(hwnd, "window-settings");
+        SendMessageW(hwnd, WM_COMMAND, WPARAM(tray::EXIT), LPARAM(0));
+        assert!(!IsWindow(hwnd).as_bool());
+        APP.with(|cell| cell.borrow_mut().take());
+        CoUninitialize();
+        SetThreadDpiAwarenessContext(old);
+    }
+}

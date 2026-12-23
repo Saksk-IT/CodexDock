@@ -17,7 +17,8 @@ const OPEN: Duration = Duration::from_millis(240);
 const GRACE: Duration = Duration::from_millis(420);
 const WIDTH: i32 = 396;
 const HEADER: i32 = 78;
-const FOOT: i32 = 40;
+const FOOT: i32 = 44;
+const GAP: i32 = 12;
 
 #[derive(Default)]
 struct Hover {
@@ -261,6 +262,9 @@ impl Flyout {
             start: self.page * geo.limit,
             pitch: geo.pitch as f32,
         };
+        if moved {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
         view.draw(c)?;
         self.source = Some(slot.source.clone());
         self.targets = visible
@@ -272,9 +276,6 @@ impl Flyout {
             .collect();
         self.last_draw = Some(now);
         self.rect = Some(r);
-        if moved {
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-        }
         Ok(())
     }
 }
@@ -350,13 +351,13 @@ pub(super) fn position(layout: Layout, index: usize, work: RECT, width: i32, hei
     let above = bar.top - work.top >= work.bottom - bar.bottom;
     let free = room_for(layout, work);
     let width = px(width).min((work.right - work.left - 8).max(1));
-    let h = px(height).min((free - px(8)).max(1));
+    let h = px(height).min((free - px(GAP + 2)).max(1));
     let left =
         (center - width / 2).clamp(work.left + 4, (work.right - width - 4).max(work.left + 4));
     let top = if above {
-        bar.top.min(work.bottom) - px(6) - h
+        bar.top.min(work.bottom) - px(GAP) - h
     } else {
-        bar.bottom.max(work.top) + px(6)
+        bar.bottom.max(work.top) + px(GAP)
     };
     RECT {
         left,
@@ -501,7 +502,9 @@ struct View<'a> {
 
 impl View<'_> {
     fn draw(&self, c: &mut Canvas) -> Result<()> {
-        let light = draw::light_theme();
+        self.draw_theme(c, draw::light_theme())
+    }
+    fn draw_theme(&self, c: &mut Canvas, light: bool) -> Result<()> {
         let (base, paper, ink, sub, line, hot, blue) = if light {
             (
                 0xf7f9fd, 0xf7f9fd, 0x192337, 0x617089, 0xdde4ef, 0xe7efff, 0x2954db,
@@ -638,7 +641,7 @@ impl View<'_> {
         c.fill(scope, if c.over(scope) { hot } else { paper }, 6.);
 
         let title = if self.all {
-            format!("‹  返回 {n:02}")
+            format!("‹  返回实例 {n:02}")
         } else {
             "全部实例  ›".to_owned()
         };
@@ -755,8 +758,8 @@ impl View<'_> {
             } else {
                 "隐藏标题"
             },
-            12,
-            ink,
+            13,
+            blue,
             false,
         );
         c.outline(Rect(0.5, 0.5, w - 1., c.height - 1.), line, 8.);

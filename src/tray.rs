@@ -138,7 +138,7 @@ impl Tray {
             && self.put(
                 MANAGER_ID,
                 HICON(icon as _),
-                "CodexDock · 左键显示主窗口，右键彻底退出",
+                "CodexDock · 左键显示主窗口，右键打开菜单",
             )
     }
     pub fn sync(&mut self, entries: &[QuotaEntry]) {

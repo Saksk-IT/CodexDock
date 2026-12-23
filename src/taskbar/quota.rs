@@ -4,6 +4,7 @@ mod context;
 mod draw;
 mod flyout;
 mod monitor;
+mod space;
 pub(crate) use monitor::ProgressWatch;
 #[cfg(test)]
 mod tests;
@@ -101,11 +102,27 @@ unsafe fn taskbar(total: usize) -> Option<(HWND, Layout)> {
     let notify = FindWindowExW(shell, None, w!("TrayNotifyWnd"), None).ok()?;
     let apps = FindWindowExW(shell, None, w!("ReBarWindow32"), None).ok()?;
     let left = bounds(apps)?.right;
-    let right = bounds(notify)?.left;
+    let mut right = bounds(notify)?.left;
     if left <= bar.left || right >= bar.right {
         return None;
     }
-    let area = RECT { left, right, ..bar };
+    // A separately running build may already occupy the right edge. Layered
+    // windows pass their transparent pixels through, so WindowFromPoint alone
+    // cannot tell whether the full group would still be readable.
+    let mut previous = HWND::default();
+    while let Ok(other) = FindWindowExW(None, previous, w!("CodexDock.TaskbarQuota"), None) {
+        previous = other;
+        let mut pid = 0;
+        GetWindowThreadProcessId(other, Some(&mut pid));
+        if pid == std::process::id() || !IsWindowVisible(other).as_bool() {
+            continue;
+        }
+        let r = bounds(other)?;
+        if r.top < bar.bottom && r.bottom > bar.top && r.left < right && r.right > left {
+            right = r.left;
+        }
+    }
+    let area = space::measure(shell, RECT { left, right, ..bar })?;
     Some((shell, Layout::fit(area, GetDpiForWindow(shell), total)?))
 }
 
