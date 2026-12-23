@@ -865,10 +865,14 @@ impl App {
             .composer
             .as_ref()
             .filter(|_| self.popup == Some(Popup::NewTask))
-            .map(|d| self.visible_accounts_on(d.page()));
+            .map(|d| self.compose_rows(d));
         // A refresh or a tag change can hide a selection. While confirming, preserve
         // the original set so submit() rejects any change in the intended batch.
-        if matches!(self.page, 1 | 3 | 4) && self.form.is_none() && !self.selected.is_empty() {
+        if matches!(self.page, 1 | 3 | 4)
+            && self.form.is_none()
+            && self.popup != Some(Popup::NewTask)
+            && !self.selected.is_empty()
+        {
             self.selected.retain(|k| {
                 visible.binary_search(k).is_ok()
                     && (self.page != 3 || self.data.accounts[*k].can_wake())
@@ -889,6 +893,7 @@ impl App {
         use crate::app::workbench::{DETAIL, SESSIONS, SETTINGS, TASKS};
         let left = workspace::rail(&self.ui) - c.left;
         let width = WIDTH + c.left - left;
+        let mut other_tasks = false;
         let end = match self.page {
             0 => workspace::draw(c, m, top, &self.operations, &self.ui),
             DETAIL => workspace::detail(
@@ -900,15 +905,19 @@ impl App {
                 (&self.operations, &self.tasks, &self.proxy_ui),
             ),
             SESSIONS => workspace::sessions(c, m, &self.ui, top, None),
-            TASKS => workspace::records(
-                c,
-                m,
-                &self.ui,
-                top,
-                &self.tasks,
-                &self.operations,
-                &self.test_batches,
-            ),
+            TASKS => {
+                let (end, other) = workspace::records(
+                    c,
+                    m,
+                    &self.ui,
+                    top,
+                    &self.tasks,
+                    &self.operations,
+                    &self.test_batches,
+                );
+                other_tasks = other;
+                end
+            }
             5 => activity::usage(c, m, &self.ui, top, self.week),
             SETTINGS => workspace::settings(c, m, &self.ui, top, &self.desktop, &self.updater),
             2 => automation::board(c, m, top, &self.ui, &self.operations, &self.tasks),
@@ -1050,7 +1059,7 @@ impl App {
                 }
                 Popup::AccountUsage(i, k) => activity::account_usage(c, m, i, k),
                 Popup::TaskKinds | Popup::SessionUnits(_) => {
-                    workspace::filter_menu(c, m, &self.ui, p, self.scroll)
+                    workspace::filter_menu(c, m, &self.ui, p, self.scroll, other_tasks)
                 }
                 Popup::LibraryMenu => library::actions(
                     c,
@@ -1174,6 +1183,7 @@ impl App {
                         c,
                         m,
                         target,
+                        self.page == 6,
                         &self.proxy_ui,
                         self.picked,
                         &mut self.sheet,

@@ -492,6 +492,20 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.dismiss();
         a.selected.clear();
         a.page = 1;
+        a.selected.extend([0, 3, 7]);
+        a.draw().unwrap();
+        a.click_visible(("libraryTest", 0));
+        assert_eq!(a.compose_rows(a.ui.composer.as_ref().unwrap()), vec![0, 3]);
+        shot(a, "library-test");
+        a.click_visible(("editTask", 0));
+        shot(a, "library-edit");
+        a.click_visible(("submit", 0));
+        a.draw().unwrap();
+        a.click_visible(("reviewTask", 0));
+        shot(a, "library-confirm");
+        a.dismiss();
+        assert!(a.idle());
+        a.selected.clear();
         for (group, name) in [(1, "bound"), (2, "spare"), (3, "expa")] {
             a.act(("filter", group));
             shot(a, name);
@@ -671,6 +685,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         shot(a, "nodepick");
         a.dismiss();
         a.page = 0;
+        a.ui.list = false;
         for (filter, name) in [(1, "running"), (2, "stopped"), (3, "low")] {
             a.act(("overviewFilter", filter));
             shot(a, name);
@@ -719,7 +734,17 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 "unit0_proxy" => 3,
                 _ => 0,
             };
-            if name == "accounts" {
+            if name == "sessions" {
+                assert_eq!(
+                    a.ui.session_rows(&a.data, None).len(),
+                    8,
+                    "session sample at {suffix}"
+                );
+                a.act(("markSession", 7));
+                assert!(a.ui.marked.contains(&7));
+                shot(a, &format!("{rail}{name}"));
+                a.act(("markSession", 7));
+            } else if name == "accounts" {
                 let original = library_order(a);
                 shot(a, &format!("{rail}{name}"));
                 a.data.accounts = original;
@@ -1184,8 +1209,8 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         shot(a, "tourRail");
         a.ui.collapsed = false;
         a.ui.tour = None;
-        a.go(1);
         let recent = std::mem::take(&mut a.ui.recent);
+        a.go(1);
         a.fixture_refresh_batch();
         shot(a, "refresh");
         tap(a, ("noticeOK", 0));
@@ -1238,6 +1263,21 @@ fn review_workbench() {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
         let hwnd = create_window().unwrap();
+        // Single-line EDIT skips painting on a hidden parent. Only the headless
+        // harness supplies this flag after checking the private desktop name.
+        if std::env::var_os("CODEXDOCK_HEADLESS").is_some() {
+            assert!(FindWindowW(w!("Shell_TrayWnd"), None).is_err());
+            SetWindowPos(
+                hwnd,
+                None,
+                -16000,
+                -16000,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )
+            .unwrap();
+        }
         let mut a = App::open(
             hwnd,
             paint::Canvas::create(hwnd, 1280, 800).unwrap(),

@@ -377,6 +377,9 @@ fn native_window_and_controls() {
         let snapshot = |a: &mut app::App, name: &str| {
             if name != "authorization" {
                 a.draw().unwrap();
+                if let Some(form) = &a.form {
+                    form.print_review(dc, &a.canvas);
+                }
             }
             let _ = GdiFlush();
             let pixels = std::slice::from_raw_parts(data.cast::<u8>(), 1280 * 800 * 4);

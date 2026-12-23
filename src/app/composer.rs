@@ -9,6 +9,9 @@ pub struct TaskDraft {
     pub selected: HashSet<String>,
     pub offset: usize,
     pub confirming: bool,
+    // Preserve the original library selection, including skipped accounts, across
+    // model edits and changes in verification state during confirmation.
+    pub library: Vec<(String, bool)>,
 }
 
 impl TaskDraft {
@@ -27,6 +30,7 @@ impl TaskDraft {
             selected: HashSet::new(),
             offset: 0,
             confirming: false,
+            library: Vec::new(),
         })
     }
     pub fn wake(&self) -> bool {
@@ -48,6 +52,19 @@ impl TaskDraft {
 }
 
 impl App {
+    pub(crate) fn compose_rows(&self, d: &TaskDraft) -> Vec<usize> {
+        let mut rows = self.visible_accounts_on(d.page());
+        if !d.library.is_empty() {
+            let active: HashSet<_> = d
+                .library
+                .iter()
+                .filter_map(|(id, verified)| verified.then_some(id))
+                .collect();
+            rows.retain(|i| active.contains(&self.data.accounts[*i].id));
+        }
+        rows
+    }
+
     pub(super) fn apply_message(&mut self, v: Vec<String>) -> Result<()> {
         ensure!(self.popup == Some(Popup::NewTask), "请重新核对所选账号");
         let draft = self.ui.composer.as_mut().context("请重新打开任务")?;
@@ -71,8 +88,24 @@ impl App {
             matches!(self.page, workbench::TASKS | 1),
             "请返回任务记录或账号库"
         );
-        let page = self.ui.composer.as_ref().context("请重新打开任务")?.page();
-        let rows = self.visible_accounts_on(page);
+        let draft = self.ui.composer.as_ref().context("请重新打开任务")?;
+        let page = draft.page();
+        if !draft.library.is_empty() && matches!(key, "reviewTask" | "dispatchTask" | "fullTask") {
+            ensure!(
+                self.page == 1
+                    && self.selected.len() == draft.library.len()
+                    && self
+                        .batch()
+                        .into_iter()
+                        .map(|i| {
+                            let a = &self.data.accounts[i];
+                            (&a.id, a.active())
+                        })
+                        .eq(draft.library.iter().map(|(id, active)| (id, *active))),
+                "可测试账号已变化，请关闭窗口重新核对"
+            );
+        }
+        let rows = self.compose_rows(draft);
         let d = self.ui.composer.as_mut().unwrap();
         if d.confirming && !matches!(key, "reviseTask" | "dispatchTask") {
             return Ok(());

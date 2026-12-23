@@ -215,15 +215,13 @@ pub(super) fn compose(
         );
         c.fill(Rect(l, row.1 + 33., 570., 1.), LINE, 0.);
     }
-    c.t(
-        l,
-        y + 444.,
-        562.,
-        "每个可用账号各发送一次请求，会消耗额度。打开完整列表会保留勾选并重置草稿。",
-        12,
-        SUB,
-        false,
-    );
+    let skipped = d.library.iter().filter(|(_, active)| !active).count();
+    let warning = if skipped > 0 {
+        format!("跳过 {skipped} 个未验证账号。发送将消耗额度。打开完整列表会保留勾选并重置草稿。")
+    } else {
+        "每个可用账号各发送一次请求，会消耗额度。打开完整列表会保留勾选并重置草稿。".into()
+    };
+    c.t(l, y + 444., 562., &warning, 12, SUB, false);
     c.fill(Rect(x + 1., y + 480., 622., 1.), LINE, 0.);
     c.button(Rect(x + 421., y + 496., 76., 36.), "取消", ("back", 0), 0);
     let next = Rect(x + 508., y + 496., 92., 36.);

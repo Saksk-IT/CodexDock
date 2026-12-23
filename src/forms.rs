@@ -1,5 +1,5 @@
 use crate::{
-    model::{TestSettings, DEFAULT_TEST_MODEL, PELICAN_LABEL},
+    model::{TestSettings, DEFAULT_TEST_MODEL},
     paint::*,
     upstream::{TEST_EFFORTS, TEST_MODELS},
 };
@@ -14,7 +14,11 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
+        UI::{
+            Controls::{Dialogs::*, GetComboBoxInfo, COMBOBOXINFO},
+            Input::KeyboardAndMouse::SetFocus,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -176,7 +180,6 @@ pub struct Form {
     pub test_accounts: Vec<String>,
     model_picker: Option<HWND>,
     effort: &'static str,
-    other_prompt: String,
     reply_kind: Option<&'static str>,
     pub unit_confirmation: Option<crate::app::inspector::Notice>,
 }
@@ -197,7 +200,12 @@ impl Drop for Form {
 // may already be borrowed. Read the palette from the control, not the app.
 const EDIT_THEME: isize = 0x43440000;
 pub(crate) unsafe fn edit_brush(wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-    let style = GetWindowLongPtrW(HWND(lp.0 as _), GWLP_USERDATA);
+    let field = HWND(lp.0 as _);
+    let mut style = GetWindowLongPtrW(field, GWLP_USERDATA);
+    if style & !3 != EDIT_THEME {
+        let parent = GetParent(field).ok()?;
+        style = GetWindowLongPtrW(parent, GWLP_USERDATA);
+    }
     if style & !3 != EDIT_THEME {
         return None;
     }
@@ -260,15 +268,10 @@ impl Form {
             test_accounts: Vec::new(),
             model_picker: None,
             effort: TestSettings::default_effort(DEFAULT_TEST_MODEL),
-            other_prompt: String::new(),
             reply_kind: None,
             unit_confirmation: None,
         };
         let mut y = if help.is_empty() { 84. } else { 142. };
-        if key.0 == "libraryTest" {
-            f.other_prompt = crate::upstream::PELICAN.into();
-            y += 46.;
-        }
         for (label, value) in items {
             let (left, width) = match (key.0, f.fields.len()) {
                 ("interval", 0) => (26., 256.),
@@ -414,6 +417,24 @@ impl Form {
             .0;
         Ok(())
     }
+    fn combo_info(picker: HWND) -> Option<COMBOBOXINFO> {
+        let mut info = COMBOBOXINFO {
+            cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            GetComboBoxInfo(picker, &mut info).ok()?;
+        }
+        Some(info)
+    }
+    pub fn open_models(&self) {
+        if let Some(picker) = self.model_picker {
+            unsafe {
+                let _ = SetFocus(picker);
+                SendMessageW(picker, CB_SHOWDROPDOWN, WPARAM(1), LPARAM(0));
+            }
+        }
+    }
     pub fn model_selected(&mut self, hwnd: HWND) {
         if self.model_picker == Some(hwnd) {
             let index = unsafe { SendMessageW(hwnd, CB_GETCURSEL, WPARAM(0), LPARAM(0)) };
@@ -440,23 +461,44 @@ impl Form {
     }
     #[cfg(test)]
     pub(crate) unsafe fn print_review(&self, dc: HDC, c: &Canvas) {
-        // WM_PRINTCLIENT paints the real EDIT at its origin on our memory DC.
-        for e in &self.fields {
+        let paint = |hwnd, left: f32, top: f32, children: bool| {
             let saved = SaveDC(dc);
             assert!(saved > 0);
-            let x = ((c.left + self.rect.0 + e.rect.0 + 8.) * c.scale) as i32;
-            let y = ((self.rect.1 + e.rect.1 + 5.) * c.scale) as i32;
+            let x = ((c.left + self.rect.0 + left) * c.scale) as i32;
+            let y = ((self.rect.1 + top) * c.scale) as i32;
             assert!(SetViewportOrgEx(dc, x, y, None).as_bool());
             let mut r = RECT::default();
-            GetClientRect(e.hwnd, &mut r).unwrap();
+            GetClientRect(hwnd, &mut r).unwrap();
             IntersectClipRect(dc, 0, 0, r.right, r.bottom);
+            let flags = PRF_CLIENT
+                | PRF_ERASEBKGND
+                | if children {
+                    PRF_CHILDREN | PRF_NONCLIENT
+                } else {
+                    0
+                };
             SendMessageW(
-                e.hwnd,
-                WM_PRINTCLIENT,
+                hwnd,
+                if children { WM_PRINT } else { WM_PRINTCLIENT },
                 WPARAM(dc.0 as usize),
-                LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize),
+                LPARAM(flags as isize),
             );
             assert!(RestoreDC(dc, saved).as_bool());
+        };
+        for e in &self.fields {
+            paint(e.hwnd, e.rect.0 + 8., e.rect.1 + 5., false);
+        }
+        if let Some(picker) = self.model_picker {
+            if let Some(info) = Self::combo_info(picker) {
+                paint(
+                    info.hwndItem,
+                    30. + info.rcItem.left as f32 / c.scale,
+                    self.rect.3 - 139. + info.rcItem.top as f32 / c.scale,
+                    false,
+                );
+            } else {
+                paint(picker, 30., self.rect.3 - 139., true);
+            }
         }
     }
     pub fn layout(&mut self, c: &Canvas) {
@@ -494,12 +536,23 @@ impl Form {
                 let _ = SetWindowPos(
                     picker,
                     None,
-                    ((c.left + x + 26.) * s) as i32,
-                    ((y + h - 140.) * s) as i32,
-                    (201. * s) as i32,
+                    ((c.left + x + 30.) * s) as i32,
+                    ((y + h - 139.) * s) as i32,
+                    (187. * s) as i32,
                     (300. * s) as i32,
                     SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE,
                 );
+                // Keep the native editable combo, list and keyboard behavior. Draw
+                // only its frame and dropdown affordance in the form theme.
+                if let Some(info) = Self::combo_info(picker) {
+                    let r = info.rcItem;
+                    if r.right > r.left && r.bottom > r.top {
+                        let region = CreateRectRgnIndirect(&r);
+                        if !region.is_invalid() && SetWindowRgn(picker, region, true) == 0 {
+                            let _ = DeleteObject(region);
+                        }
+                    }
+                }
             }
         }
         for e in &self.fields {
@@ -517,20 +570,6 @@ impl Form {
                 );
             }
         }
-    }
-    pub fn switch_test_prompt(&mut self, mode: usize) -> Result<()> {
-        if self.key.0 == "libraryTest" && self.key.1 != mode {
-            let current = self.values()?.remove(0);
-            let input = self.fields[0].hwnd;
-            unsafe {
-                SetWindowTextW(input, &HSTRING::from(&self.other_prompt))?;
-                let _ = SetFocus(input);
-            }
-            self.other_prompt = current;
-            self.key.1 = mode;
-            self.error.clear();
-        }
-        Ok(())
     }
     pub fn paste(&self) {
         if let Some(e) = self.fields.first() {
@@ -663,11 +702,16 @@ impl Form {
     }
     pub fn theme_controls(&self, c: &Canvas) {
         let style = EDIT_THEME | c.dark as isize | ((self.reply_kind.is_some() as isize) << 1);
-        for field in &self.fields {
+        for hwnd in self.fields.iter().map(|f| f.hwnd).chain(self.model_picker) {
             unsafe {
-                if GetWindowLongPtrW(field.hwnd, GWLP_USERDATA) != style {
-                    SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, style);
-                    let _ = InvalidateRect(field.hwnd, None, true);
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != style {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, style);
+                    let _ = InvalidateRect(hwnd, None, true);
+                    if Some(hwnd) == self.model_picker {
+                        if let Some(info) = Self::combo_info(hwnd) {
+                            let _ = InvalidateRect(info.hwndItem, None, true);
+                        }
+                    }
                 }
             }
         }
@@ -697,24 +741,6 @@ impl Form {
         } else {
             c.wrap(Rect(x + 26., y + 82., w - 52., 55.), &self.help, 13, SUB);
         }
-        if self.key.0 == "libraryTest" {
-            for (mode, dx, icon, label) in [
-                (1, 0., "pen", "自定义提示词"),
-                (0, 270., "lab", PELICAN_LABEL),
-            ] {
-                let r = Rect(x + 26. + dx, y + 138., 262., 36.);
-                let selected = self.key.1 == mode;
-                let ink = if selected { BLUE } else { INK };
-                c.hit(r, ("testMode", mode));
-                c.fill(r, if selected { LIGHT } else { PAPER }, 8.);
-                c.outline(r, if selected || c.over(r) { BLUE } else { LINE }, 8.);
-                c.glyph(icon, r.0 + 14., r.1 + 10., 16., ink);
-                c.t(r.0 + 39., r.1 + 5., 180., label, 13, ink, selected);
-                if selected {
-                    c.glyph("check", r.0 + r.2 - 30., r.1 + 10., 16., BLUE);
-                }
-            }
-        }
         for e in &self.fields {
             let r = e.rect;
             c.t(x + r.0, y + r.1 - 29., r.2, &e.label, 14, INK, false);
@@ -722,6 +748,13 @@ impl Form {
         }
         if self.model_picker.is_some() {
             let top = y + h - 140.;
+            let r = Rect(x + 26., top, 201., 34.);
+            c.fill(r, PAPER, 7.);
+            c.outline(r, if c.over(r) { BLUE } else { 0xcbd9ff }, 7.);
+            let xx = x + 210.;
+            c.line(xx - 4., top + 15., xx, top + 19., SUB, 1.4);
+            c.line(xx, top + 19., xx + 4., top + 15., SUB, 1.4);
+            c.hit(Rect(x + 196., top, 31., 34.), ("testModels", 0));
             c.t(
                 x + 26.,
                 top - 29.,

@@ -1343,13 +1343,15 @@ impl App {
                 _ => Ok(()),
             };
         }
-        if matches!(key, "testMode" | "testEffort") {
+        if key == "testModels" {
+            if let Some(f) = &self.form {
+                f.open_models();
+            }
+            return Ok(());
+        }
+        if key == "testEffort" {
             if let Some(f) = &mut self.form {
-                if key == "testMode" {
-                    f.switch_test_prompt(k)?;
-                } else {
-                    f.select_effort(k);
-                }
+                f.select_effort(k);
             }
             return Ok(());
         }
@@ -2231,7 +2233,7 @@ impl App {
                 }
                 return Ok(());
             }
-            "send" | "libraryTest" => {
+            "send" => {
                 ensure!(!v[0].is_empty(), "请输入提示词");
                 let wake = self.page == 3;
                 let mut targets = self.batch();
@@ -2242,15 +2244,12 @@ impl App {
                     "请核对所选账号"
                 );
                 let (custom, test) = if wake {
-                    ensure!(key == "send", "请从唤醒页面发起");
                     (false, None)
                 } else {
                     let form = self.form.as_ref().context("请重新选择测试账号")?;
-                    let library = key == "libraryTest";
-                    let expected_page = if library { 1 } else { 4 };
                     targets.retain(|&i| self.data.accounts[i].active());
                     ensure!(
-                        self.page == expected_page
+                        self.page == 4
                             && !targets.is_empty()
                             && targets
                                 .iter()
@@ -2258,10 +2257,7 @@ impl App {
                                 .eq(&form.test_accounts),
                         "可测试账号已变化，请关闭窗口重新核对"
                     );
-                    (
-                        if library { k == 1 } else { self.custom_test },
-                        Some(form.test_settings()?),
-                    )
+                    (self.custom_test, Some(form.test_settings()?))
                 };
                 return self.queue_messages(targets, test, custom, v[0].clone());
             }

@@ -13,6 +13,24 @@ impl App {
             targets.len() == self.selected.len(),
             "可见账号已变化，请核对所选账号"
         );
+        if library {
+            ensure!(self.page == 1, "请从账号库发起");
+            let mut draft = composer::TaskDraft::new()?;
+            for i in targets {
+                let account = &self.data.accounts[i];
+                draft.library.push((account.id.clone(), account.active()));
+                if account.active() {
+                    draft.selected.insert(account.id.clone());
+                }
+            }
+            ensure!(
+                !draft.selected.is_empty(),
+                "所选账号均未通过验证，请先授权或刷新验证"
+            );
+            self.ui.composer = Some(draft);
+            self.popup = Some(Popup::NewTask);
+            return Ok(());
+        }
         let ids: Vec<_> = targets
             .into_iter()
             .map(|i| &self.data.accounts[i])
@@ -28,9 +46,7 @@ impl App {
         if skipped > 0 {
             detail.push_str(&format!("跳过 {skipped} 个未验证账号。"));
         }
-        let (action, title, prompt) = if library {
-            (("libraryTest", 1), "账号测智", DEFAULT_TEST_PROMPT)
-        } else if self.custom_test {
+        let (action, title, prompt) = if self.custom_test {
             (("send", 0), "自定义提示词", DEFAULT_TEST_PROMPT)
         } else {
             (("send", 0), PELICAN_LABEL, PELICAN)

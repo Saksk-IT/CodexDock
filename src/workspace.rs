@@ -1715,7 +1715,14 @@ fn filter_box(c: &mut Canvas, x: f32, top: f32, label: &str, action: Action) {
     c.center(Rect(x + 101., r.1 + 2., 22., 26.), "⌄", 15, SUB, false);
 }
 
-pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, scroll: f32) {
+pub(super) fn filter_menu(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &Workbench,
+    p: Popup,
+    scroll: f32,
+    other_tasks: bool,
+) {
     use crate::app::workbench::TASK_KINDS;
     let Rect(l, _, w, _) = body(c, ui, 0.);
     if p == Popup::TaskKinds {
@@ -1724,6 +1731,7 @@ pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, s
         ];
         let options = TASK_KINDS
             .iter()
+            .take(TASK_KINDS.len() - usize::from(!other_tasks))
             .enumerate()
             .map(|(n, name)| {
                 (
@@ -2302,7 +2310,7 @@ pub(super) fn records(
     tasks: &Tasks,
     ops: &Operations,
     batches: &[TestBatch],
-) -> f32 {
+) -> (f32, bool) {
     use codexdock_core::workbench::{task_matches, TASK_FILTERS};
     struct Row<'a> {
         stamp: i64,
@@ -2417,6 +2425,11 @@ pub(super) fn records(
     for row in &mut rows {
         row.title = task_label(row.title);
     }
+    // Keep the fallback category available for historical/uncategorized operations.
+    let other_tasks = ui.task_kind == TASK_KINDS.len() - 1
+        || rows
+            .iter()
+            .any(|r| !TASK_KINDS[..TASK_KINDS.len() - 1].contains(&r.title));
     let empty =
         rows.is_empty() && ui.task_search.is_empty() && ui.task_filter == 0 && ui.task_kind == 0;
     if !empty {
@@ -2520,7 +2533,7 @@ pub(super) fn records(
         c.center(Rect(x, mid - 21., w, 27.), label, 19, INK, true);
         c.center(Rect(x, mid + 15., w, 20.), desc, 14, SUB, false);
         c.button(Rect(cx - 62., mid + 59., 124., 36.), button, (action, 0), 1);
-        return y + h + 8.;
+        return (y + h + 8., other_tasks);
     }
     let expanded = ui.expanded_test.as_ref().and_then(|saved| {
         let idx = ui
@@ -2732,7 +2745,7 @@ pub(super) fn records(
             }
         }
     }
-    y + 6.
+    (y + 6., other_tasks)
 }
 
 pub(super) fn dropdown(c: &mut Canvas, r: Rect, text: &str, action: Action) {
@@ -3117,16 +3130,12 @@ pub(super) fn settings(
 // Anchor to the actual hit rectangle after scrolling, folding or changing views.
 pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &str, Action)]) {
     let width = 184.;
-    // Keep the catch-all category accessible within the same menu bounds.
-    let step = if rows.first().is_some_and(|r| r.2 .0 == "taskKind") {
-        32.5
-    } else {
-        37.
-    };
+    let step = 37.;
     let height = rows.len() as f32 * step + 14.;
     let Rect(ax, ay, aw, ah) = anchor.unwrap_or(Rect(WIDTH + c.left - 48., 64., 16., 22.));
     let (inset, gap) = match rows.first().map(|x| x.2 .0) {
         Some("unitCli") if ay > 100. => (4., 4.),
+        Some("recordSettings") => (-8., 9.),
         Some("profileSheet") => (1., if aw <= 40. { 9. } else { 6. }),
         _ => (0., 5.),
     };
@@ -3162,9 +3171,8 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
     c.fill(panel, PAPER, 11.);
     c.outline(panel, LINE, 11.);
     for (j, &(icon, label, action)) in rows.iter().enumerate() {
-        let row_y = y + 7. + j as f32 * step;
-        let top = row_y + (step - 37.) * 0.5;
-        let hit = Rect(x + 5., row_y, width - 10., step);
+        let top = y + 7. + j as f32 * step;
+        let hit = Rect(x + 5., top, width - 10., step);
         c.hit(hit, action);
         c.menu_actions.push(action);
         let warning = matches!(
@@ -3174,7 +3182,7 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
         if c.menu_focus
             .map_or_else(|| c.over(hit), |key| key == action)
         {
-            let r = Rect(x + 5., row_y + 2., width - 10., step - 4.);
+            let r = Rect(x + 5., top + 2., width - 10., step - 4.);
             c.fill(
                 r,
                 if c.pressed == Some(action) {

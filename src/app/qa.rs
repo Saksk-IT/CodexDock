@@ -1508,12 +1508,17 @@ impl App {
         self.act(("layout", 1));
         snapshot(self, "library-list-selection");
         self.click_visible(("libraryTest", 0));
+        let draft = self.ui.composer.as_ref().unwrap();
+        assert_eq!(draft.prompt(), "ciallo");
+        assert_eq!(draft.selected.len(), 2);
+        assert_eq!(self.compose_rows(draft), vec![0, 2]);
+        snapshot(self, "library-prompt");
+        self.click_visible(("editTask", 0));
         let form = self.form.as_ref().unwrap();
         assert_eq!(form.values().unwrap(), ["ciallo"]);
-        assert_eq!(form.test_accounts.len(), 2);
         let default = TestSettings::new("gpt-6.3-astra", "max").unwrap();
         assert_eq!(form.test_settings().unwrap(), default);
-        snapshot(self, "library-prompt");
+        snapshot(self, "library-prompt-edit");
         let picker = unsafe { FindWindowExW(self.hwnd, None, w!("ComboBox"), None).unwrap() };
         unsafe {
             use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
@@ -1529,28 +1534,26 @@ impl App {
             let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
             SetWindowTextW(input, w!("我的提示词")).unwrap();
         }
-        self.click_visible(("testMode", 0));
-        assert_eq!(
-            self.form.as_ref().unwrap().test_settings().unwrap().effort,
-            "xhigh"
-        );
-        assert_eq!(self.form.as_ref().unwrap().values().unwrap(), [PELICAN]);
-        self.draw().unwrap();
-        self.click_visible(("testMode", 1));
-        assert_eq!(
-            self.form.as_ref().unwrap().values().unwrap(),
-            ["我的提示词"]
-        );
-
-        // A background refresh changed who would receive the prompt.
-        self.data.accounts[1].access = Access::Verified;
         self.act(("submit", 0));
-        assert!(self.form.as_ref().unwrap().error.contains("已变化") && self.idle());
+        assert!(self.form.is_none());
+        self.act(("composeMode", 1));
+        let draft = self.ui.composer.as_ref().unwrap();
+        assert_eq!(draft.settings.effort, "xhigh");
+        assert_eq!(draft.prompt(), PELICAN);
+        self.act(("composeMode", 0));
+        assert_eq!(self.ui.composer.as_ref().unwrap().prompt(), "我的提示词");
+        self.act(("reviewTask", 0));
+        assert!(self.ui.composer.as_ref().unwrap().confirming);
+        self.data.accounts[1].access = Access::Verified;
+        self.act(("dispatchTask", 0));
+        assert!(self.notice.contains("已变化") && self.idle());
         self.dismiss();
         self.data.accounts[1].access = Access::Pending;
         self.act(("layout", 0));
         snapshot(self, "library-selection");
         self.click_visible(("libraryTest", 0));
+        self.draw().unwrap();
+        self.click_visible(("editTask", 0));
         assert_eq!(
             self.form.as_ref().unwrap().test_settings().unwrap(),
             default
@@ -1564,6 +1567,10 @@ impl App {
         self.click_visible(("testEffort", 2));
         self.draw().unwrap();
         self.click_visible(("submit", 0));
+        self.draw().unwrap();
+        self.click_visible(("reviewTask", 0));
+        self.draw().unwrap();
+        self.click_visible(("dispatchTask", 0));
         wait(self, |a| a.idle());
         assert!(matches!(self.popup, Some(Popup::TestResults(0))));
         assert_eq!(self.page, 1);

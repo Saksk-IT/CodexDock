@@ -231,7 +231,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if msg == WM_COMMAND && lp.0 != 0 && (wp.0 >> 16) as u32 == EN_VSCROLL {
         let _ = InvalidateRect(hwnd, None, false);
     }
-    if matches!(msg, WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC) {
+    if matches!(
+        msg,
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX
+    ) {
         if let Some(result) = crate::forms::edit_brush(wp, lp) {
             return result;
         }

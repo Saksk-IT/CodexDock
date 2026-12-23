@@ -454,6 +454,7 @@ pub(super) fn picker(
     c: &mut Canvas,
     m: &Model,
     target: Target,
+    from_network: bool,
     ui: &ProxyPanel,
     picked: Option<usize>,
     offset: &mut f32,
@@ -464,19 +465,40 @@ pub(super) fn picker(
     };
     let running = unit.is_some_and(|u| u.profile.last_pid.is_some());
     let pending = unit.is_some_and(|u| u.pending_proxy.is_some());
-    let h = (c.height - 28.).min(if unit.is_some() { 574. } else { 484. });
+    let catalog = from_network && unit.is_some();
+    let h = (c.height - 28.).min(if catalog {
+        590.
+    } else if unit.is_some() {
+        574.
+    } else {
+        484.
+    });
     let title = unit.map_or_else(
         || "设置账号代理".to_string(),
-        |u| format!("设置实例代理 · {}", u.profile.name),
+        |u| {
+            if catalog {
+                "设置实例代理".into()
+            } else {
+                format!("设置实例代理 · {}", u.profile.name)
+            }
+        },
     );
     let r = inspector::head(c, 600., h, &title);
     let (l, y) = (r.0 + 28., r.1);
     let bottom = y + h;
     let top = if let Some(u) = unit {
         workspace::number(c, Rect(l, y + 94., 29., 29.), u.number);
-        c.t(l + 41., y + 94., 355., &u.profile.name, 15, INK, true);
+        c.t(
+            l + 41.,
+            y + 94.,
+            if catalog { 90. } else { 355. },
+            &u.profile.name,
+            15,
+            INK,
+            true,
+        );
         c.badge(
-            Rect(l + 480., y + 97., 62., 23.),
+            Rect(l + if catalog { 135. } else { 480. }, y + 97., 62., 23.),
             if running { "运行中" } else { "已停止" },
             if running { GREEN } else { SUB },
             if running { 0xe5f6ef } else { BG },
@@ -491,21 +513,33 @@ pub(super) fn picker(
             INK,
             true,
         );
-        c.fill(Rect(l, y + 187., 544., 1.), LINE, 0.);
-        c.t(
-            l,
-            y + 207.,
-            237.,
-            if running {
-                "下次启动时使用"
-            } else {
-                "选择实例网络"
-            },
-            15,
-            INK,
-            true,
-        );
-        y + 248.
+        if catalog {
+            workspace::search_box(
+                c,
+                Rect(l, y + 192., 544., 35.),
+                &ui.node_filter,
+                "搜索节点名称",
+                ("proxyFind", 0),
+                ("proxyShowAll", 0),
+            );
+            y + 244.
+        } else {
+            c.fill(Rect(l, y + 187., 544., 1.), LINE, 0.);
+            c.t(
+                l,
+                y + 207.,
+                237.,
+                if running {
+                    "下次启动时使用"
+                } else {
+                    "选择实例网络"
+                },
+                15,
+                INK,
+                true,
+            );
+            y + 248.
+        }
     } else {
         if let Target::Account(k) = target {
             let (via, id) = description(m, target);
@@ -523,21 +557,27 @@ pub(super) fn picker(
         }
         y + 146.
     };
-    let tools = if unit.is_some() { y + 202. } else { y + 20. };
-    if ui.node_filter.is_empty() {
-        c.tile(
-            Rect(l + 404., tools, 32., 32.),
-            "search",
-            ("proxyFind", 0),
-            false,
-        );
+    let tools = if unit.is_some() && !catalog {
+        y + 202.
     } else {
-        c.button(
-            Rect(l + 305., tools, 128., 32.),
-            "清除筛选",
-            ("proxyShowAll", 0),
-            0,
-        );
+        y + 20.
+    };
+    if !catalog {
+        if ui.node_filter.is_empty() {
+            c.tile(
+                Rect(l + 404., tools, 32., 32.),
+                "search",
+                ("proxyFind", 0),
+                false,
+            );
+        } else {
+            c.button(
+                Rect(l + 305., tools, 128., 32.),
+                "清除筛选",
+                ("proxyShowAll", 0),
+                0,
+            );
+        }
     }
     c.tile(
         Rect(l + 448., tools, 32., 32.),
@@ -557,20 +597,24 @@ pub(super) fn picker(
         )
         .collect::<Vec<_>>();
     let viewport = (bottom - top - 135.).max(48.);
-    let limit = (rows.len() as f32 * 47. - viewport).max(0.);
+    let step = if catalog { 50. } else { 47. };
+    let limit = (rows.len() as f32 * step - viewport).max(0.);
     *offset = offset.clamp(0., limit);
 
     c.clip(Rect(l - 1., top, 546., viewport));
     for (idx, &k) in rows.iter().enumerate() {
-        let yy = top + idx as f32 * 47. - *offset;
+        let yy = top + idx as f32 * step - *offset;
         let a = yy.max(top);
-        let b = (yy + 47.).min(top + viewport);
+        let b = (yy + step).min(top + viewport);
         if a >= b {
             continue;
         }
         let row = Rect(l, yy + 1., 544., 44.);
         let on = picked == k;
-        if on || c.over(row) {
+        if catalog && idx > 0 {
+            c.fill(Rect(l, yy - 1., 544., 1.), LINE, 0.);
+        }
+        if on && !catalog || c.over(row) {
             c.fill(row, if on { LIGHT } else { BG }, 8.);
             if on {
                 c.outline(row, 0xb5c8ff, 8.);
