@@ -314,6 +314,8 @@ fn plan(a: &Account) -> String {
 mod activity;
 #[path = "automation.rs"]
 mod automation;
+#[path = "inspector.rs"]
+mod inspector;
 #[path = "library.rs"]
 mod library;
 fn box_head(c: &mut Canvas, w: f32, h: f32, title: &str) -> (f32, f32) {
@@ -1060,6 +1062,9 @@ impl App {
             }
         } else if let Some(p) = self.popup {
             match p {
+                Popup::Inspector => {
+                    self.sheet_end = inspector::draw(c, m, &self.inspector, self.sheet)
+                }
                 Popup::AccountUsage(i, k) => activity::account_usage(c, m, i, k),
                 Popup::TaskKinds | Popup::SessionUnits(_) => {
                     workspace::filter_menu(c, m, &self.ui, p, self.scroll)
@@ -1381,9 +1386,20 @@ impl App {
                         c,
                         anchor,
                         &[
-                            ("user", "账号资料", ("edit", k)),
+                            ("user", "账号资料", ("profileSheet", k)),
                             ("globe", "账号代理", ("accountProxy", k)),
-                            ("key", auth, ("login", k)),
+                            (
+                                "key",
+                                auth,
+                                (
+                                    if self.authorizations.contains_key(&a.id) {
+                                        "login"
+                                    } else {
+                                        "authSheet"
+                                    },
+                                    k,
+                                ),
+                            ),
                             (
                                 "history",
                                 "查看任务记录",

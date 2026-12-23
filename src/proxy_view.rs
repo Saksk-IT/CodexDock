@@ -58,7 +58,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
         Rect(end - 125., top + 13., 125., 35.),
         "upload",
         "导入 YAML",
-        ("proxyFile", 0),
+        ("importNodes", 0),
         true,
     );
     c.fill(Rect(l, top + 114., width, 1.), LINE, 0.);

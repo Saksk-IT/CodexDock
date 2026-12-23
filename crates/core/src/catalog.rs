@@ -197,3 +197,28 @@ pub fn matches_labels(
 pub fn matches_quality(flagged: bool, filter: Option<bool>) -> bool {
     filter.is_none_or(|wanted| wanted == flagged)
 }
+
+/// Conservative "add only" import. Never replace an existing login or guess
+/// between workspaces sharing an address. The full merge flow remains separate.
+pub fn new_addresses<'a>(
+    existing: impl IntoIterator<Item = &'a str>,
+    incoming: impl IntoIterator<Item = &'a str>,
+) -> Vec<bool> {
+    let mut seen: std::collections::HashSet<_> =
+        existing.into_iter().map(str::to_lowercase).collect();
+    incoming
+        .into_iter()
+        .map(|email| seen.insert(email.to_lowercase()))
+        .collect()
+}
+
+#[test]
+fn new_addresses_preserve_first_occurrence_and_never_replace() {
+    assert_eq!(
+        new_addresses(
+            ["a@example.com"],
+            ["B@example.com", "a@example.com", "b@example.com"]
+        ),
+        [true, false, false]
+    );
+}

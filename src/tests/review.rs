@@ -357,7 +357,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.act(("sessionSort", 0));
         shot(a, "sessions-selected");
         a.click_visible(("confirmSessions", 0));
-        assert_eq!(a.form.as_ref().unwrap().key.0, "resumeSelected");
+        assert!(
+            a.popup == Some(Popup::Inspector) && a.inspector.notice.action == ("applyManual", 0)
+        );
+        shot(a, "manual");
         a.dismiss();
         assert!(a.idle());
         a.act(("sessionPrivacy", 0));
@@ -390,7 +393,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.page = 1;
         a.act(("more", 0));
         shot(a, "accountmenu");
-        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("login", 0)));
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("authSheet", 0)));
         let recent = std::mem::take(&mut a.ui.recent);
         a.click_visible(("accountTest", 0));
         a.ui.recent = recent;
@@ -443,6 +446,75 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         );
         a.data.accounts[1].contact.group = old_group;
         a.data.accounts[1].contact.tags = old_tags;
+        let tap = |a: &mut App, key| {
+            a.draw_theme(false).unwrap();
+            a.click_visible(key);
+        };
+        tap(a, ("addSheet", 0));
+        a.inspector
+            .input(0, vec!["review@example.com".into()])
+            .unwrap();
+        a.inspector.input(1, vec!["文档校对".into()]).unwrap();
+        a.inspector.input(2, vec!["备用组".into()]).unwrap();
+        shot(a, "add");
+        a.dismiss();
+        tap(a, ("importSheet", 0));
+        shot(a, "import");
+        tap(a, ("importMode", 1));
+        a.inspector
+            .input(
+                5,
+                vec![format!(
+                    "{}\nfirst@example.com\nsecond@example.com\nthird@example.com",
+                    a.data.accounts[1].contact.email
+                )],
+            )
+            .unwrap();
+        tap(a, ("reviewImport", 0));
+        assert_eq!((a.inspector.imports.len(), a.inspector.skipped), (3, 1));
+        shot(a, "importcheck");
+        a.dismiss();
+        tap(a, ("exportSheet", 0));
+        shot(a, "export");
+        tap(a, ("reviewExport", 0));
+        shot(a, "exportcheck");
+        a.dismiss();
+        a.selected.extend([0, 1, 2]);
+        tap(a, ("editBatch", 0));
+        a.inspector.input(2, vec!["研发组".into()]).unwrap();
+        shot(a, "batch");
+        let original = a.data.accounts[1].contact.group.clone();
+        a.dismiss();
+        assert_eq!(a.data.accounts[1].contact.group, original);
+        a.selected.clear();
+        a.act(("authFull", 7));
+        shot(a, "auth");
+        tap(a, ("manualHelp", 0));
+        shot(a, "callback");
+        tap(a, ("prepareCallback", 0));
+        shot(a, "identity");
+        a.dismiss();
+        a.act(("profileSheet", 3));
+        shot(a, "accountdetail");
+        a.dismiss();
+        for i in 0..8 {
+            a.act(("profileSheet", i));
+            assert_eq!(a.inspector.current(&a.data).unwrap(), i);
+            shot(a, &format!("acct{i}_profile"));
+            tap(a, ("privateFields", 0));
+            shot(a, &format!("acct{i}_private"));
+            tap(a, ("back", 0));
+            assert!(a.popup == Some(Popup::Inspector));
+            a.dismiss();
+            a.act(("more", i));
+            tap(a, ("authSheet", i));
+            shot(a, &format!("acct{i}_auth"));
+            tap(a, ("reviewIdentity", 0));
+            shot(a, &format!("acct{i}_identity"));
+            assert_eq!(a.inspector.current(&a.data).unwrap(), i);
+            a.dismiss();
+        }
+        assert!(a.idle() && a.authorizations.is_empty());
         for i in 0..8 {
             if i < 7 {
                 a.complete_fixture_refresh(i, false);
@@ -545,6 +617,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             }
             a.scope = Some(i);
             a.page = DETAIL;
+            a.ui.tab = 0;
+            a.act(("profileSheet", a.data.account(i).unwrap()));
+            shot(a, &format!("unit{i}_profile"));
+            a.dismiss();
             a.ui.tab = 2;
             a.act(("openRule", i + 1));
             shot(a, &format!("unit{i}_auto"));
@@ -657,6 +733,38 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.picked = None;
             a.ui.tab = 0;
         }
+        let tap = |a: &mut App, key| {
+            a.draw_theme(false).unwrap();
+            a.click_visible(key);
+        };
+        a.scope = None;
+        a.page = TASKS;
+        tap(a, ("exportLog", 0));
+        shot(a, "diagnosis");
+        a.dismiss();
+        a.page = SETTINGS;
+        a.ui.settings_tab = 0;
+        tap(a, ("monitorInfo", 0));
+        shot(a, "permission");
+        a.dismiss();
+        a.ui.settings_tab = 3;
+        tap(a, ("aboutCheck", 0));
+        for _ in 0..150 {
+            a.poll_version();
+            if a.popup.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(a.popup == Some(Popup::Inspector));
+        shot(a, "update");
+        a.dismiss();
+        a.ui.settings_tab = 0;
+        a.page = 6;
+        a.proxy_ui.tab = 2;
+        tap(a, ("importNodes", 0));
+        shot(a, "importnode");
+        a.dismiss();
         a.scope = None;
         a.page = 6;
         a.proxy_ui.tab = 0;
@@ -1195,6 +1303,26 @@ fn review_desktop_window() {
         assert!(APP.with(|c| c.borrow().as_ref().unwrap().filter.low_quality.is_none()));
         press(("more", 0));
         capture(hwnd, "window-acct0_more");
+        press(("profileSheet", 0));
+        capture(hwnd, "window-inspectProfile");
+        press(("privateFields", 0));
+        capture(hwnd, "window-inspectPrivate");
+        press(("back", 0));
+        press(("back", 0));
+        press(("more", 0));
+        press(("authSheet", 0));
+        capture(hwnd, "window-inspectAuth");
+        press(("reviewIdentity", 0));
+        capture(hwnd, "window-inspectIdentity");
+        press(("back", 0));
+        press(("back", 0));
+        press(("importSheet", 0));
+        capture(hwnd, "window-inspectImport");
+        press(("back", 0));
+        press(("exportSheet", 0));
+        press(("reviewExport", 0));
+        capture(hwnd, "window-exportcheck");
+        press(("back", 0));
         press(("back", 0));
         press(("searchAccounts", 0));
         capture(hwnd, "window-search");

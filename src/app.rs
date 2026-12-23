@@ -21,6 +21,7 @@ use std::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 mod batches;
 pub(crate) mod composer;
+pub(crate) mod inspector;
 mod operations;
 mod panels;
 pub(crate) mod workbench;
@@ -90,6 +91,7 @@ pub enum ResetOrder {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Popup {
+    Inspector,
     DesktopUpdates,
     BatchSettings,
     Batch(usize),
@@ -140,6 +142,7 @@ pub struct App {
     pub log_details: bool,
     pub log_run: Option<recovery::RunKey>,
     pub log_filter: Option<(i32, String)>,
+    pub inspector: inspector::Inspector,
     pub proxy_ui: ProxyPanel,
     pub sheet: f32,
     pub sheet_end: f32,
@@ -224,6 +227,7 @@ impl App {
             log_filter: None,
             log_run: None,
             log_details: false,
+            inspector: Default::default(),
             proxy_ui: ProxyPanel::default(),
             sheet: 0.,
             sheet_end: 0.,
@@ -958,12 +962,7 @@ impl App {
             self.preview_unavailable();
             changed = true;
         }
-        if let Some(notify) = self.updater.tick(&self.data.updates) {
-            if notify && self.form.is_none() && self.popup.is_none() {
-                self.toast(self.updater.status.clone());
-            }
-            changed = true;
-        }
+        changed |= self.poll_version();
         let mut hidden_error = None;
         for a in self
             .authorizations
@@ -1188,7 +1187,13 @@ impl App {
         if self.form.take().is_none()
             || !matches!(
                 self.popup,
-                Some(Popup::TestResults(_) | Popup::Proxy(_) | Popup::RuleEditor | Popup::NewTask)
+                Some(
+                    Popup::Inspector
+                        | Popup::TestResults(_)
+                        | Popup::Proxy(_)
+                        | Popup::RuleEditor
+                        | Popup::NewTask
+                )
             )
         {
             self.sheet = 0.;
@@ -1215,6 +1220,7 @@ impl App {
                         self.notice.clear();
                     }
                 }
+                Some(Popup::Inspector) => self.inspector = Default::default(),
                 Some(Popup::NewTask) => self.ui.composer = None,
                 Some(Popup::Dialogue) => self.ui.dialogue = None,
                 Some(Popup::RuleEditor) => self.ui.rule_edit = None,
@@ -1318,6 +1324,11 @@ impl App {
     }
     fn handle(&mut self, (key, k): Action) -> Result<()> {
         if key == "back" {
+            if self.popup == Some(Popup::Inspector) && self.form.is_none() && self.inspector.back()
+            {
+                self.sheet = 0.;
+                return Ok(());
+            }
             self.dismiss();
             return Ok(());
         }
@@ -1417,7 +1428,18 @@ impl App {
             }
             return Ok(());
         }
-        if key == "exportLog" {
+        if key == "exportLog" && self.popup.is_none() && self.form.is_none() {
+            self.prompt(
+                "导出诊断日志",
+                "将导出操作时间、匿名编号、任务类型、批次、耗时和错误分类。",
+                "排除账号名称、凭据、目录和会话正文。",
+                "export",
+                "选择位置",
+                ("writeLog", 0),
+            );
+            return Ok(());
+        }
+        if key == "writeLog" || key == "exportLog" {
             crate::forms::export_log(self.hwnd, &self.root);
             return Ok(());
         }
@@ -1508,6 +1530,9 @@ impl App {
             }
             return Ok(());
         }
+        if self.popup == Some(Popup::Inspector) {
+            return self.inspect_action(key, k);
+        }
         if let Some(Popup::Outlet(id)) = self.popup {
             if key == "retryProbe" {
                 return self.probe_outlet(id);
@@ -1585,6 +1610,10 @@ impl App {
         self.popup = None;
         self.sheet = 0.;
         match key {
+            "profileSheet"|"addSheet"|"editBatch"|"authSheet"|"authFull"|"importSheet"|"exportSheet"=>return self.open_inspector(key,k),
+            "applyManual" => return self.restore_sessions(true),
+            "monitorInfo"=>self.prompt("任务栏会话监控","通过实例的本机连接读取会话状态。","仅显示运行中和等待交互的会话，不自动处理审批。","guard","监控设置",("interval",0)),
+            "importNodes"=>self.prompt("导入代理节点","从可信的 YAML 文件中读取节点，保留已有的节点和绑定。","跳过重名或不支持的节点。原文件可能含私密参数，请妥善保存。","upload","选择文件",("proxyFile",0)),
             "nav" => self.go(k),
             "checkCli" => {
                 let path = codex::cli()?;
@@ -2211,6 +2240,7 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "panelInput" => return self.inspector.input(k, v),
             "draftMessage" => return self.apply_message(v),
             "draftLimit" | "draftPrompt" => return self.edit_rule_field(key, &v),
             "sessionSearch" => {

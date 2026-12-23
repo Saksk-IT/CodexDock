@@ -17,7 +17,7 @@ use browser::Browser;
 use callback::Callback;
 pub use callback::Entry;
 pub(crate) use credentials::copy;
-use credentials::Credentials;
+pub(crate) use credentials::Credentials;
 pub use loopback::Callbacks;
 #[cfg(test)]
 pub(crate) use oauth::verify_cli_link;

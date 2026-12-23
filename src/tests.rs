@@ -955,7 +955,8 @@ fn native_window_and_controls() {
             a.canvas.which(library_x(585.), 77.),
             Some(("libraryTest", 0))
         );
-        assert_eq!(a.canvas.which(library_x(300.), 77.), Some(("none", 0)));
+        assert_eq!(a.canvas.which(library_x(300.), 77.), Some(("editBatch", 0)));
+        assert_eq!(a.canvas.which(library_x(350.), 77.), Some(("none", 0)));
         a.scroll_by(-10000.);
         a.act(("remove", 0));
         a.act(("submit", 0));

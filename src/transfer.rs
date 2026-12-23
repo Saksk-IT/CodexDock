@@ -882,3 +882,49 @@ pub fn export(rows: &[&Account], root: &Path, include_private: bool) -> Result<Z
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn retain_new(rows: &mut Vec<Incoming>, m: &Model) -> usize {
+    let mask = catalog::new_addresses(
+        m.accounts.iter().map(|a| a.contact.email.as_str()),
+        rows.iter().map(|a| a.contact.email.as_str()),
+    );
+    let before = rows.len();
+    let mut keep = mask.into_iter();
+    rows.retain(|_| keep.next() == Some(true));
+    before - rows.len()
+}
+
+/// Start with the normal public metadata export. Never leak unselected
+/// private extensions when only one of the two checkboxes is selected.
+pub(crate) fn export_selection(
+    rows: &[&Account],
+    root: &Path,
+    [meta, pass, otp]: [bool; 3],
+) -> Result<Zeroizing<Vec<u8>>> {
+    ensure!(!rows.is_empty(), "没有可导出的账号");
+    let mut result = Vec::new();
+    for (n, a) in rows.iter().enumerate() {
+        let mut value =
+            export_row(a, root, false).with_context(|| format!("第 {} 条导出核对失败", n + 1))?;
+        let object = value.as_object_mut().context("导出格式无效")?;
+        if meta {
+            nonempty(object, "account_note", &a.contact.note);
+        } else {
+            for key in ["tags", "group", "account_note"] {
+                object.remove(key);
+            }
+        }
+        if pass || otp {
+            let fields = Fields::load(a)?;
+            for (key, item) in fields.extra {
+                if (pass && matches!(key.as_str(), "account_password" | "accountPassword"))
+                    || (otp && matches!(key.as_str(), "two_factor_secret" | "twoFactorSecret"))
+                {
+                    object.insert(key, item);
+                }
+            }
+        }
+        result.push(value);
+    }
+    Ok(Zeroizing::new(serde_json::to_vec_pretty(&result)?))
+}

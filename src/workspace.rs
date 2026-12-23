@@ -1242,7 +1242,7 @@ pub(super) fn detail(
             Rect(right - 255., y + 19., 108., 35.),
             "pen",
             "账号资料",
-            ("edit", k),
+            ("profileSheet", k),
             false,
         );
         c.action(
@@ -2897,7 +2897,7 @@ pub(super) fn settings(
                     (
                         "任务栏会话监控",
                         "未连接时需重启对应实例，审批和输入请回到原窗口。",
-                        Link("监控设置", ("interval", 0)),
+                        Link("监控设置", ("monitorInfo", 0)),
                     ),
                 ],
             );

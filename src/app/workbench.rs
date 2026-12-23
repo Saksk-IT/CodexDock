@@ -442,6 +442,21 @@ impl App {
             !self.tasks.busy(&a.id) && !self.reserved(&a.id) && self.ui.terminal.is_none(),
             "请等待账号操作完成"
         );
+        if !submit && items.len() == 1 {
+            let line = format!(
+                "{}  ·  {}  ·  {}",
+                u.profile.name, items[0].project, items[0].title
+            );
+            self.prompt(
+                "恢复所选会话？",
+                &line,
+                "将在原项目目录中打开终端，不自动发消息。请核对账号权限和会话内容。",
+                "terminal",
+                "在终端恢复",
+                ("applyManual", 0),
+            );
+            return Ok(());
+        }
         if !submit {
             let lines = items
                 .iter()

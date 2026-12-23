@@ -215,6 +215,9 @@ pub struct Updater {
     pub restart: bool,
 }
 impl Updater {
+    pub(crate) fn manual_check(&self) -> bool {
+        self.manual
+    }
     pub fn ready(&self) -> bool {
         self.pending.is_some()
     }

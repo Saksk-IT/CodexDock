@@ -251,7 +251,7 @@ fn assignment(c: &mut Canvas, m: &Model, k: usize, x: f32, y: f32, w: f32) {
             .find(|v| v.as_str() != "降智")
             .map_or("标签", |v| v.as_str());
         c.t(x + dx + 18., y, w - dx - 18., tag, 12, SUB, false);
-        c.hit(Rect(x + dx, y, w - dx, 26.), ("edit", k));
+        c.hit(Rect(x + dx, y, w - dx, 26.), ("profileSheet", k));
     }
 }
 fn quota_pair(
@@ -362,7 +362,16 @@ fn quota_pair(
         );
         c.hit(
             Rect(bx - 3., by, 88., 27.),
-            (if retry { "refreshOne" } else { "login" }, k),
+            (
+                if retry {
+                    "refreshOne"
+                } else if a.access == Access::Reauthorize {
+                    "authFull"
+                } else {
+                    "login"
+                },
+                k,
+            ),
         );
         return;
     }
@@ -462,6 +471,15 @@ pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
     } else {
         format!("显示 {n} / {} 个", m.accounts.len())
     };
+    if !sel.is_empty() {
+        c.action(
+            Rect(l + 164., top + 13., 102., 35.),
+            "edit",
+            "批量编辑",
+            ("editBatch", 0),
+            false,
+        );
+    }
     if let Some(time) = latest.and_then(|t| update_time(t, at)) {
         subtitle.push_str(&format!("    ·    最近更新  {time}"));
     }
@@ -469,7 +487,11 @@ pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
     c.t(
         l + 94.,
         top + 17.,
-        actions - l - 325.,
+        if sel.is_empty() {
+            actions - l - 325.
+        } else {
+            68.
+        },
         &subtitle,
         12,
         SUB,
@@ -494,7 +516,7 @@ pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
             Rect(end - 445., top + 13., 103., 35.),
             "upload",
             "导入",
-            ("files", 0),
+            ("importSheet", 0),
             false,
         );
     } else {
@@ -521,14 +543,14 @@ pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
         Rect(end - 335., top + 13., 103., 35.),
         "export",
         "导出",
-        ("backup", 0),
+        ("exportSheet", 0),
         false,
     );
     c.action(
         Rect(end - 103., top + 13., 103., 35.),
         "plus",
         "添加账号",
-        ("add", 0),
+        ("addSheet", 0),
         sel.is_empty(),
     );
     bottom
@@ -624,7 +646,7 @@ fn account_card(c: &mut Canvas, m: &Model, state: &Library<'_>, k: usize, r: Rec
         INK,
         true,
     );
-    c.hit(Rect(x + 40., y + 13., w - 87., 26.), ("edit", k));
+    c.hit(Rect(x + 40., y + 13., w - 87., 26.), ("profileSheet", k));
     c.tile(
         Rect(x + w - 42., y + 12., 28., 28.),
         "more",
@@ -801,7 +823,10 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
             INK,
             true,
         );
-        c.hit(Rect(x + 44., y + 6., owner_x - x - 60., 25.), ("edit", k));
+        c.hit(
+            Rect(x + 44., y + 6., owner_x - x - 60., 25.),
+            ("profileSheet", k),
+        );
         let plan = &a.contact.plan;
         let plan = if plan.eq_ignore_ascii_case("plus") {
             "Plus"
@@ -1283,7 +1308,12 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>, at: i64) 
                 if a.proxy.is_some() { BLUE } else { GREEN },
             );
         }
-        c.tile(Rect(edt - 63., ey, 27., 26.), "edit", ("edit", k), false);
+        c.tile(
+            Rect(edt - 63., ey, 27., 26.),
+            "edit",
+            ("profileSheet", k),
+            false,
+        );
         c.tile(Rect(edt - 36., ey, 27., 26.), "more", ("more", k), false);
         let dy = -5.;
         check(c, x + 16., y + 17. + dy, selected, ("select", k));

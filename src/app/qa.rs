@@ -347,7 +347,7 @@ impl App {
         assert_eq!(self.data.account(0), Some(2));
         snapshot(self, "detail-quota");
         for action in [
-            ("edit", 2),
+            ("profileSheet", 2),
             ("unitMenu", 0),
             ("pick", 0),
             ("editUnit", 0),
@@ -357,8 +357,11 @@ impl App {
         ] {
             self.click_visible(action);
             assert!(self.form.is_some() || self.popup.is_some(), "{action:?}");
-            if action.0 == "edit" {
-                assert_eq!(self.form.as_ref().unwrap().key, action);
+            if action.0 == "profileSheet" {
+                assert!(
+                    self.popup == Some(Popup::Inspector)
+                        && self.inspector.current(&self.data).unwrap() == 2
+                );
             } else if action.0 == "usageDetail" {
                 assert!(matches!(self.popup, Some(Popup::AccountUsage(0, 2))));
                 snapshot(self, "detail-usage");
@@ -1687,7 +1690,17 @@ fn parallel_authorizations_handle_wrong_stale_and_out_of_order_callbacks() {
                 a.act(("more", k));
                 a.draw().unwrap();
             }
-            a.click_visible(("login", k));
+            if k == 1 {
+                a.click_visible(("authSheet", k));
+                a.draw().unwrap();
+                a.click_visible(("authMode", 1));
+                a.draw().unwrap();
+                a.click_visible(("reviewIdentity", 0));
+                a.draw().unwrap();
+                a.click_visible(("authorizeTarget", 0));
+            } else {
+                a.click_visible(("login", k));
+            }
             wait(&mut a, |a| a.callback_for(k).is_some());
         }
         let [one, two, three] = [0, 1, 2].map(|i| a.auth_hwnd(i));

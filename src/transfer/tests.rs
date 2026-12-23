@@ -54,6 +54,18 @@ fn text_private_fields_survive_restart_without_authorizing_or_leaking() {
     let a = &m.accounts[0];
     assert_eq!(a.access, Access::Pending);
     assert!(!a.can_verify() && !t.0.join("profiles").exists());
+    for pass in [false, true] {
+        for code in [false, true] {
+            let bytes = export_selection(&[a], &t.0, [false, pass, code]).unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value[0]["account_password"].is_string(), pass);
+            assert_eq!(value[0]["two_factor_secret"].is_string(), code);
+        }
+    }
+    let mut candidates =
+        parse_text("other@example.com\nnews@example.com\nnews@example.com").unwrap();
+    assert_eq!(retain_new(&mut candidates, &m), 2);
+    assert_eq!(candidates.len(), 1);
     for raw in [
         fs::read(t.0.join("codexdock.sqlite3")).unwrap(),
         export(&[a], &t.0, false).unwrap().to_vec(),
