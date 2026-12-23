@@ -2182,9 +2182,19 @@ pub(super) fn quota_updated(c: &mut Canvas, m: &Model, k: usize) {
     c.button(Rect(x + 490., y + 320., 96., 36.), "完成", ("back", 0), 1);
 }
 
-pub(super) fn dialogue(c: &mut Canvas, m: &Model, ui: &Workbench, offset: &mut f32) -> f32 {
+pub(super) fn dialogue(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &Workbench,
+    offset: &mut f32,
+    local: bool,
+) -> f32 {
     let h = (c.height - 60.).min(604.);
-    let (x, y) = box_head(c, 776., h, "会话记录");
+    let title = ui.dialogue_row(m).filter(|_| local).map_or_else(
+        || "会话记录".to_owned(),
+        |(_, i)| format!("会话记录 · {}", m.units[i].profile.name),
+    );
+    let (x, y) = box_head(c, 772., h, &title);
     let Some((j, i)) = ui.dialogue_row(m) else {
         c.center(
             Rect(x, y + 80., 776., h - 160.),
@@ -2199,25 +2209,33 @@ pub(super) fn dialogue(c: &mut Canvas, m: &Model, ui: &Workbench, offset: &mut f
     let d = ui.dialogue.as_ref().unwrap();
     let unit = &m.units[i];
     let l = x + 28.;
+    use codexdock_core::sessions::Status;
     let (tag, ink) = session_status(t.status);
-    c.t(l, y + 83., 606., &t.title, 17, INK, true);
-    c.badge(Rect(l + 623., y + 85., 92., 23.), tag, ink, BG);
+    let uncertain = matches!(t.status, Status::Waiting | Status::Unknown);
+    c.t(l, y + 87., 606., &t.title, 17, INK, true);
+    c.badge(
+        Rect(l + 630., y + 92., 84., 23.),
+        tag,
+        if uncertain { AMBER } else { ink },
+        if uncertain { 0xfff1dd } else { BG },
+    );
+    let meta = if local {
+        let user = m.account(i).map(|k| m.account_label(k)).unwrap_or_default();
+        format!("{}   /   {}", t.project, user)
+    } else {
+        format!("{}   /   {}", unit.profile.name, t.project)
+    };
     c.t(
         l,
-        y + 119.,
-        718.,
-        &format!(
-            "{}  /  {}    ·    {}",
-            unit.profile.name,
-            t.project,
-            date(Some(t.updated))
-        ),
+        y + 125.,
+        716.,
+        &format!("{meta}    ·    {}", date(Some(t.updated))),
         13,
         SUB,
         false,
     );
-    let body = Rect(l, y + 167., 720., h - 345.);
-    c.fill(Rect(l, y + 151., 720., 1.), LINE, 0.);
+    let body = Rect(l, y + 191., 716., h - 415.);
+    c.fill(Rect(l, y + 167., 716., 1.), LINE, 0.);
     c.clip(body);
     let mut dy = 0.;
     if let Some(messages) = d.messages.as_ref().filter(|v| !v.is_empty()) {
@@ -2263,35 +2281,49 @@ pub(super) fn dialogue(c: &mut Canvas, m: &Model, ui: &Workbench, offset: &mut f
         );
     }
     let foot = y + h - 68.;
-    c.fill(Rect(l, foot - 98., 720., 46.), BG, 8.);
-    c.glyph("info", l + 12., foot - 83., 16., SUB);
+    let active = unit.profile.last_pid.is_some();
+    let (message, highlight) = if !active {
+        ("实例已停止，启动后可以打开原窗口。", false)
+    } else {
+        match t.status {
+            Status::Running => ("原会话正在执行，当前不重复派发。", false),
+            Status::Waiting => ("请在原窗口确认审批或输入。", true),
+            Status::Unknown => ("当前状态待核对，请先查看原窗口，避免重复发送。", true),
+            Status::Done => ("本轮已完成，完整会话保存在原项目中。", false),
+            Status::Failed => ("本轮执行失败，请在原窗口查看失败原因。", true),
+            Status::Stopped => ("本轮已停止，完整会话保存在原项目中。", false),
+        }
+    };
+    let ink = if highlight { AMBER } else { SUB };
+    c.fill(
+        Rect(l, foot - 140., 716., 54.),
+        if highlight { 0xfff1dd } else { BG },
+        8.,
+    );
+    c.glyph("info", l + 16., foot - 121., 16., ink);
+    c.t(l + 40., foot - 126., 545., message, 13, INK, false);
+    if active {
+        c.button(
+            Rect(l + 598., foot - 130., 112., 34.),
+            "恢复日志",
+            ("dialogueLog", 0),
+            4,
+        );
+    }
     c.t(
-        l + 39.,
-        foot - 88.,
-        652.,
-        "只读预览最近 8 条对话，每条最多显示 1,000 字。完整内容请在原窗口查看。",
+        l,
+        foot - 61.,
+        715.,
+        "只读显示最近 8 条文字记录，每条最多 1,000 字。请回到原会话处理审批和输入。",
         13,
         SUB,
         false,
     );
-    c.t(
-        l,
-        foot - 41.,
-        714.,
-        if t.status.active() {
-            "当前会话仍在运行或等待交互，请回到原窗口处理。"
-        } else {
-            "预览不会启动任务或发送消息。"
-        },
-        12,
-        SUB,
-        false,
-    );
-    c.fill(Rect(x + 1., foot, 774., 1.), LINE, 0.);
-    c.button(Rect(x + 524., foot + 16., 82., 36.), "返回", ("back", 0), 0);
+    c.fill(Rect(x + 1., foot, 770., 1.), LINE, 0.);
+    c.button(Rect(x + 542., foot + 16., 76., 36.), "返回", ("back", 0), 0);
     c.button(
-        Rect(x + 617., foot + 16., 131., 36.),
-        if unit.profile.last_pid.is_some() {
+        Rect(x + 628., foot + 16., 120., 36.),
+        if active {
             "定位窗口"
         } else {
             "启动实例"
@@ -3230,7 +3262,7 @@ pub(super) fn scan(c: &mut Canvas, m: &Model, ui: &Workbench) {
     let (x, y) = box_head(
         c,
         594.,
-        258.,
+        260.,
         if ui.loading {
             "正在检查会话"
         } else {
@@ -3253,22 +3285,22 @@ pub(super) fn scan(c: &mut Canvas, m: &Model, ui: &Workbench) {
     } else {
         (format!("已读取 {total} 条会话。"), "check", BLUE)
     };
-    c.glyph(icon, x + 26., y + 93., 19., color);
-    c.t(x + 54., y + 89., 510., &message, 15, INK, true);
+    c.glyph(icon, x + 30., y + 103., 19., color);
+    c.t(x + 66., y + 98., 510., &message, 15, INK, true);
     c.t(
         x + 27.,
-        y + 134.,
+        y + 142.,
         534.,
         "检查过程没有切换账号或发送消息。",
         14,
         SUB,
         false,
     );
-    c.line(x + 1., y + 190., x + 593., y + 190., LINE, 1.);
-    c.button(Rect(x + 343., y + 205., 90., 35.), "返回", ("back", 0), 0);
+    c.line(x + 1., y + 192., x + 593., y + 192., LINE, 1.);
+    c.button(Rect(x + 343., y + 208., 90., 36.), "返回", ("back", 0), 0);
     if !ui.loading {
         c.button(
-            Rect(x + 444., y + 205., 124., 35.),
+            Rect(x + 444., y + 208., 124., 36.),
             "查看全部会话",
             ("scanSessions", 0),
             1,

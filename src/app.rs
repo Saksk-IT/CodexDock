@@ -1255,6 +1255,11 @@ impl App {
                     self.log_filter = None;
                     self.log_run = None;
                     self.log_details = false;
+                    if self.ui.dialogue_row(&self.data).is_some() {
+                        self.popup = Some(Popup::Dialogue);
+                    } else {
+                        self.ui.dialogue = None;
+                    }
                 }
                 Some(Popup::Batch(_)) => self.batch_view = launch::batch::live(),
                 Some(Popup::CheckSession(_)) => {
@@ -1486,6 +1491,32 @@ impl App {
             return Ok(());
         }
         if self.popup == Some(Popup::Dialogue) {
+            if key == "dialogueLog" {
+                let (j, i) = self
+                    .ui
+                    .dialogue_row(&self.data)
+                    .context("实例或绑定已变化，请刷新会话")?;
+                // A thread may predate the latest recovery. Only narrow to a batch
+                // if the live view actually contains this thread.
+                let unit = &self.data.units[i];
+                let thread = self.ui.recent[j].thread.id;
+                let prefix = self
+                    .operations
+                    .get(&unit.profile.id)
+                    .and_then(|op| op.live.as_ref())
+                    .and_then(|live| {
+                        let v = live.lock().ok()?;
+                        (v.batch != 0 && v.rows.iter().any(|r| r.id == thread))
+                            .then(|| format!("批次 {} · ", v.batch))
+                    })
+                    .unwrap_or_default();
+                self.log_filter = Some((unit.number, prefix));
+                if let Err(error) = self.load_logs() {
+                    self.log_filter = None;
+                    return Err(error);
+                }
+                return Ok(());
+            }
             if key == "openOriginal" {
                 let (j, i) = self
                     .ui

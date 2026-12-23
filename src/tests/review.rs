@@ -309,6 +309,9 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         }
         a.click_visible(("compareResults", 2));
         shot(a, "compare-page2");
+        a.click_visible(("resultList", 0));
+        assert!(a.previews.comparison.is_none());
+        shot(a, "all-results");
         a.click_visible(("back", 0));
         assert!(a.test_batches.is_empty());
         a.ui.records = Workbench::tutorial(4, false)
@@ -404,7 +407,18 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.click_visible(("dialogue", 3));
         wait_for_dialogue(a);
         shot(a, "dialogue");
+        a.click_visible(("dialogueLog", 0));
+        assert!(a.popup == Some(Popup::RecoveryLog));
+        assert_eq!(
+            a.log_filter.as_ref().map(|f| f.0),
+            Some(a.data.units[0].number)
+        );
+        shot(a, "dialogue-log");
+        a.click_visible(("back", 0));
+        assert!(a.popup == Some(Popup::Dialogue));
         a.data.units[0].birth += 1;
+        a.act(("dialogueLog", 0));
+        assert!(a.popup == Some(Popup::Dialogue));
         assert!(a.ui.dialogue_row(&a.data).is_none());
         a.data.units[0].birth -= 1;
         a.dismiss();
@@ -499,6 +513,15 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         shot(a, "library-test");
         a.click_visible(("editTask", 0));
         shot(a, "library-edit");
+        if std::env::var_os("CODEXDOCK_HEADLESS").is_some() {
+            a.click_visible(("testModels", 0));
+            let picker = FindWindowExW(a.hwnd, None, w!("ComboBox"), None).unwrap();
+            assert_ne!(
+                SendMessageW(picker, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0,
+                0
+            );
+            SendMessageW(picker, CB_SHOWDROPDOWN, WPARAM(0), LPARAM(0));
+        }
         a.click_visible(("submit", 0));
         a.draw().unwrap();
         a.click_visible(("reviewTask", 0));

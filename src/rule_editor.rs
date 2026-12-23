@@ -35,7 +35,7 @@ pub(in crate::view) fn rule_editor(c: &mut Canvas, m: &Model, d: &RuleDraft) {
     let automatic = mode >= 3;
     let consent = d.needs_consent(m);
     let h = if automatic {
-        692_f32.min(c.height - 50.)
+        (if d.scope.is_none() { 686_f32 } else { 692_f32 }).min(c.height - 50.)
     } else {
         498.
     };
@@ -56,12 +56,16 @@ pub(in crate::view) fn rule_editor(c: &mut Canvas, m: &Model, d: &RuleDraft) {
     }) else {
         return;
     };
-    let (x, y) = box_head(c, 744., h, &title);
-    let l = x + 28.;
+    let (x, y) = box_head(c, 742., h, &title);
+    let l = x + 27.;
     let foot = y + h - 68.;
     let compact = if automatic { (692. - h) / 64. } else { 0. };
-    let modes = y + 127. - 15. * compact;
-    c.t(l, y + 86. - 10. * compact, 684., &note, 13, SUB, false);
+    let modes = if d.scope.is_none() {
+        y + 90.
+    } else {
+        c.t(l, y + 86. - 10. * compact, 684., &note, 13, SUB, false);
+        y + 127. - 15. * compact
+    };
     c.fill(Rect(l, modes, 688., 37.), 0xe3e9f2, 8.);
     let first = usize::from(d.scope.is_none());
     let width = 682. / (5 - first) as f32;
@@ -91,7 +95,20 @@ pub(in crate::view) fn rule_editor(c: &mut Canvas, m: &Model, d: &RuleDraft) {
         _ if r.serial_directory => "不同项目可并行恢复，同一目录每次执行一条。",
         _ => "不同项目轮流分配名额，同一目录允许同时执行多条。",
     };
-    c.t(l, modes + 49. - 4. * compact, 688., desc, 13, SUB, false);
+    let explanation = if d.scope.is_none() {
+        format!("{desc}  {note}")
+    } else {
+        desc.into()
+    };
+    c.t(
+        l,
+        modes + 49. - 4. * compact,
+        688.,
+        &explanation,
+        13,
+        SUB,
+        false,
+    );
     if mode <= 1 {
         c.fill(Rect(l, y + 224., 688., 88.), BG, 9.);
         if d.inherit {
@@ -242,7 +259,7 @@ pub(in crate::view) fn rule_editor(c: &mut Canvas, m: &Model, d: &RuleDraft) {
             false,
         );
     }
-    c.fill(Rect(x + 1., foot, 742., 1.), LINE, 0.);
+    c.fill(Rect(x + 1., foot, 740., 1.), LINE, 0.);
     if automatic {
         c.button(
             Rect(l, foot + 16., 116., 36.),

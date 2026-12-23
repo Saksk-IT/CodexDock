@@ -1119,7 +1119,8 @@ impl App {
                     (self.page == DETAIL).then_some(self.scope).flatten(),
                 ),
                 Popup::Dialogue => {
-                    self.sheet_end = workspace::dialogue(c, m, &self.ui, &mut self.sheet)
+                    self.sheet_end =
+                        workspace::dialogue(c, m, &self.ui, &mut self.sheet, self.page == DETAIL)
                 }
                 Popup::SessionScan => workspace::scan(c, m, &self.ui),
                 Popup::RuleEditor => {
