@@ -115,8 +115,32 @@ impl FilterDraft {
     }
 }
 
+pub struct Dialogue {
+    row: usize,
+    id: uuid::Uuid,
+    read: Option<Receiver<Option<Vec<codexdock_core::sessions::Excerpt>>>>,
+    pub messages: Option<Vec<codexdock_core::sessions::Excerpt>>,
+}
+
+impl Dialogue {
+    pub fn loading(&self) -> bool {
+        self.read.is_some()
+    }
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.read else { return false };
+        self.messages = match rx.try_recv() {
+            Ok(msg) => msg,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(_) => None,
+        };
+        self.read = None;
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct Workbench {
+    pub dialogue: Option<Dialogue>,
     pub composer: Option<super::composer::TaskDraft>,
     pub rule_edit: Option<super::rules::RuleDraft>,
     pub library_filters: Option<FilterDraft>,
@@ -196,8 +220,20 @@ impl Workbench {
             ..Self::default()
         }
     }
+    pub fn dialogue_row(&self, m: &Model) -> Option<(usize, usize)> {
+        let d = self.dialogue.as_ref()?;
+        let item = self.recent.get(d.row)?;
+        if self.loading || self.session_hidden || item.thread.id != d.id {
+            return None;
+        }
+        Some((d.row, item.owner(m)?))
+    }
+
     pub fn poll(&mut self) -> bool {
-        let Some(read) = &self.read else { return false };
+        let loaded = self.dialogue.as_mut().is_some_and(Dialogue::poll);
+        let Some(read) = &self.read else {
+            return loaded;
+        };
         let (rows, failed) = match read.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
@@ -244,6 +280,7 @@ impl Workbench {
     }
 
     pub fn reset_sessions(&mut self) {
+        self.dialogue = None;
         self.marked.clear();
         self.recent.clear();
         self.read = None;
@@ -723,6 +760,32 @@ impl App {
                 }
             }
 
+            "dialogue" => {
+                ensure!(
+                    !self.ui.session_hidden && !self.ui.loading,
+                    "请先显示会话标题并等待读取完成"
+                );
+                let row = self.ui.recent.get(k).context("会话已更新")?;
+                let i = row.owner(&self.data).context("请刷新会话")?;
+                ensure!(self.scope.is_none_or(|s| s == i), "当前实例已变化");
+                self.check_unit(i)?;
+                let unit = self.data.units[i].clone();
+                let acct = self.data.accounts[self.data.account(i).context("实例未绑定")?].clone();
+                let thread = row.thread.clone();
+                let root = self.root.clone();
+                let (tx, rx) = channel();
+                self.ui.dialogue = Some(Dialogue {
+                    row: k,
+                    id: thread.id,
+                    read: Some(rx),
+                    messages: None,
+                });
+                self.popup = Some(Popup::Dialogue);
+                self.runtime.spawn_blocking(move || {
+                    let reply = threads::read_dialogue(&unit, &acct, &root, &thread);
+                    let _ = tx.send(reply.ok());
+                });
+            }
             "viewThread" => {
                 let row = self.ui.recent.get(k).context("会话已更新")?;
                 let i = row

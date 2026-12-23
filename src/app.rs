@@ -98,6 +98,7 @@ pub enum Popup {
     NewTask,
     TaskMenu,
     SessionScan,
+    Dialogue,
     LibraryFilters,
     RuleEditor,
     TaskKinds,
@@ -1184,6 +1185,7 @@ impl App {
                     }
                 }
                 Some(Popup::NewTask) => self.ui.composer = None,
+                Some(Popup::Dialogue) => self.ui.dialogue = None,
                 Some(Popup::RuleEditor) => self.ui.rule_edit = None,
                 Some(Popup::LibraryFilters) => self.ui.library_filters = None,
                 Some(Popup::TestHistory) => self.test_history = None,
@@ -1475,6 +1477,20 @@ impl App {
             }
             return Ok(());
         }
+        if self.popup == Some(Popup::Dialogue) {
+            if key == "openOriginal" {
+                let (j, i) = self
+                    .ui
+                    .dialogue_row(&self.data)
+                    .context("实例或绑定已变化，请刷新会话")?;
+                self.dismiss();
+                if self.data.units[i].profile.last_pid.is_some() {
+                    return self.workbench_action("viewThread", j);
+                }
+                return self.handle(("run", i));
+            }
+            return Ok(());
+        }
         if self.popup == Some(Popup::NewTask) {
             return self.compose_action(key, k);
         }
@@ -1565,7 +1581,7 @@ impl App {
             "taskKind"|"sessionUnit"=>return self.workbench_action(key,k),
             "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"clearTaskFilters"|"taskFilter"|"searchTasks"|
             "closeToTray"|"sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
-            "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
+            "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"dialogue"|"viewThread"|"record"|
             "expandTask"|"batchChild"|"batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
             "showAuth" => {
                 let ids = self.tasks.list(Kind::Login).map(|(id, _)| id).collect::<Vec<_>>();

@@ -68,6 +68,60 @@ fn scene(a: &mut App) {
     }
 }
 
+// Give each synthetic desktop its own index and matching public message events.
+// The owner check, database lookup and asynchronous file reader are the real ones.
+fn index_messages(a: &App) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    for row in &a.ui.recent {
+        let i = row.owner(&a.data).unwrap();
+        let home = a.data.units[i].home(&a.root);
+        assert!(home.starts_with(&a.root) && a.root.starts_with(std::env::temp_dir()));
+        let folder = home.join("sessions");
+        std::fs::create_dir_all(&folder).unwrap();
+        let acct = &a.data.accounts[a.data.account(i).unwrap()];
+        let claim = json!({"email":acct.contact.email,"https://api.openai.com/auth":{"user_id":"fixture","chatgpt_account_id":"sample"}});
+        let token = format!("test.{}.test", URL_SAFE_NO_PAD.encode(claim.to_string()));
+        std::fs::write(
+            home.join("auth.json"),
+            json!({"tokens":{"access_token":token,"id_token":token}}).to_string(),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(home.join("state_7.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,updated_at INTEGER,archived INTEGER DEFAULT 0,source TEXT DEFAULT 'vscode',originator TEXT DEFAULT 'Codex Desktop',thread_source TEXT DEFAULT 'user',attached_thread_parent_id TEXT,agent_role TEXT,agent_nickname TEXT,model_provider TEXT DEFAULT 'openai',cwd TEXT,rollout_path TEXT,title TEXT)").unwrap();
+        let t = &row.thread;
+        let path = folder.join(format!("rollout-test-{}.jsonl", t.id));
+        db.execute("INSERT OR REPLACE INTO threads(id,cwd,updated_at,rollout_path,title) VALUES(?,?,?,?,?)",rusqlite::params![t.id.to_string(),t.directory.to_str(),t.updated,path.to_str(),t.title]).unwrap();
+        let input = [
+            json!({"type":"session_meta","payload":{"id":t.id,"cwd":t.directory}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":format!("请帮我检查「{}」的边界情况。",t.title)}}),
+            json!({"type":"event_msg","payload":{"type":"tool_call","message":"not a chat message"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":format!("已整理 {} 的本地测试样例，覆盖了正常输入、空值和重复提交。",t.project)}}),
+        ];
+        std::fs::write(
+            path,
+            input.iter().map(|v| format!("{v}\n")).collect::<String>(),
+        )
+        .unwrap();
+    }
+}
+
+fn wait_for_dialogue(a: &mut App) {
+    let start = std::time::Instant::now();
+    while a.ui.dialogue.as_ref().unwrap().loading() {
+        assert!(start.elapsed().as_secs() < 4);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        a.ui.poll();
+    }
+    let messages =
+        a.ui.dialogue
+            .as_ref()
+            .unwrap()
+            .messages
+            .as_ref()
+            .expect("expected verified sample");
+    assert!(messages.len() == 2 && !messages[0].assistant && messages[1].assistant);
+}
+
 // One reusable native Direct2D target for all scenes at a given resolution.
 unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, suffix: &str) {
     let dc = CreateCompatibleDC(None);
@@ -262,6 +316,15 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.dismiss();
         a.page = SESSIONS;
         a.draw().unwrap();
+        a.click_visible(("dialogue", 3));
+        wait_for_dialogue(a);
+        shot(a, "dialogue");
+        a.data.units[0].birth += 1;
+        assert!(a.ui.dialogue_row(&a.data).is_none());
+        a.data.units[0].birth -= 1;
+        a.dismiss();
+        assert!(a.ui.dialogue.is_none());
+        a.draw().unwrap();
         a.click_visible(("sessionUnits", 0));
         shot(a, "session-filter");
         a.click_visible(("sessionUnit", 2));
@@ -292,6 +355,9 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         assert!(a.ui.session_rows(&a.data, None).is_empty());
         a.ui.session_query.clear();
         shot(a, "sessions-private");
+        assert!(!a.canvas.hits.iter().any(|(_, key)| key.0 == "dialogue"));
+        a.act(("dialogue", 0));
+        assert!(a.ui.dialogue.is_none() && a.popup.is_none());
         a.act(("sessionPrivacy", 0));
         for (i, label) in [(1, "busy"), (2, "await"), (3, "ended")] {
             a.act(("sessionTab", i));
@@ -490,6 +556,15 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.act(("sessionTab", 3));
             shot(a, &format!("unit{i}_completed"));
             a.act(("sessionTab", 0));
+            for j in 0..a.ui.recent.len() {
+                if a.ui.recent[j].owner(&a.data) != Some(i) {
+                    continue;
+                }
+                a.act(("dialogue", j));
+                wait_for_dialogue(a);
+                shot(a, &format!("unit{i}_record{j}"));
+                a.dismiss();
+            }
             a.ui.tab = 0;
             a.popup = Some(Popup::AccountUsage(i, i));
             shot(a, &format!("unit{i}_usage"));
@@ -544,6 +619,7 @@ fn review_workbench() {
         )
         .unwrap();
         scene(&mut a);
+        index_messages(&a);
         let mut db = Store::open(&tmp.0).unwrap();
         db.save(&a.data).unwrap();
         let mut batch = db
@@ -634,7 +710,7 @@ unsafe fn capture_owned(hwnd: HWND, label: &str, owner: u32) {
                         GA_ROOT
                     ),
                     hwnd,
-                    "test area occluded"
+                    "test area occluded at {x},{y}"
                 );
             }
         }
@@ -933,6 +1009,15 @@ fn review_desktop_window() {
         a.data.updates.automatic = false;
         a.act(("tour", 0));
         SetWindowTextW(hwnd, w!("CodexDock · Native UI Review")).unwrap();
+        // Release the application before thread-local teardown even if
+        // Windows refuses a screen capture because the area is occluded.
+        struct WindowGuard;
+        impl Drop for WindowGuard {
+            fn drop(&mut self) {
+                APP.with(|cell| cell.borrow_mut().take());
+            }
+        }
+        let _guard = WindowGuard;
         APP.with(|cell| *cell.borrow_mut() = Some(a));
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = UpdateWindow(hwnd);
@@ -1031,6 +1116,7 @@ fn review_desktop_window() {
             let a = a.as_mut().unwrap();
             a.ui.recent.clear();
             scene(a);
+            index_messages(a);
         });
         show_page(2);
         press(("openRule", 0));
@@ -1047,6 +1133,12 @@ fn review_desktop_window() {
             assert!(a.popup.is_none() && !a.data.global.auto_resume && a.scope.is_none());
         });
         show_page(SESSIONS);
+        press(("dialogue", 3));
+        APP.with(|cell| wait_for_dialogue(cell.borrow_mut().as_mut().unwrap()));
+        let _ = InvalidateRect(hwnd, None, false);
+        pump();
+        capture(hwnd, "window-dialogue");
+        press(("back", 0));
         press(("markSession", 1));
         press(("confirmSessions", 0));
         capture(hwnd, "window-manual");
@@ -1103,7 +1195,30 @@ fn review_desktop_window() {
             let a = state.as_ref().unwrap();
             assert!(a.previews.comparison == Some(0) && a.previews.pair_presented());
         });
+        // Only raise the test's own window. Do not activate other apps or
+        // take a screenshot until capture() has verified the visible area.
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .unwrap();
+        pump();
         capture(hwnd, "window-svg");
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .unwrap();
         press(("readResult", 1));
         capture(hwnd, "window-source");
         press(("back", 0));

@@ -1864,20 +1864,135 @@ pub(super) fn sessions(
                 SUB,
                 false,
             );
-            c.button(
-                Rect(ops, y + 12., 70., 35.),
-                if running { "查看" } else { "启动实例" },
-                if running {
-                    ("viewThread", j)
-                } else {
-                    ("run", i)
-                },
-                4,
-            );
+            if hidden {
+                c.center(Rect(ops, y + 12., 70., 35.), "已隐藏", 12, SUB, false);
+            } else {
+                c.button(Rect(ops, y + 12., 70., 35.), "查看", ("dialogue", j), 4);
+            }
         }
         y += 59.;
     }
     y + 8.
+}
+
+pub(super) fn dialogue(c: &mut Canvas, m: &Model, ui: &Workbench, offset: &mut f32) -> f32 {
+    let h = (c.height - 60.).min(604.);
+    let (x, y) = box_head(c, 776., h, "会话记录");
+    let Some((j, i)) = ui.dialogue_row(m) else {
+        c.center(
+            Rect(x, y + 80., 776., h - 160.),
+            "会话或绑定已变化，请关闭后刷新。",
+            14,
+            SUB,
+            false,
+        );
+        return 0.;
+    };
+    let t = &ui.recent[j].thread;
+    let d = ui.dialogue.as_ref().unwrap();
+    let unit = &m.units[i];
+    let l = x + 28.;
+    let (tag, ink) = session_status(t.status);
+    c.t(l, y + 83., 606., &t.title, 17, INK, true);
+    c.badge(Rect(l + 623., y + 85., 92., 23.), tag, ink, BG);
+    c.t(
+        l,
+        y + 119.,
+        718.,
+        &format!(
+            "{}  /  {}    ·    {}",
+            unit.profile.name,
+            t.project,
+            date(Some(t.updated))
+        ),
+        13,
+        SUB,
+        false,
+    );
+    let body = Rect(l, y + 167., 720., h - 345.);
+    c.fill(Rect(l, y + 151., 720., 1.), LINE, 0.);
+    c.clip(body);
+    let mut dy = 0.;
+    if let Some(messages) = d.messages.as_ref().filter(|v| !v.is_empty()) {
+        for msg in messages {
+            let height = c
+                .wrapped_height(&msg.text, 683., 14, 128)
+                .map_or(65., |v| v.0)
+                .clamp(24., 2400.);
+            let top = body.1 + dy - *offset;
+            if top + height + 60. >= body.1 && top < body.1 + body.3 {
+                c.t(
+                    l,
+                    top,
+                    140.,
+                    if msg.assistant { "Codex" } else { "你" },
+                    14,
+                    INK,
+                    true,
+                );
+                c.wrap(Rect(l, top + 33., 684., height + 4.), &msg.text, 14, INK);
+            }
+            dy += height + 65.;
+        }
+    } else {
+        let label = if d.loading() {
+            "正在读取本地会话…"
+        } else if d.messages.is_none() {
+            "未能核对或读取本地记录，关闭后可刷新重试。"
+        } else {
+            "近期记录中暂无可显示的对话。"
+        };
+        c.center(body, label, 14, SUB, false);
+    }
+    c.pop();
+    let end = (dy - body.3).max(0.);
+    *offset = offset.clamp(0., end);
+    if end > 0. {
+        let len = (body.3 * body.3 / dy).max(22.);
+        c.fill(
+            Rect(l + 713., body.1 + *offset / end * (body.3 - len), 4., len),
+            0xb8c4d5,
+            2.,
+        );
+    }
+    let foot = y + h - 68.;
+    c.fill(Rect(l, foot - 98., 720., 46.), BG, 8.);
+    c.glyph("info", l + 12., foot - 83., 16., SUB);
+    c.t(
+        l + 39.,
+        foot - 88.,
+        652.,
+        "只读预览最近 8 条对话，每条最多显示 1,000 字。完整内容请在原窗口查看。",
+        13,
+        SUB,
+        false,
+    );
+    c.t(
+        l,
+        foot - 41.,
+        714.,
+        if t.status.active() {
+            "当前会话仍在运行或等待交互，请回到原窗口处理。"
+        } else {
+            "预览不会启动任务或发送消息。"
+        },
+        12,
+        SUB,
+        false,
+    );
+    c.fill(Rect(x + 1., foot, 774., 1.), LINE, 0.);
+    c.button(Rect(x + 524., foot + 16., 82., 36.), "返回", ("back", 0), 0);
+    c.button(
+        Rect(x + 617., foot + 16., 131., 36.),
+        if unit.profile.last_pid.is_some() {
+            "定位窗口"
+        } else {
+            "启动实例"
+        },
+        ("openOriginal", 0),
+        1,
+    );
+    end
 }
 
 pub(super) fn records(

@@ -112,10 +112,74 @@ impl Snapshot {
     }
 }
 
+/// A short local transcript for explicit, read-only inspection. Only display
+/// user-facing events. Never infer dialogue from tool calls or internal items.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Excerpt {
+    pub assistant: bool,
+    pub text: String,
+}
+
+pub fn recent_dialogue(complete_lines: &[u8]) -> Vec<Excerpt> {
+    complete_lines
+        .split(|b| *b == b'\n')
+        .rev()
+        .filter_map(|line| {
+            let entry: Value = serde_json::from_slice(line).ok()?;
+            if entry["type"] != "event_msg" {
+                return None;
+            }
+            let payload = &entry["payload"];
+            let assistant = match payload["type"].as_str()? {
+                "user_message" => false,
+                "agent_message"
+                    if payload["phase"].is_null() || payload["phase"] == "final_answer" =>
+                {
+                    true
+                }
+                _ => return None,
+            };
+            let text = payload["message"].as_str()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let mut snippet: String = text.chars().take(1000).collect();
+            if text.len() > snippet.len() {
+                snippet.push('…');
+            }
+            Some(Excerpt {
+                assistant,
+                text: snippet,
+            })
+        })
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_recent_displayed_conversation_is_exposed() {
+        let input = r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}
+{"type":"response_item","payload":{"type":"user_message","message":"hidden"}}
+{"type":"event_msg","payload":{"type":"agent_reasoning","message":"hidden"}}
+{"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"hidden"}}
+{"type":"event_msg","payload":{"type":"tool_call","message":"hidden"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"你好"}}"#;
+        let visible = recent_dialogue(input.as_bytes());
+        assert_eq!(visible.len(), 2);
+        assert!(!visible[0].assistant && visible[0].text == "hi");
+        assert!(visible[1].assistant && visible[1].text == "你好");
+        assert_eq!(
+            recent_dialogue(format!("{input}\n").repeat(8).as_bytes()).len(),
+            8
+        );
+    }
     #[test]
     fn overview_tabs_are_disjoint_and_unobserved_turns_cannot_resume() {
         for status in [

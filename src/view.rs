@@ -1097,6 +1097,9 @@ impl App {
                         ("lab", "测智记录", ("history", 0)),
                     ],
                 ),
+                Popup::Dialogue => {
+                    self.sheet_end = workspace::dialogue(c, m, &self.ui, &mut self.sheet)
+                }
                 Popup::SessionScan => workspace::scan(c, m, &self.ui),
                 Popup::RuleEditor => {
                     if let Some(draft) = &self.ui.rule_edit {

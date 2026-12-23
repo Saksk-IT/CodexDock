@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
+mod dialogue;
+pub(crate) use dialogue::read_dialogue;
 #[cfg(test)]
 mod tests;
 
