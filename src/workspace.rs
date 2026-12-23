@@ -381,7 +381,65 @@ pub(super) fn chrome(
     let r = body(c, ui, foot);
     c.fill(Rect(end, foot, r.2 + 64., 56.), BG, 0.);
     c.hit(Rect(end, foot, r.2 + 64., 56.), ("none", 0));
-    if page == SESSIONS && jobs == 0 {
+    if page == SETTINGS && jobs == 0 {
+        c.glyph("alert", r.0, foot + 16., 15., SUB);
+        c.t(
+            r.0 + 24.,
+            foot + 11.,
+            r.2 - 190.,
+            "开关更改自动保存，仅适用于这台电脑。",
+            12,
+            SUB,
+            false,
+        );
+        c.action(
+            Rect(r.0 + r.2 - 128., foot + 5., 128., 35.),
+            "history",
+            "新手教程",
+            ("tour", 0),
+            false,
+        );
+    } else if page == TASKS && jobs == 0 && ui.tour.is_none() {
+        c.glyph("lock", r.0, foot + 16., 15., SUB);
+        c.t(
+            r.0 + 25.,
+            foot + 11.,
+            200.,
+            "任务历史仅保存在本机",
+            13,
+            SUB,
+            false,
+        );
+        c.button(
+            Rect(r.0 + 183., foot + 7., 94., 34.),
+            "记录设置",
+            ("recordSettings", 0),
+            4,
+        );
+        c.button(
+            Rect(r.0 + r.2 - 129., foot + 7., 129., 34.),
+            "查看会话  ›",
+            ("nav", SESSIONS),
+            4,
+        );
+    } else if matches!(page, 5 | 6) && jobs == 0 {
+        let (text, link, next) = if page == 5 {
+            ("用量来自账号记录。未返回的数据不计入合计。", "账号库  ›", 1)
+        } else {
+            (
+                "账号任务优先使用专用节点，其次跟随绑定实例，最后使用默认网络。",
+                "查看任务记录  ›",
+                TASKS,
+            )
+        };
+        c.t(r.0, foot + 11., r.2 - 157., text, 12, SUB, false);
+        c.button(
+            Rect(r.0 + r.2 - 129., foot + 7., 129., 34.),
+            link,
+            ("nav", next),
+            4,
+        );
+    } else if page == SESSIONS && jobs == 0 {
         let count = ui.marked.len();
         c.t(
             r.0,
@@ -450,31 +508,41 @@ pub(super) fn chrome(
                 );
             }
         }
-        let label = if page == DETAIL {
-            format!(
-                "当前账号{}",
-                rate(
-                    if scope.is_some_and(|i| m.units[i].profile.last_pid.is_some()) {
-                        m.running_interval()
-                    } else {
-                        m.refresh
-                    }
-                )
-            )
+        if page == SETTINGS {
+            c.action(
+                Rect(r.0 + r.2 - 128., foot + 5., 128., 35.),
+                "history",
+                "新手教程",
+                ("tour", 0),
+                false,
+            );
         } else {
-            format!(
-                "运行中{}   ·   其他账号{}",
-                rate(m.running_interval()),
-                rate(m.refresh)
-            )
-        };
-        c.right(r.0 + r.2 - 402., foot + 10., 376., &label, 12, SUB, false);
-        c.tile(
-            Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
-            "settings",
-            ("interval", 0),
-            false,
-        );
+            let label = if page == DETAIL {
+                format!(
+                    "当前账号{}",
+                    rate(
+                        if scope.is_some_and(|i| m.units[i].profile.last_pid.is_some()) {
+                            m.running_interval()
+                        } else {
+                            m.refresh
+                        }
+                    )
+                )
+            } else {
+                format!(
+                    "运行中{}   ·   其他账号{}",
+                    rate(m.running_interval()),
+                    rate(m.refresh)
+                )
+            };
+            c.right(r.0 + r.2 - 402., foot + 10., 376., &label, 12, SUB, false);
+            c.tile(
+                Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
+                "settings",
+                ("interval", 0),
+                false,
+            );
+        }
     }
     if let Some((cy, name)) = tip.filter(|_| folded) {
         let r = Rect(
@@ -2222,6 +2290,7 @@ pub(super) fn settings(
     ui: &Workbench,
     top: f32,
     desktop: &Versions,
+    update_status: &str,
 ) -> f32 {
     enum Control<'a> {
         Link(&'a str, Action),
@@ -2231,12 +2300,6 @@ pub(super) fn settings(
     let Rect(x, _, w, _) = body(c, ui, top);
     let right = x + w;
     title(c, x, top, w - 316., "设置");
-    c.button(
-        Rect(right - 274., top + 13., 138., 35.),
-        "重看新手教程",
-        ("tour", 0),
-        0,
-    );
     c.action(
         Rect(right - 126., top + 13., 126., 35.),
         "settings",
@@ -2261,6 +2324,42 @@ pub(super) fn settings(
         left += width + 28.;
     }
     let mut y = top + 139.;
+    if ui.settings_tab == 3 {
+        c.panel(Rect(x, y, w, 162.));
+        c.logo(Rect(x + 34., y + 45., 72., 72.));
+        c.heading(Rect(x + 138., y + 34., w - 424., 35.), "CodexDock", 25, INK);
+        let arch = if cfg!(target_arch = "x86_64") {
+            "x64"
+        } else {
+            std::env::consts::ARCH
+        };
+        c.t(
+            x + 138.,
+            y + 81.,
+            w - 424.,
+            &format!("Windows  ·  {arch}  ·  v{}", crate::update::VERSION),
+            14,
+            SUB,
+            false,
+        );
+        if !update_status.is_empty() {
+            c.t(x + 138., y + 112., w - 168., update_status, 12, SUB, false);
+        }
+        c.button(
+            Rect(right - 269., y + 64., 103., 34.),
+            "更新说明",
+            ("releaseNotes", 0),
+            4,
+        );
+        c.action(
+            Rect(right - 155., y + 64., 125., 34.),
+            "refresh",
+            "检查更新",
+            ("aboutCheck", 0),
+            false,
+        );
+        y += 185.;
+    }
     let mut group = |section: &str, rows: &[(&str, &str, Control)]| {
         let h = 56. + rows.len() as f32 * 64.;
         c.panel(Rect(x, y, w, h));
@@ -2278,7 +2377,7 @@ pub(super) fn settings(
                     c.hit(Rect(right - 70., ry + 12., 55., 40.), (*key, 0));
                     c.fill(
                         Rect(right - 59., ry + 22., 36., 20.),
-                        if *on { BLUE } else { 0xc3cede },
+                        if *on { BLUE | FIXED } else { 0xc3cede },
                         10.,
                     );
                     c.dot(
@@ -2290,7 +2389,7 @@ pub(super) fn settings(
                 }
             }
         }
-        y += h + 20.;
+        y += h + if ui.settings_tab == 3 { 25. } else { 20. };
     };
     match ui.settings_tab {
         1 => {
@@ -2298,7 +2397,7 @@ pub(super) fn settings(
                 "后台刷新",
                 &[
                     (
-                        "桌面运行中",
+                        "运行中实例",
                         "优先读取运行中实例所绑定的账号。",
                         Link(&rate(m.running_interval()), ("interval", 0)),
                     ),
@@ -2308,7 +2407,7 @@ pub(super) fn settings(
                         Link(&rate(m.refresh), ("interval", 0)),
                     ),
                     (
-                        "导入后自动核验",
+                        "导入后自动验证",
                         "自动核验已导入的登录信息。",
                         Toggle("verifyImported", m.auto_verify.verify_imported),
                     ),
@@ -2320,17 +2419,27 @@ pub(super) fn settings(
                 ],
             );
             group(
-                "低额度提醒",
-                &[(
-                    "提醒与自动恢复",
-                    "为所有实例设定触发条件，也可以在实例详情中单独调整。",
-                    Link("恢复设置", ("nav", 2)),
-                )],
+                "通知",
+                &[
+                    (
+                        "低额度提醒",
+                        &format!(
+                            "按全局规则处理。5 小时剩余 ≤ {}% 或本周剩余 ≤ {}% 时触发。",
+                            m.global.hourly, m.global.weekly
+                        ),
+                        Link("修改阈值", ("changeRule", 0)),
+                    ),
+                    (
+                        "自动恢复",
+                        "为所有实例设定处理方式，也可以在实例详情中单独调整。",
+                        Link("恢复规则", ("nav", 2)),
+                    ),
+                ],
             );
         }
         2 => {
             group(
-                "本机记录",
+                "任务记录",
                 &[
                     (
                         "任务记录",
@@ -2343,56 +2452,51 @@ pub(super) fn settings(
                         Link("查看日志", ("recoveryLog", 0)),
                     ),
                     (
-                        "诊断日志",
-                        "导出后请先检查内容，再决定是否分享。",
-                        Link("导出诊断", ("exportLog", 0)),
+                        "隐藏会话标题和项目",
+                        "适用于会话总览、最近会话和恢复总览。任务栏浮层可单独隐藏标题。",
+                        Toggle("sessionPrivacy", ui.session_hidden),
                     ),
                 ],
             );
             group(
-                "隐私",
-                &[(
-                    "本机存储",
-                    "账号和实例资料保存在本机，请勿共享数据目录。",
-                    Link("查看设置", ("interval", 0)),
-                )],
+                "隐私与诊断",
+                &[
+                    (
+                        "导出诊断",
+                        "导出后请先检查内容，再决定是否分享。",
+                        Link("导出诊断", ("exportLog", 0)),
+                    ),
+                    (
+                        "本机资料",
+                        "账号和实例资料保存在本机，请勿共享数据目录。",
+                        Link("查看设置", ("interval", 0)),
+                    ),
+                ],
             );
         }
         3 => {
             group(
-                "关于 CodexDock",
+                "更新偏好",
                 &[
                     (
-                        "当前版本",
-                        concat!("CodexDock  v", env!("CARGO_PKG_VERSION")),
-                        Link("更新说明", ("releaseNotes", 0)),
+                        "自动检查新版本",
+                        "检查适用于当前平台的正式版。",
+                        Toggle("autoUpdate", m.updates.automatic),
                     ),
                     (
-                        "桌面客户端",
-                        &desktop.installed_label(),
-                        Link("检查更新", ("desktopUpdates", 0)),
+                        "自动下载并在退出时安装",
+                        "开启自动检查后，仅在下载完成并通过签名校验后安装。",
+                        Toggle("installOnExit", m.updates.install_on_exit),
                     ),
                 ],
             );
             group(
-                "应用更新",
-                &[
-                    (
-                        "自动检查更新",
-                        "定期检查 CodexDock 的新版本。",
-                        Toggle("autoUpdate", m.updates.automatic),
-                    ),
-                    (
-                        "退出时安装",
-                        "应用退出时安装已准备好的更新。",
-                        Toggle("installOnExit", m.updates.install_on_exit),
-                    ),
-                    (
-                        "手动更新",
-                        "查看可用版本和安装进度。",
-                        Link("更新设置", ("interval", 0)),
-                    ),
-                ],
+                "帮助",
+                &[(
+                    "使用手册",
+                    "在 GitHub 查看账号、实例、代理及会话恢复的操作说明。",
+                    Link("打开手册", ("openManual", 0)),
+                )],
             );
         }
         _ => {
@@ -2410,9 +2514,9 @@ pub(super) fn settings(
                         Link("检测 CLI", ("checkCli", 0)),
                     ),
                     (
-                        "后台刷新",
-                        "分别设置运行中实例和账号池的刷新间隔。",
-                        Link("刷新设置", ("settingsTab", 1)),
+                        "关闭窗口后在后台运行",
+                        "从系统托盘重新打开工作台。关闭此选项后，关闭窗口将尝试退出。",
+                        Toggle("closeToTray", !ui.exit_on_close),
                     ),
                 ],
             );
@@ -2438,16 +2542,21 @@ pub(super) fn settings(
             );
         }
     }
-    c.t(
-        x,
-        y,
-        w,
-        "开关更改自动保存，仅适用于这台电脑。",
-        12,
-        SUB,
-        false,
-    );
-    y + 32.
+    if ui.settings_tab == 2 {
+        c.fill(Rect(x, y, w, 45.), 0xfff3e6, 9.);
+        c.glyph("alert", x + 16., y + 14., 16., 0xaa5110);
+        c.t(
+            x + 40.,
+            y + 10.,
+            w - 61.,
+            "本机保存的任务与回复可能包含敏感信息，请勿共享数据目录。",
+            13,
+            INK,
+            false,
+        );
+        y += 58.;
+    }
+    y
 }
 
 pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {

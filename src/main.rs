@@ -123,7 +123,7 @@ unsafe fn close_main(hwnd: HWND, exit: bool) {
             return Action::Exit;
         };
         // Never leave a hidden window without a way to bring it back.
-        if !exit && !a.updater.restart && a.tray.ensure_manager() {
+        if !exit && !a.ui.exit_on_close && !a.updater.restart && a.tray.ensure_manager() {
             return Action::Hide;
         }
         if a.operating() {
@@ -180,6 +180,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         .filter(|a| a.popup.is_none() && a.form.is_none() && a.ui.tour.is_none())
                     {
                         app.go(app::workbench::SETTINGS);
+                        app.ui.settings_tab = 0;
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                 }

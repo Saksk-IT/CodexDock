@@ -70,6 +70,7 @@ pub(super) struct TerminalLaunch {
 #[derive(Default)]
 pub struct Workbench {
     pub collapsed: bool,
+    pub exit_on_close: bool,
     pub(super) terminal: Option<TerminalLaunch>,
     pub list: bool,
     pub filter: usize,
@@ -137,6 +138,8 @@ impl Workbench {
     pub fn load(root: &Path) -> Self {
         Self {
             collapsed: root.join("sidebar-collapsed").is_file(),
+            exit_on_close: root.join("exit-on-close").is_file(),
+            session_hidden: root.join("hide-session-titles").is_file(),
             list: root.join("overview-list").is_file(),
 
             ..Self::default()
@@ -512,10 +515,15 @@ impl App {
                 self.scroll = 0.;
                 self.read_sessions();
             }
+            "closeToTray" => {
+                self.remember("exit-on-close", !self.ui.exit_on_close)?;
+                self.ui.exit_on_close = !self.ui.exit_on_close;
+            }
             "sessionTab" | "sessionPrivacy" | "clearSession" => {
                 match key {
                     "sessionTab" => self.ui.session_tab = k,
                     "sessionPrivacy" => {
+                        self.remember("hide-session-titles", !self.ui.session_hidden)?;
                         self.ui.session_hidden = !self.ui.session_hidden;
                         self.ui.session_query.clear();
                     }

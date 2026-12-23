@@ -947,7 +947,9 @@ impl App {
                 &self.test_batches,
             ),
             5 => activity::usage(c, m, &self.ui, top, self.week),
-            SETTINGS => workspace::settings(c, m, &self.ui, top, &self.desktop),
+            SETTINGS => {
+                workspace::settings(c, m, &self.ui, top, &self.desktop, &self.updater.status)
+            }
             2 if !self.ui.rules_open && self.scope.is_none() => {
                 automation::board(c, m, top, &self.ui, &self.operations, &self.tasks)
             }

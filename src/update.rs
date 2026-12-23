@@ -45,7 +45,16 @@ impl Settings {
     }
 }
 
-pub fn open_releases(owner: windows::Win32::Foundation::HWND) -> Result<()> {
+pub enum ProjectPage {
+    Releases,
+    Manual,
+}
+
+pub fn open_project_page(owner: windows::Win32::Foundation::HWND, page: ProjectPage) -> Result<()> {
+    let url = match page {
+        ProjectPage::Releases => github::RELEASES,
+        ProjectPage::Manual => "https://github.com/Saksk-IT/CodexDock/blob/main/docs/%E4%BD%BF%E7%94%A8%E6%89%8B%E5%86%8C.md",
+    };
     use windows::{
         core::w,
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
@@ -54,7 +63,7 @@ pub fn open_releases(owner: windows::Win32::Foundation::HWND) -> Result<()> {
         ShellExecuteW(
             owner,
             w!("open"),
-            &HSTRING::from(github::RELEASES),
+            &HSTRING::from(url),
             None,
             None,
             SW_SHOWNORMAL,
@@ -62,7 +71,7 @@ pub fn open_releases(owner: windows::Win32::Foundation::HWND) -> Result<()> {
     };
     ensure!(
         result.0 as isize > 32,
-        "无法打开浏览器，请访问 GitHub 的 CodexDock Releases"
+        "无法打开浏览器，请直接访问 CodexDock 的 GitHub 项目页面"
     );
     Ok(())
 }

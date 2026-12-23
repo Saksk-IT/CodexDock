@@ -174,6 +174,7 @@ impl Canvas {
             LINE => 0x303b4c,
             0xd9dfe9 | 0xdae1ec => 0x3b465b,
             0xe3e9f2 | 0xe9edf4 => 0x364358,
+            0xc3cede => 0x56657c,
             0x35435d | 0x35425a => 0xd9e2f1,
             INK => 0xeff3fb,
             SUB => 0xa9b6cb,

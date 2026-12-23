@@ -188,6 +188,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             (3, "onlyrefresh"),
             (4, "onlyrecover"),
             (5, "onlyauth"),
+            (6, "onlyunit"),
         ] {
             if a.popup.is_none() {
                 a.click_visible(("taskKinds", 0));
@@ -198,6 +199,15 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             assert_eq!(a.ui.task_kind, i);
         }
         a.act(("taskKind", 0));
+        a.ui.task_search = "没有这条任务".into();
+        shot(a, "noresult");
+        a.ui.task_search.clear();
+        let saved = (
+            std::mem::take(&mut a.ui.records),
+            std::mem::take(&mut a.ui.tests),
+        );
+        shot(a, "emptytasks");
+        (a.ui.records, a.ui.tests) = saved;
         for (i, label) in [(1, "live"), (2, "fails"), (3, "replies")] {
             a.act(("taskFilter", i));
             shot(a, label);
@@ -242,14 +252,19 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.ui.session_query.clear();
         shot(a, "sessions-private");
         a.act(("sessionPrivacy", 0));
-        a.act(("sessionTab", 3));
-        shot(a, "ended");
+        for (i, label) in [(1, "busy"), (2, "await"), (3, "ended")] {
+            a.act(("sessionTab", i));
+            shot(a, label);
+        }
         a.act(("sessionTab", 0));
         assert_eq!(a.ui.session_rows(&a.data, Some(0)).len(), 6);
         a.page = 2;
         a.act(("foldUnit", 1));
         a.act(("foldUnit", 2));
         shot(a, "recovery-folded");
+        a.ui.recovery_checked = true;
+        shot(a, "scan");
+        a.ui.recovery_checked = false;
         a.ui.folded_units.clear();
         a.page = 1;
         a.act(("more", 0));
@@ -260,6 +275,14 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, name);
         }
         a.act(("clearFilters", 0));
+        for i in 0..8 {
+            a.act(("more", i));
+            shot(a, &format!("acct{i}_more"));
+            a.dismiss();
+            a.act(("accountProxy", i));
+            shot(a, &format!("acct{i}_proxy"));
+            a.dismiss();
+        }
         a.page = 6;
         a.act(("proxy", 0));
         shot(a, "nodepick");
@@ -333,6 +356,62 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.scope = Some(0);
         shot(a, "unit0_auto");
         a.ui.rules_open = false;
+        for i in 0..3 {
+            a.page = 0;
+            a.scope = None;
+            a.popup = Some(Popup::Pick(i));
+            shot(a, &format!("switch{i}"));
+            a.dismiss();
+            if i == 1 {
+                a.popup = Some(Popup::UnitMenu(i));
+                shot(a, "menu1");
+                a.dismiss();
+            }
+            a.scope = Some(i);
+            if i != 0 {
+                a.page = 2;
+                a.ui.rules_open = true;
+                shot(a, &format!("unit{i}_auto"));
+                a.ui.rules_open = false;
+            }
+            a.page = DETAIL;
+            if i != 0 {
+                for (tab, suffix) in [(0, ""), (1, "_recent"), (2, "_recovery"), (3, "_proxy")] {
+                    a.ui.tab = tab;
+                    shot(a, &format!("unit{i}{suffix}"));
+                }
+                a.ui.tab = 0;
+                a.popup = Some(Popup::UnitMenu(i));
+                shot(a, &format!("unit{i}_menu"));
+                a.dismiss();
+            }
+            a.ui.tab = 1;
+            a.act(("sessionTab", 3));
+            shot(a, &format!("unit{i}_completed"));
+            a.act(("sessionTab", 0));
+            a.ui.tab = 0;
+            a.popup = Some(Popup::AccountUsage(i, i));
+            shot(a, &format!("unit{i}_usage"));
+            a.dismiss();
+            a.popup = Some(Popup::Pick(i));
+            shot(a, &format!("unit{i}_switch"));
+            for j in 3..7 {
+                a.picked = Some(j);
+                shot(a, &format!("unit{i}_switch{j}"));
+            }
+            a.dismiss();
+            a.picked = None;
+            a.ui.tab = 3;
+            a.act(("proxy", i));
+            shot(a, &format!("unit{i}_pick"));
+            for j in 0usize..4 {
+                a.picked = j.checked_sub(1);
+                shot(a, &format!("unit{i}_pick{j}"));
+            }
+            a.dismiss();
+            a.picked = None;
+            a.ui.tab = 0;
+        }
         a.scope = None;
         a.page = 0;
         for step in 0..6 {
@@ -547,6 +626,97 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
     let _ = DeleteObject(bitmap);
     let _ = DeleteDC(dc);
     let _ = ReleaseDC(if main { hwnd } else { HWND::default() }, screen);
+}
+
+#[test]
+#[ignore = "opens native fixture dialogs, captures their child controls and cancels each one"]
+fn review_desktop_dialogs() {
+    let tmp = Sandbox::new();
+    unsafe {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = create_window().unwrap();
+        let (w, h) = size(hwnd).unwrap();
+        let mut a = App::open(
+            hwnd,
+            paint::Canvas::create(hwnd, w, h).unwrap(),
+            tmp.0.clone(),
+        )
+        .unwrap();
+        a.ui.tour = None;
+        scene(&mut a);
+        // Keep the owner out of APP so input cannot submit a form or start background tasks.
+        SetWindowTextW(hwnd, w!("CodexDock · Native Dialog Review")).unwrap();
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let mut show = |page, scope, action, name: &str| {
+            a.page = page;
+            a.scope = scope;
+            a.ui.tab = 0;
+            a.ui.settings_tab = if name == "threshold" { 1 } else { 0 };
+            a.act(action);
+            assert!(a.form.is_some(), "{name} expected a confirmation or editor");
+            a.draw().unwrap();
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            a.draw().unwrap();
+            capture(hwnd, &format!("window-{name}"));
+            a.act(("back", 0));
+            assert!(a.form.is_none() && a.idle());
+        };
+        for (page, key, i, name) in [
+            (0, "editUnit", 0, "edit"),
+            (0, "choose", 3, "swconfirm"),
+            (0, "restart", 0, "restart"),
+            (0, "stop", 0, "shutdown"),
+            (0, "release", 2, "unbind"),
+            (0, "removeUnit", 2, "archive"),
+            (1, "add", 0, "add"),
+            (1, "files", 0, "import"),
+            (1, "text", 0, "import-text"),
+            (1, "backup", 0, "export"),
+            (1, "edit", 0, "accountdetail"),
+            (SETTINGS, "changeRule", 0, "threshold"),
+            (SETTINGS, "interval", 0, "update"),
+        ] {
+            show(page, None, (key, i), name);
+        }
+        for i in 0..8 {
+            show(1, None, ("edit", i), &format!("acct{i}_profile"));
+        }
+        for i in 0..3 {
+            let unit = format!("unit{i}");
+            show(DETAIL, Some(i), ("editUnit", i), &format!("{unit}_edit"));
+            show(DETAIL, Some(i), ("edit", i), &format!("{unit}_profile"));
+            show(DETAIL, Some(i), ("interval", 0), &format!("{unit}_rate"));
+            if i < 2 {
+                show(DETAIL, Some(i), ("restart", i), &format!("{unit}_restart"));
+                show(DETAIL, Some(i), ("stop", i), &format!("{unit}_quit"));
+            } else {
+                show(DETAIL, Some(i), ("release", i), &format!("{unit}_unbind"));
+                show(
+                    DETAIL,
+                    Some(i),
+                    ("removeUnit", i),
+                    &format!("{unit}_archive"),
+                );
+            }
+            for n in 3..7 {
+                show(
+                    DETAIL,
+                    Some(i),
+                    ("choose", i * 100000 + n),
+                    &format!("{unit}_confirm{n}"),
+                );
+            }
+        }
+        drop(a);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+        SetThreadDpiAwarenessContext(old);
+    }
 }
 
 #[test]

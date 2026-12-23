@@ -1360,8 +1360,22 @@ impl App {
             crate::forms::export_log(self.hwnd, &self.root);
             return Ok(());
         }
-        if key == "releaseNotes" {
-            return crate::update::open_releases(self.hwnd);
+        if matches!(key, "releaseNotes" | "openManual") {
+            use crate::update::ProjectPage;
+            let page = if key == "openManual" {
+                ProjectPage::Manual
+            } else {
+                ProjectPage::Releases
+            };
+            return crate::update::open_project_page(self.hwnd, page);
+        }
+        if key == "aboutCheck"
+            && self.page == workbench::SETTINGS
+            && self.ui.settings_tab == 3
+            && self.form.is_none()
+            && self.popup.is_none()
+        {
+            return self.updater.begin(true);
         }
         if key == "checkUpdate" {
             let form = self
@@ -1493,12 +1507,13 @@ impl App {
             }
             "taskTest" => self.go(4),
             "taskWake" => self.go(3),
+            "recordSettings"=>{self.go(workbench::SETTINGS);self.ui.settings_tab=2;}
             "newTask" => self.popup = Some(Popup::NewTask),
             "taskKinds"=>self.popup=Some(Popup::TaskKinds),
             "sessionUnits"=>self.popup=Some(Popup::SessionUnits(k)),
             "taskKind"|"sessionUnit"=>return self.workbench_action(key,k),
             "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"taskFilter"|"searchTasks"|
-            "sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
+            "closeToTray"|"sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
             "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
             "expandTask"|"batchChild"|"batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
             "showAuth" => {
@@ -1979,7 +1994,7 @@ impl App {
             "interval" => self.form(
                 ("interval", 0),
                 "额度与更新设置",
-                &format!("本机数据目录　{}", self.root.display()),
+                &if cfg!(test) { "本机数据目录　隔离测试目录".to_owned() } else { format!("本机数据目录　{}", self.root.display()) },
                 "保存设置",
                 &[
                     ("账号池刷新间隔（秒）", self.data.refresh.to_string()),

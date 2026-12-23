@@ -428,6 +428,34 @@ fn native_window_and_controls() {
             a.click_visible(("settingsTab", j));
             assert_eq!(a.ui.settings_tab, j);
             snapshot(&mut a, &format!("settings-{j}"));
+            if j == 3 {
+                assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("openManual", 0)));
+                assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("releaseNotes", 0)));
+                a.click_visible(("aboutCheck", 0));
+                assert!(a.updater.status.contains("正在"));
+                // This build uses the updater's offline no-update fixture.
+                a.updater.reset();
+            }
+            if j == 0 || j == 2 {
+                let key = if j == 0 {
+                    "closeToTray"
+                } else {
+                    "sessionPrivacy"
+                };
+                for expected in [true, false] {
+                    a.click_visible((key, 0));
+                    a.draw().unwrap();
+                    let loaded = app::workbench::Workbench::load(&t.0);
+                    assert_eq!(
+                        if j == 0 {
+                            loaded.exit_on_close
+                        } else {
+                            loaded.session_hidden
+                        },
+                        expected
+                    );
+                }
+            }
         }
         a.click_visible(("rail", 0));
         a.draw().unwrap();
