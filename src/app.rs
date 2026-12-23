@@ -100,6 +100,7 @@ pub enum Popup {
     SessionScan,
     Dialogue,
     QuotaUpdated(usize),
+    Outlet(Option<uuid::Uuid>),
     LibraryFilters,
     RuleEditor,
     TaskKinds,
@@ -1507,6 +1508,12 @@ impl App {
             }
             return Ok(());
         }
+        if let Some(Popup::Outlet(id)) = self.popup {
+            if key == "retryProbe" {
+                return self.probe_outlet(id);
+            }
+            return Ok(());
+        }
         if self.popup == Some(Popup::Dialogue) {
             if key == "openOriginal" {
                 let (j, i) = self
@@ -1681,6 +1688,7 @@ impl App {
                 self.proxy_ui.mail = Some(form);
                 self.open_proxy(Target::NewAccount);
             }
+            "unitProbe" | "currentProbe" => return self.probe_unit(key, k),
             "proxyInspect" => {
                 self.proxy_manager("proxyTab", 0)?;
                 self.toast("请选择要检测的节点。检测时会通过该节点访问 api.ipify.org。");

@@ -107,15 +107,23 @@ fn probe_ip(mut get: impl FnMut() -> Result<String, ureq::Error>) -> Result<IpAd
     text.trim().parse().context("检测服务未返回有效 IP")
 }
 
-pub async fn probe(route: Route) -> Result<String> {
-    let lease = Lease::open(Some(route)).await?;
-    let proxy = ureq::Proxy::new(&lease.endpoint().context("未启动代理")?.url())?;
+/// None is an explicit selection of the default network, never a fallback.
+pub async fn probe(route: Option<Route>) -> Result<(IpAddr, u128)> {
+    let selected = route.is_some();
+    let lease = Lease::open(route).await?;
+    let proxy = if selected {
+        Some(ureq::Proxy::new(
+            &lease.endpoint().context("未启动代理")?.url(),
+        )?)
+    } else {
+        None
+    };
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
         let agent = ureq::Agent::config_builder()
             .https_only(true)
             .tls_config(tls())
-            .proxy(Some(proxy))
+            .proxy(proxy)
             .timeout_global(Some(Duration::from_secs(12)))
             .max_redirects(0)
             .build()
@@ -130,7 +138,7 @@ pub async fn probe(route: Route) -> Result<String> {
                 .limit(64)
                 .read_to_string()
         })?;
-        Ok(format!("{}  ·  {} ms", ip, start.elapsed().as_millis()))
+        Ok((ip, start.elapsed().as_millis()))
     })
     .await?
 }

@@ -2843,6 +2843,62 @@ fn independent_windows_and_out_of_order_launches() {
 }
 
 #[test]
+fn outlet_probe_keeps_unit_selection_and_never_falls_back_from_a_missing_node() {
+    use crate::tests;
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    let tmp = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = crate::create_window().unwrap();
+        let mut a = App::open(
+            hwnd,
+            Canvas::create(hwnd, 1280, 800).unwrap(),
+            tmp.0.clone(),
+        )
+        .unwrap();
+        a.data.proxies = crate::proxy::Catalog::parse(
+            b"proxies:\n  - {name: sample, type: http, server: proxy.invalid, port: 9001}",
+        )
+        .unwrap()
+        .nodes;
+        let id = Some(a.data.proxies[0].id);
+        a.data.units[0].profile.last_pid = Some(102);
+        a.data.units[0].proxy = id;
+        a.data.units[0].configure_proxy(None);
+        a.detail(0, 3).unwrap();
+        a.fixture_outlet(Some(49));
+        a.data.units[0].proxy = Some(uuid::Uuid::new_v4());
+        assert!(a.handle(("currentProbe", 0)).is_err());
+        assert!(a.handle(("unitProbe", 2)).is_err());
+        assert!(a.popup.is_none() && !a.proxy_ui.busy());
+        a.data.units[0].proxy = id;
+        a.handle(("currentProbe", 0)).unwrap();
+        assert!(a.popup == Some(Popup::Outlet(id)));
+        assert!(a.handle(("retryProbe", 0)).is_err());
+        a.dismiss();
+        a.go(1);
+        assert!(a.poll_proxy() && a.popup.is_none());
+        assert_eq!(a.proxy_ui.reading(id, false), "49 ms");
+        assert!(!a.notice.contains("203.0.113."));
+        assert!(a.handle(("unitProbe", 0)).is_err());
+        a.detail(0, 3).unwrap();
+        a.fixture_outlet(None);
+        a.handle(("unitProbe", 0)).unwrap();
+        assert!(a.poll_proxy() && a.proxy_ui.failure(None).is_some());
+        a.fixture_outlet(Some(75));
+        a.handle(("retryProbe", 0)).unwrap();
+        assert!(a.poll_proxy() && a.proxy_ui.failure(None).is_none());
+        assert_eq!(a.proxy_ui.reading(None, false), "75 ms");
+        assert_eq!(a.proxy_ui.reading(id, false), "49 ms");
+        assert_eq!(a.data.units[0].proxy, id);
+        assert_eq!(a.data.units[0].launch_proxy(), None);
+        drop(a);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+    }
+}
+
+#[test]
 fn quota_timers_follow_running_bindings_and_prioritize_them_over_pool_scans() {
     use crate::tests;
     use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};

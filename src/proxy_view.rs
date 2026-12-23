@@ -306,7 +306,8 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
                     BLUE,
                     true,
                 );
-                let result = ui.results.get(&node.id).map_or("未检测", String::as_str);
+                let reading = ui.reading(Some(node.id), true);
+                let result = reading.as_str();
                 c.t(
                     x3,
                     label_y,

@@ -115,7 +115,7 @@ async fn live_yaml_probe_and_unauthenticated_quota() {
     for (i, route) in catalog.nodes.into_iter().enumerate() {
         let bound = uplink::for_server(&route.node().unwrap()).is_some();
         println!("node {}: physical uplink selected={bound}", i + 1);
-        probe(route.clone()).await.unwrap();
+        probe(Some(route.clone())).await.unwrap();
         // Same per-child environment as Codex. Do not read curlrc, cookies,
         // tokens or account data. The quota API should reject an anonymous GET.
         let lease = Lease::open(Some(route)).await.unwrap();

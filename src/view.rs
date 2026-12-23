@@ -942,8 +942,7 @@ impl App {
                 top,
                 self.scope.unwrap_or(0),
                 &self.ui,
-                &self.operations,
-                &self.tasks,
+                (&self.operations, &self.tasks, &self.proxy_ui),
             ),
             SESSIONS => workspace::sessions(c, m, &self.ui, top, None),
             TASKS => workspace::records(
@@ -1098,6 +1097,13 @@ impl App {
                     ],
                 ),
                 Popup::QuotaUpdated(k) => workspace::quota_updated(c, m, k),
+                Popup::Outlet(id) => workspace::outlet(
+                    c,
+                    m,
+                    &self.proxy_ui,
+                    id,
+                    (self.page == DETAIL).then_some(self.scope).flatten(),
+                ),
                 Popup::Dialogue => {
                     self.sheet_end = workspace::dialogue(c, m, &self.ui, &mut self.sheet)
                 }

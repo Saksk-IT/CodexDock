@@ -1,12 +1,20 @@
 use super::*;
 use crate::proxy::{self, Catalog};
-use std::collections::HashMap;
+use std::{collections::HashMap, net::IpAddr};
 use uuid::Uuid;
+
+type Reading = Result<(IpAddr, u128)>;
+
+enum Check {
+    Waiting,
+    Ready(IpAddr, u128),
+    Failed(String),
+}
 
 enum Finished {
     Import(Catalog),
     Install,
-    Probe(Uuid, Result<String>),
+    Probe(Option<Uuid>, Reading),
 }
 
 #[derive(Default)]
@@ -15,12 +23,30 @@ pub struct ProxyPanel {
     pub filter: String,
     pub node_filter: String,
     pub mail: Option<Form>,
-    pub results: HashMap<Uuid, String>,
+    results: HashMap<Option<Uuid>, Check>,
+    #[cfg(test)]
+    fixture: Option<Reading>,
     pub status: String,
     pending: Option<Receiver<Result<Finished>>>,
 }
 
 impl ProxyPanel {
+    pub fn reading(&self, id: Option<Uuid>, with_ip: bool) -> String {
+        match self.results.get(&id) {
+            Some(Check::Waiting) => "正在检测…".into(),
+            Some(Check::Ready(ip, ms)) if with_ip => format!("{ip}  ·  {ms} ms"),
+            Some(Check::Ready(_, ms)) => format!("{ms} ms"),
+            Some(Check::Failed(_)) => "检测失败".into(),
+            None => "未检测".into(),
+        }
+    }
+    pub fn failure(&self, id: Option<Uuid>) -> Option<&str> {
+        match self.results.get(&id) {
+            Some(Check::Failed(reason)) => Some(reason),
+            _ => None,
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -35,6 +61,56 @@ impl ProxyPanel {
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn fixture_outlet(&mut self, ms: Option<u128>) {
+        assert!(self.root.starts_with(std::env::temp_dir()) && !self.proxy_ui.busy());
+        self.proxy_ui.fixture = Some(
+            ms.map(|t| (IpAddr::from([203, 0, 113, 7]), t))
+                .context("出口检测超时，请检查节点连接和选路方式"),
+        );
+    }
+
+    pub(super) fn probe_unit(&mut self, key: &str, row: usize) -> Result<()> {
+        ensure!(
+            self.page == workbench::DETAIL && self.ui.tab == 3 && self.popup.is_none(),
+            "请在实例网络页选择节点"
+        );
+        let unit = self
+            .scope
+            .and_then(|i| self.data.units.get(i))
+            .context("实例已变化")?;
+        let id = match (key, row) {
+            ("currentProbe", i) if Some(i) == self.scope => unit.proxy,
+            ("unitProbe", 0) => None,
+            ("unitProbe", n) => Some(self.data.proxies.get(n - 1).context("找不到节点")?.id),
+            _ => bail!("请选择网络"),
+        };
+        self.probe_outlet(id)
+    }
+
+    // Only a deliberate selection can open a probe. Results update their own
+    // row even if the user leaves, but never reopen a dismissed dialog.
+    pub(super) fn probe_outlet(&mut self, id: Option<Uuid>) -> Result<()> {
+        ensure!(!self.proxy_ui.busy(), "代理管理任务正在执行，请稍候");
+        let route = self.data.route(id)?;
+        let (tx, rx) = channel();
+        self.proxy_ui.pending = Some(rx);
+        self.proxy_ui.results.insert(id, Check::Waiting);
+        self.proxy_ui.status = "正在检测所选网络的出口 IP…".into();
+        if !matches!(self.popup, Some(Popup::Proxy(_))) {
+            self.popup = Some(Popup::Outlet(id));
+        }
+        #[cfg(test)]
+        if let Some(result) = self.proxy_ui.fixture.take() {
+            let _ = tx.send(Ok(Finished::Probe(id, result)));
+            return Ok(());
+        }
+        self.runtime.spawn(async move {
+            let _ = tx.send(Ok(Finished::Probe(id, proxy::probe(route).await)));
+        });
+        Ok(())
+    }
+
     pub(super) fn open_proxy(&mut self, target: Target) {
         self.popup = Some(Popup::Proxy(target));
         self.proxy_ui.node_filter.clear();
@@ -181,19 +257,14 @@ impl App {
                 );
                 self.form(("proxyDelete", k), "删除代理节点", &info, "删除节点", &[])?;
             }
-            "proxyFile" | "proxyInstall" | "proxyDownload" | "proxyTest" => {
+            "proxyTest" => {
+                let id = self.data.proxies.get(k).context("找不到节点")?.id;
+                return self.probe_outlet(Some(id));
+            }
+            "proxyFile" | "proxyInstall" | "proxyDownload" => {
                 ensure!(!self.proxy_ui.busy(), "代理管理任务正在执行，请稍候");
                 let (tx, rx) = channel();
                 let status = match key {
-                    "proxyTest" => {
-                        let route = self.data.proxies.get(k).context("找不到节点")?.clone();
-                        self.proxy_ui.results.insert(route.id, "正在检测…".into());
-                        self.runtime.spawn(async move {
-                            let id = route.id;
-                            let _ = tx.send(Ok(Finished::Probe(id, proxy::probe(route).await)));
-                        });
-                        "正在通过所选节点检测出口 IP…"
-                    }
                     "proxyFile" => {
                         let Some(path) = crate::forms::proxy_file(self.hwnd, false)? else {
                             return Ok(());
@@ -242,7 +313,7 @@ impl App {
         let id = node.id;
         self.db.save_proxies(&nodes)?;
         self.data.proxies = nodes;
-        self.proxy_ui.results.remove(&id);
+        self.proxy_ui.results.remove(&Some(id));
         self.proxy_ui.status = "选路方式已保存。新任务立即生效，运行中的实例需重启。".into();
         Ok(())
     }
@@ -255,7 +326,7 @@ impl App {
         nodes.remove(k);
         self.db.save_proxies(&nodes)?;
         self.data.proxies = nodes;
-        self.proxy_ui.results.remove(&id);
+        self.proxy_ui.results.remove(&Some(id));
         self.proxy_ui.status.clear();
         self.toast("已删除节点");
         Ok(())
@@ -297,7 +368,7 @@ impl App {
         ))
     }
 
-    pub(super) fn poll_proxy(&mut self) -> bool {
+    pub(crate) fn poll_proxy(&mut self) -> bool {
         let Some(rx) = &self.proxy_ui.pending else {
             return false;
         };
@@ -307,6 +378,14 @@ impl App {
             Err(_) => Err(anyhow::anyhow!("代理管理任务中断")),
         };
         self.proxy_ui.pending = None;
+        if let Err(error) = &finished {
+            for state in self.proxy_ui.results.values_mut() {
+                if matches!(state, Check::Waiting) {
+                    *state = Check::Failed(error.to_string());
+                }
+            }
+        }
+        let from_probe = matches!(finished, Ok(Finished::Probe(..)));
         let result = finished.and_then(|event| match event {
             Finished::Import(catalog) => self.import_proxies(catalog),
             Finished::Install => Ok("已校验并安装 Mihomo 1.19.33".into()),
@@ -318,17 +397,27 @@ impl App {
                         .err()
                         .map_or("ok", |e| crate::diagnostics::category(&e.to_string()))
                 );
-                let message = result.as_deref().unwrap_or("检测失败");
-                self.proxy_ui.results.insert(id, message.to_owned());
-                result.map(|s| format!("出口检测完成 · {s}"))
+                let state = match &result {
+                    Ok((ip, ms)) => Check::Ready(*ip, *ms),
+                    Err(e) => Check::Failed(e.to_string()),
+                };
+                self.proxy_ui.results.insert(id, state);
+                result.map(|(ip, ms)| format!("出口检测完成 · {ip}  ·  {ms} ms"))
             }
         });
         self.proxy_ui.status = result.unwrap_or_else(|e| {
             diagnostic!("proxy.task_error", error = crate::diagnostics::failure(&e));
             e.to_string()
         });
-        if self.page != 6 || self.popup.is_some() {
-            self.toast(self.proxy_ui.status.clone());
+        // Keep addresses on the node management page. Never float one over
+        // an unrelated page if a user has left the dialog.
+        if !matches!(self.popup, Some(Popup::Outlet(_))) && (self.page != 6 || self.popup.is_some())
+        {
+            if from_probe {
+                self.toast("出口检测已结束");
+            } else {
+                self.toast(self.proxy_ui.status.clone());
+            }
         }
         true
     }

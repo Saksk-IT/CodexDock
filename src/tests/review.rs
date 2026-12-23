@@ -32,6 +32,7 @@ fn scene(a: &mut App) {
     }
     m.proxies=crate::proxy::Catalog::parse("proxies:\n  - {name: 日本东京 01, type: http, server: 127.0.0.1, port: 9001}\n  - {name: 新加坡 02, type: socks5, server: 127.0.0.1, port: 9002}\n  - {name: 美国西部 03, type: http, server: proxy.invalid, port: 9003}".as_bytes()).unwrap().nodes;
     m.units[0].proxy = Some(m.proxies[0].id);
+    m.units[0].configure_proxy(Some(m.proxies[2].id));
     m.accounts[2].proxy = Some(m.proxies[1].id);
     a.data = m;
     for (i, (title, project, status)) in [
@@ -153,6 +154,16 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.draw_theme(dark).unwrap();
             let _ = GdiFlush();
             let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
+            if suffix.is_empty() && matches!(key, "unit0_proxy" | "rail_unit0_proxy") {
+                // Blank header space between labels, with the rail open or folded.
+                let p = (420 * w as usize + 590) * 4;
+                assert!(
+                    pixels[p..p + 3]
+                        .iter()
+                        .all(|&v| if dark { v < 90 } else { v > 220 }),
+                    "{key} table header did not follow theme"
+                );
+            }
             let theme = if dark { "-dark" } else { "" };
             std::fs::write(
                 out.join(format!("review-{key}{theme}{suffix}.bgra")),
@@ -590,6 +601,52 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.dismiss();
             a.picked = None;
             a.ui.tab = 3;
+            let selected = a.data.units[i].proxy;
+            let next = a.data.units[i].launch_proxy();
+            for (j, ms) in [Some(19), Some(48), Some(86), None].into_iter().enumerate() {
+                let id = j.checked_sub(1).map(|n| a.data.proxies[n].id);
+                a.draw_theme(false).unwrap();
+                a.fixture_outlet(ms);
+                a.click_visible(("unitProbe", j));
+                assert!(a.popup == Some(Popup::Outlet(id)) && a.proxy_ui.busy());
+                assert_eq!(a.proxy_ui.reading(id, false), "正在检测…");
+                if j == 3 {
+                    shot(a, &format!("unit{i}_test{j}"));
+                }
+                assert!(a.poll_proxy() && !a.proxy_ui.busy());
+                if let Some(ms) = ms {
+                    assert_eq!(a.proxy_ui.reading(id, false), format!("{ms} ms"));
+                    shot(a, &format!("unit{i}_test{j}"));
+                } else {
+                    assert!(a.proxy_ui.failure(id).unwrap().contains("超时"));
+                    if i == 0 {
+                        shot(a, "network-error");
+                    }
+                    a.draw_theme(false).unwrap();
+                    a.fixture_outlet(Some(74));
+                    a.click_visible(("retryProbe", 0));
+                    a.dismiss();
+                    assert!(a.poll_proxy() && a.popup.is_none());
+                    assert_eq!(a.proxy_ui.reading(id, false), "74 ms");
+                    a.notice.clear();
+                    continue;
+                }
+                a.click_visible(("back", 0));
+            }
+            assert_eq!(a.data.units[i].proxy, selected);
+            assert_eq!(a.data.units[i].launch_proxy(), next);
+            if i == 0 {
+                a.data.units[i].proxy = Some(uuid::Uuid::new_v4());
+                a.fixture_outlet(Some(42));
+                a.act(("currentProbe", i));
+                assert!(a.popup.is_none() && !a.proxy_ui.busy());
+                a.data.units[i].proxy = selected;
+                a.notice.clear();
+                a.act(("currentProbe", i));
+                assert!(a.popup == Some(Popup::Outlet(selected)) && a.poll_proxy());
+                a.dismiss();
+            }
+            shot(a, &format!("unit{i}_proxy"));
             a.act(("proxy", i));
             shot(a, &format!("unit{i}_pick"));
             for j in 0usize..4 {
@@ -601,6 +658,15 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.ui.tab = 0;
         }
         a.scope = None;
+        a.page = 6;
+        a.proxy_ui.tab = 0;
+        a.draw_theme(false).unwrap();
+        a.fixture_outlet(Some(48));
+        a.click_visible(("proxyTest", 0));
+        assert!(a.popup == Some(Popup::Outlet(Some(a.data.proxies[0].id))) && a.poll_proxy());
+        shot(a, "testnode");
+        a.click_visible(("back", 0));
+        a.proxy_ui.tab = 2;
         a.page = 0;
         for step in 0..6 {
             a.ui.tour = Some(step);
@@ -1101,6 +1167,21 @@ fn review_desktop_window() {
         capture(hwnd, "window-max");
         press(("maximize", 0));
         assert!(!IsZoomed(hwnd).as_bool());
+        press(("detail", 0));
+        press(("detailTab", 3));
+        capture(hwnd, "window-unit0_proxy");
+        APP.with(|cell| cell.borrow_mut().as_mut().unwrap().fixture_outlet(Some(48)));
+        press(("unitProbe", 1));
+        APP.with(|cell| {
+            let mut a = cell.borrow_mut();
+            let a = a.as_mut().unwrap();
+            a.poll_proxy();
+            assert!(a.popup == Some(Popup::Outlet(Some(a.data.proxies[0].id))));
+        });
+        let _ = InvalidateRect(hwnd, None, false);
+        pump();
+        capture(hwnd, "window-unit0_test1");
+        press(("back", 0));
         press(("nav", 1));
         press(("layout", 0));
         capture(hwnd, "window-cards");

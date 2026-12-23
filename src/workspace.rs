@@ -481,6 +481,10 @@ pub(super) fn chrome(
             ("nav", 2),
             4,
         );
+    } else if page == DETAIL && ui.tab == 3 && jobs == 0 {
+        c.glyph("info", r.0, foot + 15., 16., SUB);
+        let note = "设置只影响此实例，账号专用代理保持不变。检测出口会访问 api.ipify.org，不发送账号资料。";
+        c.t(r.0 + 23., foot + 10., r.2 - 26., note, 12, SUB, false);
     } else {
         let stamp = if page == DETAIL {
             scope
@@ -1090,8 +1094,7 @@ pub(super) fn detail(
     top: f32,
     i: usize,
     ui: &Workbench,
-    ops: &Operations,
-    tasks: &Tasks,
+    (ops, tasks, network): (&Operations, &Tasks, &crate::app::ProxyPanel),
 ) -> f32 {
     let Some(unit) = m.units.get(i) else {
         return top;
@@ -1193,7 +1196,7 @@ pub(super) fn detail(
             })
         }
         2 => return automation::local_progress(c, m, Rect(x, y, w, 0.), i, ops, tasks),
-        3 => return proxy(c, m, ui, y, i),
+        3 => return proxy(c, m, ui, y, i, network),
         _ => {}
     }
     c.panel(Rect(x, y, w, 277.));
@@ -1438,92 +1441,250 @@ pub(super) fn detail(
     y + 261.
 }
 
-fn proxy(c: &mut Canvas, m: &Model, ui: &Workbench, y: f32, i: usize) -> f32 {
+fn proxy(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &Workbench,
+    y: f32,
+    i: usize,
+    panel: &crate::app::ProxyPanel,
+) -> f32 {
     let Rect(x, _, w, _) = body(c, ui, y);
     let unit = &m.units[i];
-    c.panel(Rect(x, y, w, 140.));
-    for (j, (title, node)) in [("当前网络", unit.proxy), ("下次启动", unit.launch_proxy())]
-        .iter()
-        .enumerate()
+    let running = unit.profile.last_pid.is_some();
+    let split = w * 0.364;
+    c.panel(Rect(x, y, w, 142.));
+    c.fill(Rect(x + 22., y + 22., 42., 42.), PALES[0], 12.);
+    c.glyph("globe", x + 31., y + 31., 24., TONES[0]);
+    c.fill(Rect(x + split, y + 26., 1., 90.), LINE, 0.);
+    for (j, (heading, node)) in [
+        (
+            if running {
+                "当前网络"
+            } else {
+                "已选网络"
+            },
+            unit.proxy,
+        ),
+        ("下次启动", unit.launch_proxy()),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let l = x + 30. + j as f32 * w * 0.38;
-        c.t(l, y + 18., 250., title, 12, SUB, true);
+        let (l, width) = if j == 0 {
+            (x + 80., split - 98.)
+        } else {
+            (x + split + 31., w - split - 222.)
+        };
+        c.t(l, y + 16., width, heading, 12, SUB, false);
         c.t(
             l,
-            y + 50.,
-            w * 0.34,
+            y + 47.,
+            width,
             node.map_or("默认网络", |id| m.proxy_name(id)),
-            18,
+            20,
             INK,
             true,
         );
-        c.t(
-            l,
-            y + 92.,
-            w * 0.35,
-            if j == 0 {
-                "桌面版和 CLI 使用同一网络"
-            } else {
-                "重启后应用更改"
-            },
-            13,
-            SUB,
-            false,
-        );
     }
+    c.t(
+        x + 22.,
+        y + 96.,
+        split - 40.,
+        if running {
+            "桌面版和 CLI 使用同一网络"
+        } else {
+            "实例已停止，当前没有连接"
+        },
+        13,
+        SUB,
+        false,
+    );
+    c.t(
+        x + split + 31.,
+        y + 96.,
+        w - split - 222.,
+        if running {
+            "当前连接保持不变"
+        } else {
+            "启动时使用所选网络"
+        },
+        13,
+        SUB,
+        false,
+    );
     c.action(
-        Rect(x + w - 179., y + 26., 151., 35.),
-        "globe",
+        Rect(x + w - 172., y + 27., 148., 35.),
+        "settings",
         "设置代理",
         ("proxy", i),
         false,
     );
-    c.t(x, y + 166., 300., "可用网络", 16, INK, true);
-    let mut ry = y + 216.;
-    c.panel(Rect(x, ry, w, 46. + (m.proxies.len() + 1) as f32 * 58.));
-    for (dx, name) in [(24., "网络名称"), (358., "协议"), (645., "使用情况")] {
-        c.t(x + dx, ry + 10., 205., name, 12, SUB, true);
+    let test = Rect(x + w - 162., y + 73., 128., 34.);
+    if !panel.busy() {
+        c.button(test, "    检测出口", ("currentProbe", i), 4);
+        c.glyph("globe", test.0 + 26., test.1 + 9., 16., BLUE);
+    } else {
+        c.center(test, "任务进行中", 13, SUB, false);
     }
-    ry += 46.;
-    for node in std::iter::once(None).chain(m.proxies.iter().map(Some)) {
+    c.t(x, y + 174., 80., "可用网络", 16, INK, true);
+    c.t(
+        x + 76.,
+        y + 175.,
+        w - 84.,
+        &format!("默认网络和 {} 个代理节点", m.proxies.len()),
+        12,
+        SUB,
+        false,
+    );
+    let mut ry = y + 220.;
+    let h = 44. + (m.proxies.len() + 1) as f32 * 61.;
+    c.panel(Rect(x, ry, w, h));
+    c.fill(Rect(x + 1., ry + 1., w - 2., 42.), 0xf6f8fb, 11.);
+    let col = [22., w * 0.283, w * 0.468, w * 0.649, w - 124.];
+    for (dx, name) in col
+        .into_iter()
+        .zip(["网络名称", "协议", "最近检测", "使用情况", "操作"])
+    {
+        c.t(x + dx, ry + 9., 105., name, 12, SUB, false);
+    }
+    ry += 44.;
+    for (j, node) in std::iter::once(None)
+        .chain(m.proxies.iter().map(Some))
+        .enumerate()
+    {
         let id = node.map(|p| p.id);
-        c.fill(Rect(x + 16., ry, w - 32., 1.), LINE, 0.);
-        c.glyph("globe", x + 22., ry + 21., 16., SUB);
+        let pad = if j == 0 { 1. } else { 20. };
+        c.fill(Rect(x + pad, ry, w - 2. * pad, 1.), LINE, 0.);
+        c.glyph(
+            if j == 0 { "wifi" } else { "globe" },
+            x + 21.,
+            ry + 22.,
+            17.,
+            SUB,
+        );
         c.t(
-            x + 50.,
-            ry + 16.,
-            290.,
+            x + 52.,
+            ry + 17.,
+            col[1] - 66.,
             node.map_or("默认网络", |p| &p.name),
             14,
             INK,
             true,
         );
         c.t(
-            x + 358.,
-            ry + 16.,
-            185.,
-            node.map_or("跟随系统", |p| &p.kind),
+            x + col[1],
+            ry + 17.,
+            col[2] - col[1] - 12.,
+            node.map_or("自动选路", |p| &p.kind),
             13,
-            SUB,
+            INK,
             false,
         );
-        let label = if unit.proxy == id {
-            "当前使用"
-        } else if unit.launch_proxy() == id {
-            "下次启动"
-        } else {
-            "—"
-        };
-        c.t(x + 645., ry + 16., 135., label, 13, GREEN, true);
-        c.button(
-            Rect(x + w - 135., ry + 12., 110., 33.),
-            "设置代理",
-            ("proxy", i),
-            4,
+        let status = panel.reading(id, false);
+        c.t(
+            x + col[2],
+            ry + 17.,
+            col[3] - col[2] - 12.,
+            &status,
+            13,
+            if panel.failure(id).is_some() {
+                RED
+            } else {
+                SUB
+            },
+            false,
         );
-        ry += 58.;
+        let badge = Rect(x + col[3], ry + 20., 64., 22.);
+        if running && unit.proxy == id {
+            c.badge(badge, "当前使用", TONES[0], PALES[0]);
+        } else if unit.launch_proxy() == id {
+            c.badge(badge, "下次启动", BLUE, LIGHT);
+        } else {
+            c.t(badge.0, ry + 17., 64., "—", 13, SUB, false);
+        }
+        let action = Rect(x + w - 142., ry + 13., 88., 35.);
+        if panel.busy() {
+            c.center(action, "检测出口", 13, SUB, false);
+        } else {
+            c.button(action, "检测出口", ("unitProbe", j), 4);
+        }
+        ry += 61.;
     }
     ry + 16.
+}
+
+pub(super) fn outlet(
+    c: &mut Canvas,
+    m: &Model,
+    panel: &crate::app::ProxyPanel,
+    id: Option<uuid::Uuid>,
+    scope: Option<usize>,
+) {
+    let unit = scope.and_then(|i| m.units.get(i));
+    let title = unit.map_or_else(
+        || "出口检测".into(),
+        |u| format!("出口检测  ·  {}", u.profile.name),
+    );
+    let (w, h) = if unit.is_some() {
+        (608., 272.)
+    } else {
+        (596., 262.)
+    };
+    let (x, y) = box_head(c, w, h, &title);
+    let node = id.map_or("默认网络", |id| m.proxy_name(id));
+    let reason = panel.failure(id);
+    let reading = panel.reading(id, false);
+    let value = if panel.busy() || reason.is_some() {
+        reading
+    } else {
+        format!("最近响应 {reading}")
+    };
+    let label = format!("{node}   ·   {value}");
+    let dy = if unit.is_some() { y + 112. } else { y + 105. };
+    c.glyph("globe", x + 28., dy - 11., 24., BLUE);
+    c.t(
+        x + 66.,
+        dy - 13.,
+        w - 92.,
+        &label,
+        14,
+        if reason.is_some() { RED } else { INK },
+        true,
+    );
+    let info = if unit.is_some() {
+        "仅测试此实例所选网络，不更改当前连接和账号代理。"
+    } else {
+        "检测会通过所选节点查询出口 IP 地址，无需传输账号资料。"
+    };
+    c.wrap(
+        Rect(x + 28., dy + 34., w - 56., 46.),
+        reason.unwrap_or(info),
+        13,
+        SUB,
+    );
+    c.fill(Rect(x + 1., y + h - 68., w - 2., 1.), LINE, 0.);
+    let bottom = y + h - 52.;
+    if !panel.busy() && (unit.is_none() || reason.is_some()) {
+        c.button(Rect(x + w - 242., bottom, 76., 36.), "返回", ("back", 0), 0);
+        c.button(
+            Rect(x + w - 154., bottom, 130., 36.),
+            "再次检测",
+            ("retryProbe", 0),
+            1,
+        );
+    } else {
+        c.button(
+            Rect(x + w - 120., bottom, 96., 36.),
+            if panel.busy() {
+                "后台继续"
+            } else {
+                "完成"
+            },
+            ("back", 0),
+            1,
+        );
+    }
 }
 
 pub(super) fn session_status(status: codexdock_core::sessions::Status) -> (&'static str, u32) {
@@ -3016,7 +3177,7 @@ pub(super) fn tutorial(c: &mut Canvas, step: usize, collapsed: bool, zoomed: boo
     ));
     let page = match step {
         3 => {
-            detail(c, &sample, top, 0, &ui, &ops, &tasks);
+            detail(c, &sample, top, 0, &ui, (&ops, &tasks, &Default::default()));
             DETAIL
         }
         4 => {
