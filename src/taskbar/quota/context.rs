@@ -135,49 +135,57 @@ impl Menu {
         let Some(c) = &mut self.canvas else {
             return Ok(());
         };
-        let light = draw::light_theme();
-        let (paper, ink, sub, line, hot) = if light {
-            (0xf7f9fd, 0x192337, 0x60718c, 0xdde4ef, 0xe7efff)
-        } else {
-            (0x202b3b, 0xeff3fb, 0xa6b6cf, 0x344155, 0x304667)
-        };
-        let u = &data.units[i];
-        let n = u.number;
-        c.start();
-        c.fill(Rect(-c.left, 0., 264. + 2. * c.left, c.height), paper, 0.);
-        let badge = Rect(16., 14., 26., 26.);
-        c.fill(badge, if light { PALES[tone(n)] } else { hot }, 6.);
-        c.center(
-            badge,
-            &format!("{n:02}"),
-            12,
-            draw::accents(light)[tone(n)],
-            true,
-        );
-        c.t(52., 14., 197., &u.profile.name, 14, ink, true);
-        let email = data.account(i).map_or("未绑定账号", |k| {
-            data.accounts[k].contact.email.as_str()
-        });
-        c.t(16., 41., 233., email, 12, sub, false);
-        for y in [72., 238.] {
-            c.fill(Rect(15., y, 234., 1.), line, 0.);
-        }
-        for (k, (icon, label, key)) in ITEMS.iter().enumerate() {
-            let y = if k == 5 { 244. } else { 75. + 32. * k as f32 };
-            let r = Rect(7., y, 250., 32.);
-            if self.highlighted == Some(k) {
-                c.fill(r, hot, 6.);
-            }
-            c.glyph(icon, 16., y + 8., 16., sub);
-            c.t(43., y + 5., 191., label, 13, ink, true);
-            if k == 5 {
-                c.glyph("right", 237., y + 9., 14., sub);
-            }
-            c.hit(r, (*key, k));
-        }
-        c.outline(Rect(0.5, 0.5, 263., 283.), line, 10.);
-        c.finish()
+        paint_menu(c, data, i, self.highlighted, draw::light_theme())
     }
+}
+pub(super) fn paint_menu(
+    c: &mut Canvas,
+    data: &Model,
+    i: usize,
+    highlighted: Option<usize>,
+    light: bool,
+) -> Result<()> {
+    let (paper, ink, sub, line, hot) = if light {
+        (0xf7f9fd, 0x192337, 0x60718c, 0xdde4ef, 0xe7efff)
+    } else {
+        (0x202b3b, 0xeff3fb, 0xa6b6cf, 0x344155, 0x304667)
+    };
+    let u = &data.units[i];
+    let n = u.number;
+    c.start();
+    c.fill(Rect(-c.left, 0., 264. + 2. * c.left, c.height), paper, 0.);
+    let badge = Rect(16., 14., 26., 26.);
+    c.fill(badge, if light { PALES[tone(n)] } else { hot }, 6.);
+    c.center(
+        badge,
+        &format!("{n:02}"),
+        12,
+        draw::accents(light)[tone(n)],
+        true,
+    );
+    c.t(52., 14., 197., &u.profile.name, 14, ink, true);
+    let email = data.account(i).map_or("未绑定账号", |k| {
+        data.accounts[k].contact.email.as_str()
+    });
+    c.t(16., 41., 233., email, 12, sub, false);
+    for y in [72., 238.] {
+        c.fill(Rect(15., y, 234., 1.), line, 0.);
+    }
+    for (k, (icon, label, key)) in ITEMS.iter().enumerate() {
+        let y = if k == 5 { 244. } else { 75. + 32. * k as f32 };
+        let r = Rect(7., y, 250., 32.);
+        if highlighted == Some(k) {
+            c.fill(r, hot, 6.);
+        }
+        c.glyph(icon, 16., y + 8., 16., sub);
+        c.t(43., y + 5., 191., label, 13, ink, true);
+        if k == 5 {
+            c.glyph("right", 237., y + 9., 14., sub);
+        }
+        c.hit(r, (*key, k));
+    }
+    c.outline(Rect(0.5, 0.5, 263., 283.), line, 10.);
+    c.finish()
 }
 
 pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

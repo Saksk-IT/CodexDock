@@ -72,9 +72,10 @@ fn monitor_only_launch_hover_and_click() {
             content += &format!("{id}|{turn}|{turn}|{state}|{state}\n");
         }
         fs::write(home.join("mock-cdp"), content).unwrap();
-        a.act(("interval", 0));
-        a.act(("taskbarSessions", 0));
-        a.act(("submit", 0));
+        a.act(("preferences", 0));
+        a.draw().unwrap();
+        a.click_visible(("taskbarSessions", 0));
+        a.act(("nav", 0));
         assert!(a.data.monitor_sessions() && !a.data.rule(0).auto_resume);
         a.act(("run", 0));
         let start = Instant::now();
@@ -443,7 +444,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
             } else {
                 [Some(76), Some(64)]
             };
-            if name == "waiting" {
+            if matches!(name, "waiting" | "stale") {
                 state[0].name = "接口服务".into();
                 state[0].number = 2;
             } else {
@@ -485,6 +486,119 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                     )
                     .unwrap();
                     snapshot(&format!("strip-96-missing{theme}"));
+                }
+            }
+        }
+        let model = crate::view::workspace::tutorial_sample(3);
+        let mut pair = sample().0;
+        pair.slots.remove(&3);
+        let mut cells = entries[..2].to_owned();
+        for (i, e) in cells.iter_mut().enumerate() {
+            e.name = model.units[i].profile.name.clone();
+            e.remaining = if i == 0 {
+                [Some(76), Some(64)]
+            } else {
+                [Some(8), Some(48)]
+            };
+            let slot = pair.slots.get_mut(&e.number).unwrap();
+            if let Feed::Ready(rows) = &mut slot.feed {
+                if i == 1 {
+                    rows.retain(|t| t.status == Status::Done);
+                } else {
+                    let mut t = rows[0].clone();
+                    t.id = Uuid::new_v4();
+                    t.title = "核对退款逻辑".into();
+                    t.status = Status::Done;
+                    t.project = "order-service".into();
+                    t.updated = timestamp() - 181;
+                    rows.push(t);
+                    let mut t = rows[0].clone();
+                    t.id = Uuid::new_v4();
+                    t.title = "修正日报汇总".into();
+                    t.status = Status::Waiting;
+                    t.project = "daily-report".into();
+                    t.updated = timestamp() - 120;
+                    rows.push(t);
+                }
+            }
+        }
+        for (light, theme) in [(true, ""), (false, "-dark")] {
+            for i in 0..2 {
+                c.height = 284.;
+                super::super::context::paint_menu(&mut c, &model, i, None, light).unwrap();
+                snapshot(&format!("menu{i}{theme}"));
+                draw::paint(
+                    dc,
+                    SIZE { cx: CELL, cy: 40 },
+                    96,
+                    &cells[i..=i],
+                    None,
+                    &pair,
+                    light,
+                )
+                .unwrap();
+                snapshot(&format!("tight{i}{theme}"));
+            }
+            for (tag, mon) in [("active", &pair), ("quota", &Monitor::default())] {
+                draw::paint(
+                    dc,
+                    SIZE {
+                        cx: 2 * CELL,
+                        cy: 40,
+                    },
+                    96,
+                    &cells,
+                    None,
+                    mon,
+                    light,
+                )
+                .unwrap();
+                snapshot(&format!("pair-{tag}{theme}"));
+            }
+            for (name, i, all, page) in [
+                ("main", 0, false, 0),
+                ("other", 1, false, 0),
+                ("both", 0, true, 0),
+                ("next", 0, true, 1),
+            ] {
+                let slot = &pair.slots[&cells[i].number];
+                let rows = rows_for(&pair, slot, all);
+                let geo = geometry(
+                    layout,
+                    i,
+                    RECT {
+                        left: 0,
+                        top: 0,
+                        right: 1600,
+                        bottom: 960,
+                    },
+                    rows.len(),
+                    all,
+                    page,
+                );
+                c.height = geo.height as f32;
+                let start = geo.limit * page;
+                let view = View {
+                    entry: &cells[i],
+                    slot,
+                    visible: &rows[start..rows.len().min(start + geo.limit)],
+                    all,
+                    mask: false,
+                    instances: 2,
+                    connected: 2,
+                    total: rows.len(),
+                    page,
+                    pages: rows.len().div_ceil(geo.limit),
+                    start,
+                    pitch: geo.pitch as f32,
+                };
+                for mask in [false, true] {
+                    View { mask, ..view }.draw_theme(&mut c, light).unwrap();
+                    snapshot(&format!(
+                        "{name}-{}{}{theme}",
+                        if mask { "private" } else { "open" },
+                        geo.height
+                    ));
                 }
             }
         }

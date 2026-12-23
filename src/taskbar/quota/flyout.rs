@@ -345,7 +345,7 @@ fn geometry(
     let height = if total == 0 && !all {
         200
     } else {
-        HEADER + FOOT + visible as i32 * pitch + 8 + if total > limit { 46 } else { 0 }
+        HEADER + FOOT + visible as i32 * pitch + 4 + if total > limit { 46 } else { 0 }
     };
     Geometry {
         rect: position(layout, index, work, WIDTH, height),
@@ -749,7 +749,7 @@ impl View<'_> {
             );
         }
         for (i, (s, row)) in self.visible.iter().enumerate() {
-            let y = HEADER as f32 + 4. + self.pitch * i as f32;
+            let y = HEADER as f32 + 2. + self.pitch * i as f32;
             let r = Rect(6., y, w - 12., self.pitch);
             c.hit(r, ("open", i));
             if c.over(r) {
@@ -791,9 +791,19 @@ impl View<'_> {
                 .filter(|_| row.updated > 0)
                 .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
                 .unwrap_or_default();
-            if !self.mask {
-                c.t(x, y + 27., 235., &row.project, 12, sub, false);
-            }
+            c.t(
+                x,
+                y + 27.,
+                220.,
+                if self.mask {
+                    "已隐藏标题与项目"
+                } else {
+                    &row.project
+                },
+                12,
+                sub,
+                false,
+            );
             c.right(w - 114., y + 27., 93., &when, 12, sub, false);
             c.right(w - 96., y + 5., 75., label, 12, rgb, true);
         }
