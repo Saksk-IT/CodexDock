@@ -88,6 +88,8 @@ pub enum Popup {
     Options(usize),
     UnitMenu(usize),
     NewTask,
+    TaskMenu,
+    SessionScan,
     TaskKinds,
     SessionUnits(usize),
     UsageFilter,
@@ -1059,16 +1061,23 @@ impl App {
             .collect()
     }
     pub fn go(&mut self, page: usize) {
+        self.navigate(page, false);
+    }
+    fn navigate(&mut self, page: usize, retain_scan: bool) {
         self.page = page;
         self.ui.rules_open = false;
         self.ui.recovery_checked = false;
         self.ui.session_tab = 0;
         self.ui.session_unit = None;
         self.ui.session_query.clear();
-        self.ui.reset_sessions();
-        if page == workbench::SESSIONS {
-            self.scope = None;
-            self.read_sessions();
+        if !retain_scan {
+            self.ui.reset_sessions();
+            if page == workbench::SESSIONS {
+                self.scope = None;
+                self.read_sessions();
+            }
+        } else {
+            self.ui.marked.clear();
         }
         if page == workbench::TASKS {
             self.load_records();
@@ -1508,6 +1517,19 @@ impl App {
             "taskTest" => self.go(4),
             "taskWake" => self.go(3),
             "recordSettings"=>{self.go(workbench::SETTINGS);self.ui.settings_tab=2;}
+            "accountTest" | "accountWake" => {
+                let page = if key=="accountTest" {4} else {3};
+                let a = self.data.accounts.get(k).context("账号已变化")?;
+                if page == 4 {
+                    ensure!(a.active(),"请先验证账号");
+                } else {
+                    ensure!(a.can_wake() && self.data.identity_owner(k).is_none(),"请先核对账号绑定和可用额度");
+                }
+                self.go(page);
+                self.selected.insert(k);
+            }
+            "taskMenu" => self.popup = Some(Popup::TaskMenu),
+            "scanSessions" if self.ui.recovery_checked && !self.ui.loading && self.scope.is_none() && self.page == 2 => self.navigate(workbench::SESSIONS,true),
             "newTask" => self.popup = Some(Popup::NewTask),
             "taskKinds"=>self.popup=Some(Popup::TaskKinds),
             "sessionUnits"=>self.popup=Some(Popup::SessionUnits(k)),
@@ -1900,6 +1922,7 @@ impl App {
             "checkAllSessions" if self.page == 2 && self.scope.is_none() && !self.ui.loading => {
                 self.read_sessions();
                 self.ui.recovery_checked = true;
+                self.popup = Some(Popup::SessionScan);
             }
             "recoveryBoard" => {
                 self.ui.rules_open = false;

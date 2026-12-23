@@ -2005,21 +2005,20 @@ pub(super) fn records(
         rows.is_empty() && ui.task_search.is_empty() && ui.task_filter == 0 && ui.task_kind == 0;
     if !empty {
         c.action(
-            Rect(right - 377., top + 13., 115., 35.),
+            Rect(right - 284., top + 13., 110., 34.),
             "export",
             "导出诊断",
             ("exportLog", 0),
             false,
         );
-        c.action(
-            Rect(right - 251., top + 13., 115., 35.),
-            "history",
-            "恢复日志",
-            ("recoveryLog", 0),
+        c.tile(
+            Rect(right - 164., top + 13., 38., 34.),
+            "more",
+            ("taskMenu", 0),
             false,
         );
         c.action(
-            Rect(right - 126., top + 13., 126., 35.),
+            Rect(right - 116., top + 13., 116., 34.),
             "plus",
             "新建任务",
             ("newTask", 0),
@@ -2596,6 +2595,114 @@ pub(super) fn settings(
         y += 58.;
     }
     y
+}
+
+// Anchor to the actual hit rectangle after scrolling, folding or changing views.
+pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &str, Action)]) {
+    let width = 188.;
+    let height = rows.len() as f32 * 36. + 14.;
+    let Rect(ax, ay, aw, ah) = anchor.unwrap_or(Rect(WIDTH + c.left - 48., 64., 16., 22.));
+    let x = (ax + aw - width).clamp(8. - c.left, WIDTH + c.left - width - 8.);
+    let below = ay + ah + 6.;
+    let y = (if below + height + 10. <= c.height {
+        below
+    } else {
+        ay - height - 6.
+    })
+    .clamp(44., (c.height - height - 8.).max(44.));
+    c.hit(
+        Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
+        ("back", 0),
+    );
+    for i in (1..=5).rev() {
+        let pad = i as f32 * 1.7;
+        c.fade_round(
+            Rect(x - pad, y - pad + 3., width + pad * 2., height + pad * 2.),
+            0x09142d,
+            12.,
+            0.025,
+        );
+    }
+    c.panel(Rect(x, y, width, height));
+    for (i, &(icon, label, action)) in rows.iter().enumerate() {
+        let y = y + 7. + i as f32 * 36.;
+        let r = Rect(x + 6., y, width - 12., 36.);
+        c.hit(r, action);
+        if c.over(r) {
+            c.fill(
+                r,
+                if c.pressed == Some(action) {
+                    LINE
+                } else {
+                    LIGHT
+                },
+                6.,
+            )
+        }
+        let warning = action.0 == "removeOne";
+        if !icon.is_empty() {
+            c.glyph(icon, x + 17., y + 10., 16., if warning { RED } else { SUB });
+        }
+        c.t(
+            x + 44.,
+            y + 5.,
+            width - 52.,
+            label,
+            14,
+            if warning { RED } else { INK },
+            false,
+        );
+    }
+}
+
+pub(super) fn scan(c: &mut Canvas, m: &Model, ui: &Workbench) {
+    let (x, y) = box_head(
+        c,
+        594.,
+        258.,
+        if ui.loading {
+            "正在检查会话"
+        } else {
+            "检查完成"
+        },
+    );
+    let total = ui
+        .recent
+        .iter()
+        .filter(|row| row.owner(m).is_some())
+        .count();
+    let (message, icon, color) = if ui.loading {
+        ("正在读取已绑定实例的本机会话状态…".to_owned(), "clock", SUB)
+    } else if ui.unreadable > 0 {
+        (
+            format!("已读取 {total} 条会话，{} 个实例未能读取。", ui.unreadable),
+            "alert",
+            RED,
+        )
+    } else {
+        (format!("已读取 {total} 条会话。"), "check", BLUE)
+    };
+    c.glyph(icon, x + 26., y + 93., 19., color);
+    c.t(x + 54., y + 89., 510., &message, 15, INK, true);
+    c.t(
+        x + 27.,
+        y + 134.,
+        534.,
+        "检查过程没有切换账号或发送消息。",
+        14,
+        SUB,
+        false,
+    );
+    c.line(x + 1., y + 190., x + 593., y + 190., LINE, 1.);
+    c.button(Rect(x + 343., y + 205., 90., 35.), "返回", ("back", 0), 0);
+    if !ui.loading {
+        c.button(
+            Rect(x + 444., y + 205., 124., 35.),
+            "查看全部会话",
+            ("scanSessions", 0),
+            1,
+        );
+    }
 }
 
 pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {

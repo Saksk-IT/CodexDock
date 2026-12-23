@@ -1005,13 +1005,29 @@ impl App {
         }
         crate::frame::title(c, zoomed, self.updater.ready() && !modal);
         workspace::chrome(c, m, self.page, self.scope, &self.ui, &self.tasks);
+        let anchor = self.popup.and_then(|popup| {
+            let key = match popup {
+                Popup::More(k) => ("more", k),
+                Popup::TaskMenu => ("taskMenu", 0),
+                Popup::UsageFilter => ("usageFilter", 0),
+                _ => return None,
+            };
+            c.hits.iter().find_map(|(r, a)| (*a == key).then_some(*r))
+        });
         if modal {
             c.hits.retain(|(_, action)| {
                 crate::frame::is_system(Some(*action)) || action.0 == "caption"
             });
             if !matches!(
                 self.popup,
-                Some(Popup::UnitMenu(_) | Popup::TaskKinds | Popup::SessionUnits(_))
+                Some(
+                    Popup::UnitMenu(_)
+                        | Popup::TaskKinds
+                        | Popup::SessionUnits(_)
+                        | Popup::More(_)
+                        | Popup::TaskMenu
+                        | Popup::UsageFilter
+                )
             ) {
                 c.fade(
                     Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
@@ -1041,16 +1057,38 @@ impl App {
                     workspace::filter_menu(c, m, &self.ui, p, self.scroll)
                 }
                 Popup::UsageFilter => {
-                    let (x, y) = box_head(c, 380., 240., "统计范围");
-                    for (index, label) in codexdock_core::workbench::SCOPES.iter().enumerate() {
-                        c.button(
-                            Rect(x + 24., y + 80. + index as f32 * 48., 332., 38.),
-                            label,
-                            ("setUsageFilter", index),
-                            if self.ui.usage_filter == index { 3 } else { 0 },
-                        );
-                    }
+                    let rows = codexdock_core::workbench::SCOPES
+                        .iter()
+                        .enumerate()
+                        .map(|(i, label)| {
+                            (
+                                if i == self.ui.usage_filter {
+                                    "check"
+                                } else {
+                                    ""
+                                },
+                                *label,
+                                ("setUsageFilter", i),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    workspace::drop_menu(c, anchor, &rows);
                 }
+                Popup::TaskMenu => workspace::drop_menu(
+                    c,
+                    anchor,
+                    &[
+                        ("settings", "记录设置", ("recordSettings", 0)),
+                        (
+                            "reply",
+                            "全部会话",
+                            ("nav", crate::app::workbench::SESSIONS),
+                        ),
+                        ("history", "恢复日志", ("recoveryLog", 0)),
+                        ("lab", "测智记录", ("history", 0)),
+                    ],
+                ),
+                Popup::SessionScan => workspace::scan(c, m, &self.ui),
                 Popup::NewTask => menu(
                     c,
                     "新建任务",
@@ -1303,37 +1341,37 @@ impl App {
                 }
                 Popup::More(k) => {
                     let a = &m.accounts[k];
-                    menu(
+                    let auth = if self.tasks.contains(Kind::Login, &a.id) {
+                        "返回授权窗口"
+                    } else if a.access == Access::Pending {
+                        "立即授权"
+                    } else {
+                        "重新授权"
+                    };
+                    let mark = if a.low_quality() {
+                        "取消降智标记"
+                    } else {
+                        "标记降智"
+                    };
+                    workspace::drop_menu(
                         c,
-                        &a.contact.email,
-                        vec![
+                        anchor,
+                        &[
+                            ("user", "账号资料", ("edit", k)),
+                            ("globe", "账号代理", ("accountProxy", k)),
+                            ("key", auth, ("login", k)),
                             (
-                                if self.tasks.contains(Kind::Login, &a.id) {
-                                    "返回授权窗口"
-                                } else if a.access == Access::Pending {
-                                    "立即授权"
-                                } else {
-                                    "重新授权"
-                                },
-                                "login",
-                                1,
+                                "history",
+                                "查看任务记录",
+                                ("nav", crate::app::workbench::TASKS),
                             ),
-                            ("刷新验证", "refreshOne", 0),
-                            ("账号代理", "accountProxy", 0),
-                            ("编辑账号与标签", "edit", 0),
-                            (
-                                if a.low_quality() {
-                                    "取消降智标记"
-                                } else {
-                                    "标记降智"
-                                },
-                                "flag",
-                                0,
-                            ),
-                            ("重置卡详情", "credit", 0),
-                            ("删除账号", "removeOne", 2),
+                            ("lab", "测智", ("accountTest", k)),
+                            ("alarm", "提前唤醒", ("accountWake", k)),
+                            ("refresh", "刷新验证", ("refreshOne", k)),
+                            ("tag", mark, ("flag", k)),
+                            ("ticket", "重置卡详情", ("credit", k)),
+                            ("bin", "删除账号", ("removeOne", k)),
                         ],
-                        k,
                     )
                 }
                 Popup::Pick(i) => {

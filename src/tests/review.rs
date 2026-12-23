@@ -220,8 +220,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.act(("expandTask", 0));
         shot(a, "collapsed");
         a.act(("expandTask", 0));
-        a.act(("newTask", 0));
+        a.draw().unwrap();
+        a.click_visible(("taskMenu", 0));
         shot(a, "moretask");
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("recoveryLog", 0)));
         a.dismiss();
         a.page = SESSIONS;
         a.draw().unwrap();
@@ -267,13 +269,22 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.act(("foldUnit", 2));
         shot(a, "recovery-folded");
         a.ui.recovery_checked = true;
+        a.popup = Some(Popup::SessionScan);
         shot(a, "scan");
+        a.click_visible(("scanSessions", 0));
+        assert!(a.ui.recent.len() == 8 && !a.ui.loading && a.page == SESSIONS);
         a.ui.recovery_checked = false;
         a.ui.folded_units.clear();
         a.page = 1;
         a.act(("more", 0));
         shot(a, "accountmenu");
-        a.dismiss();
+        assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("login", 0)));
+        let recent = std::mem::take(&mut a.ui.recent);
+        a.click_visible(("accountTest", 0));
+        a.ui.recent = recent;
+        assert!(a.selected.len() == 1 && a.selected.contains(&0) && a.idle());
+        a.selected.clear();
+        a.page = 1;
         for (group, name) in [(1, "bound"), (2, "spare"), (3, "expa")] {
             a.act(("filter", group));
             shot(a, name);

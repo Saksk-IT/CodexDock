@@ -534,6 +534,9 @@ impl App {
         }
         self.click_visible(("checkAllSessions", 0));
         wait(self, |a| !a.ui.loading);
+        assert!(self.popup == Some(Popup::SessionScan));
+        snapshot(self, "scan-complete");
+        self.click_visible(("back", 0));
         self.draw().unwrap();
         assert!(self.ui.recovery_checked && self.scope.is_none() && self.idle());
         self.click_visible(("scope", 1));
