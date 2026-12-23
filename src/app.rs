@@ -1512,7 +1512,7 @@ impl App {
             "taskKinds"=>self.popup=Some(Popup::TaskKinds),
             "sessionUnits"=>self.popup=Some(Popup::SessionUnits(k)),
             "taskKind"|"sessionUnit"=>return self.workbench_action(key,k),
-            "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"taskFilter"|"searchTasks"|
+            "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"clearTaskFilters"|"taskFilter"|"searchTasks"|
             "closeToTray"|"sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
             "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
             "expandTask"|"batchChild"|"batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),

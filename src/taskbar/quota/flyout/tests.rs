@@ -188,7 +188,7 @@ fn popup_fits_high_dpi_top_and_bottom_taskbars_and_negative_coordinates() {
             };
             for i in [0, layout.count - 1] {
                 for all in [true, false] {
-                    let geo = geometry(layout, i, work, 64, all);
+                    let geo = geometry(layout, i, work, 64, all, 0);
                     let r = geo.rect;
                     assert!(r.top >= work.top && r.bottom <= work.bottom);
                     assert!(r.left >= work.left && r.right <= work.right);
@@ -215,6 +215,34 @@ fn popup_fits_high_dpi_top_and_bottom_taskbars_and_negative_coordinates() {
         [0, 1, 2, 3, 4, 11, 12, 120].map(draw::mark_count),
         [0, 1, 2, 3, 2, 2, 1, 1]
     );
+}
+
+#[test]
+fn short_final_page_releases_unused_rows_and_keeps_bottom_navigation_still() {
+    let bar = RECT {
+        left: 0,
+        top: 752,
+        right: 1280,
+        bottom: 800,
+    };
+    let work = RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 752,
+    };
+    let layout = Layout::fit(bar, 96, 3).unwrap();
+    let first = geometry(layout, 0, work, 5, true, 0);
+    let last = geometry(layout, 0, work, 5, true, 1);
+    assert_eq!(first.limit, 4);
+    assert_eq!(first.height - last.height, 3 * first.pitch);
+    assert_eq!(last.rect.bottom, first.rect.bottom);
+    assert_eq!(last.rect.bottom, 740);
+    assert_eq!(
+        geometry(layout, 0, work, 5, true, usize::MAX).rect,
+        last.rect
+    );
+    assert_eq!(geometry(layout, 0, work, 0, false, 1).height, 200);
 }
 
 fn sample() -> (Monitor, Vec<Entry>) {
@@ -320,6 +348,21 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 snapshot(&format!("strip-{dpi}{theme}"));
             }
         }
+        for (light, theme) in [(true, ""), (false, "-dark")] {
+            for (name, watch) in [("idle", &monitor), ("quota", &Monitor::default())] {
+                draw::paint(
+                    dc,
+                    SIZE { cx: 196, cy: 40 },
+                    96,
+                    &entries[..2],
+                    None,
+                    watch,
+                    light,
+                )
+                .unwrap();
+                snapshot(&format!("strip-96-{name}{theme}"));
+            }
+        }
         c.bind_test_dc(dc, 1120, 768).unwrap();
         c.left = 0.;
         c.scale = 1.;
@@ -384,6 +427,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 },
                 rows.len(),
                 all,
+                0,
             );
             c.height = geo.height as f32;
             let view = View {
@@ -401,8 +445,12 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 pitch: geo.pitch as f32,
             };
             for (light, theme) in [(true, ""), (false, "-dark")] {
+                let name = if all { "all" } else { "unit" };
                 view.draw_theme(&mut c, light).unwrap();
-                snapshot(&format!("{}{theme}", if all { "all" } else { "unit" }));
+                snapshot(&format!("{name}{theme}"));
+                let hidden = View { mask: true, ..view };
+                hidden.draw_theme(&mut c, light).unwrap();
+                snapshot(&format!("{name}-privacy{theme}"));
             }
             assert_eq!(c.which(328., 28.), Some(("scope", 0)));
             assert_eq!(c.which(340., c.height - 17.), Some(("privacy", 0)));
@@ -501,6 +549,8 @@ fn review_explorer_strip() {
         for (key, click) in [
             ("unit", None),
             ("all", Some(Click::Scope)),
+            ("all-private", Some(Click::Privacy)),
+            ("unmasked", Some(Click::Privacy)),
             ("next", Some(Click::Next)),
             ("private", Some(Click::Privacy)),
             ("return", Some(Click::Scope)),
@@ -551,6 +601,15 @@ fn review_explorer_strip() {
                 bar.first = 2;
                 bar.redraw();
                 capture(bar.hwnd, "strip-missing");
+                bar.first = 1;
+                bar.redraw();
+                data.accounts.push(account(1));
+                data.assign(1, Some(1)).unwrap();
+                data.units[1].profile.last_pid = Some(501);
+                bar.menu(&data, 1).unwrap();
+                pump(180);
+                capture(bar.context.hwnd, "menu2");
+                bar.context.close();
             }
         }
         bar.context.close();

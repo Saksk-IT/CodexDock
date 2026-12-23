@@ -210,7 +210,7 @@ impl Flyout {
             return Ok(());
         }
         let rows = rows_for(monitor, slot, self.all);
-        let geo = geometry(layout, index, info.rcWork, rows.len(), self.all);
+        let geo = geometry(layout, index, info.rcWork, rows.len(), self.all, self.page);
         self.pages = rows.len().div_ceil(geo.limit).max(1);
         self.page = self.page.min(self.pages - 1);
         let visible = &rows[self.page * geo.limit..];
@@ -306,7 +306,14 @@ struct Geometry {
     pitch: i32,
     limit: usize,
 }
-fn geometry(layout: Layout, index: usize, work: RECT, total: usize, all: bool) -> Geometry {
+fn geometry(
+    layout: Layout,
+    index: usize,
+    work: RECT,
+    total: usize,
+    all: bool,
+    page: usize,
+) -> Geometry {
     let free = room_for(layout, work);
     let pitch = 59;
     let available = free * 96 / layout.dpi as i32 - HEADER - FOOT - 18;
@@ -318,14 +325,14 @@ fn geometry(layout: Layout, index: usize, work: RECT, total: usize, all: bool) -
         })
         / pitch;
     let limit = room.clamp(1, 4) as usize;
+    // Keep navigation anchored to the taskbar while collapsing unused rows.
+    // A monitor refresh can also invalidate the page before the next draw.
+    let page = page.min(total.saturating_sub(1) / limit);
+    let visible = (total - page * limit).clamp(1, limit);
     let height = if total == 0 && !all {
         200
     } else {
-        HEADER
-            + FOOT
-            + (total.clamp(1, limit) as i32) * pitch
-            + 8
-            + if total > limit { 46 } else { 0 }
+        HEADER + FOOT + visible as i32 * pitch + 8 + if total > limit { 46 } else { 0 }
     };
     Geometry {
         rect: position(layout, index, work, WIDTH, height),

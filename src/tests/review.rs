@@ -201,12 +201,16 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.act(("taskKind", 0));
         a.ui.task_search = "没有这条任务".into();
         shot(a, "noresult");
-        a.ui.task_search.clear();
+        a.click_visible(("clearTaskFilters", 0));
+        assert!(a.ui.task_search.is_empty() && a.ui.task_filter == 0 && a.ui.task_kind == 0);
         let saved = (
             std::mem::take(&mut a.ui.records),
             std::mem::take(&mut a.ui.tests),
         );
         shot(a, "emptytasks");
+        a.click_visible(("newTask", 0));
+        assert!(a.popup == Some(Popup::NewTask));
+        a.dismiss();
         (a.ui.records, a.ui.tests) = saved;
         for (i, label) in [(1, "live"), (2, "fails"), (3, "replies")] {
             a.act(("taskFilter", i));

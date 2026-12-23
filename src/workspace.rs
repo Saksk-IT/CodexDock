@@ -1721,11 +1721,12 @@ pub(super) fn sessions(
         ("sessionSearch", 0),
         ("clearSession", 0),
     );
+    let total = rows.len();
     rows.retain(|(j, _)| ui.recent[*j].thread.status.in_tab(ui.session_tab));
     let info = if local && ui.unreadable > 0 {
         "无法读取会话，请核对登录和客户端".to_owned()
     } else {
-        format!("{} 条会话", rows.len())
+        format!("{total} 条会话")
     };
     c.t(
         x + if local { 83. } else { 118. },
@@ -1895,27 +1896,6 @@ pub(super) fn records(
     let Rect(x, _, w, _) = body(c, ui, top);
     let right = x + w;
     title(c, x, top, w - 460., "任务记录");
-    c.action(
-        Rect(right - 377., top + 13., 115., 35.),
-        "export",
-        "导出诊断",
-        ("exportLog", 0),
-        false,
-    );
-    c.action(
-        Rect(right - 251., top + 13., 115., 35.),
-        "history",
-        "恢复日志",
-        ("recoveryLog", 0),
-        false,
-    );
-    c.action(
-        Rect(right - 126., top + 13., 126., 35.),
-        "plus",
-        "新建任务",
-        ("newTask", 0),
-        true,
-    );
     let mut rows = Vec::new();
     for (kind, running, queued) in tasks.counts() {
         if running + queued > 0 && kind != Kind::Test {
@@ -2009,46 +1989,103 @@ pub(super) fn records(
     for row in &mut rows {
         row.title = task_label(row.title);
     }
-    if ui.task_kind != 0 {
-        rows.retain(|r| TASK_KINDS.iter().position(|t| *t == r.title).unwrap_or(6) == ui.task_kind);
-    }
-    rows.sort_by_key(|r| std::cmp::Reverse(r.stamp));
-    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
-    for (j, name) in TASK_FILTERS.iter().enumerate() {
-        let count = rows.iter().filter(|r| r.matches(j)).count();
-        tab(
-            c,
-            Rect(x + j as f32 * 108., top + 69., 83., 46.),
-            &format!("{name}  {count}"),
-            j == ui.task_filter,
-            ("taskFilter", j),
+    let empty =
+        rows.is_empty() && ui.task_search.is_empty() && ui.task_filter == 0 && ui.task_kind == 0;
+    if !empty {
+        c.action(
+            Rect(right - 377., top + 13., 115., 35.),
+            "export",
+            "导出诊断",
+            ("exportLog", 0),
+            false,
         );
+        c.action(
+            Rect(right - 251., top + 13., 115., 35.),
+            "history",
+            "恢复日志",
+            ("recoveryLog", 0),
+            false,
+        );
+        c.action(
+            Rect(right - 126., top + 13., 126., 35.),
+            "plus",
+            "新建任务",
+            ("newTask", 0),
+            true,
+        );
+        if ui.task_kind != 0 {
+            rows.retain(|r| {
+                TASK_KINDS.iter().position(|t| *t == r.title).unwrap_or(6) == ui.task_kind
+            });
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.stamp));
+        c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+        for (j, name) in TASK_FILTERS.iter().enumerate() {
+            let count = rows.iter().filter(|r| r.matches(j)).count();
+            tab(
+                c,
+                Rect(x + j as f32 * 108., top + 69., 83., 46.),
+                &format!("{name}  {count}"),
+                j == ui.task_filter,
+                ("taskFilter", j),
+            );
+        }
+        filter_box(
+            c,
+            right - 435.,
+            top,
+            TASK_KINDS[ui.task_kind],
+            ("taskKinds", 0),
+        );
+        search_box(
+            c,
+            Rect(right - 295., top + 73., 295., 35.),
+            &ui.task_search,
+            "搜索账号、实例或任务",
+            ("searchTasks", 0),
+            ("clearSearch", 0),
+        );
+        rows.retain(|r| {
+            r.matches(ui.task_filter)
+                && matches(
+                    0,
+                    false,
+                    false,
+                    &format!("{}\n{}\n{}", r.title, r.who, r.result),
+                    &ui.task_search,
+                )
+        });
     }
-    filter_box(
-        c,
-        right - 435.,
-        top,
-        TASK_KINDS[ui.task_kind],
-        ("taskKinds", 0),
-    );
-    search_box(
-        c,
-        Rect(right - 295., top + 73., 295., 35.),
-        &ui.task_search,
-        "搜索账号、实例或任务",
-        ("searchTasks", 0),
-        ("clearSearch", 0),
-    );
-    rows.retain(|r| {
-        r.matches(ui.task_filter)
-            && matches(
-                0,
-                false,
-                false,
-                &format!("{}\n{}\n{}", r.title, r.who, r.result),
-                &ui.task_search,
+    if rows.is_empty() {
+        let (label, desc, button, action, glyph) = if empty {
+            (
+                "还没有任务记录",
+                "测智、唤醒、额度刷新及其他操作的结果都会显示在这里。",
+                "新建任务",
+                "newTask",
+                "history",
             )
-    });
+        } else {
+            (
+                "没有匹配的记录",
+                "可换个关键词，或清除目前的筛选条件。",
+                "清除筛选",
+                "clearTaskFilters",
+                "search",
+            )
+        };
+        let y = top + 138.;
+        let h = 512_f32.min((c.height - 263.).max(280.));
+        let cx = x + w / 2.;
+        let mid = y + h / 2.;
+        c.panel(Rect(x, y, w, h));
+        c.fill(Rect(cx - 34., mid - 109., 68., 68.), LIGHT, 18.);
+        c.glyph(glyph, cx - 16., mid - 91., 32., BLUE);
+        c.center(Rect(x, mid - 21., w, 27.), label, 19, INK, true);
+        c.center(Rect(x, mid + 15., w, 20.), desc, 14, SUB, false);
+        c.button(Rect(cx - 62., mid + 59., 124., 36.), button, (action, 0), 1);
+        return y + h + 8.;
+    }
     let expanded = ui.expanded_test.as_ref().and_then(|saved| {
         let idx = ui
             .tests
@@ -2081,20 +2118,6 @@ pub(super) fn records(
         c.t(dx, y + 8., 105., label, 12, SUB, true);
     }
     y += 42.;
-    if rows.is_empty() {
-        c.center(
-            Rect(x, y, w, 49.),
-            if ui.task_search.is_empty() && ui.task_filter == 0 {
-                "暂无任务记录"
-            } else {
-                "没有匹配的任务记录"
-            },
-            13,
-            SUB,
-            false,
-        );
-        y += 49.;
-    }
     for row in rows {
         let batch = row.action.0 == "batchRecord";
         let index = row.action.1;

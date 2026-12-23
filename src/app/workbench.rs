@@ -475,6 +475,12 @@ impl App {
                 self.ui.task_kind = k;
                 self.scroll = 0.;
             }
+            "clearTaskFilters" => {
+                self.ui.task_filter = 0;
+                self.ui.task_kind = 0;
+                self.ui.task_search.clear();
+                self.scroll = 0.;
+            }
             "taskFilter" => {
                 self.scroll = 0.;
                 self.ui.task_filter = k;
