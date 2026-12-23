@@ -45,9 +45,9 @@ pub(super) fn mark(status: Status, light: bool) -> (&'static str, &'static str, 
         Status::Waiting => ("◆", "待处理", 0xb66400, 0xffc264),
         Status::Failed => ("×", "已失败", 0xbd2637, 0xff8791),
         Status::Running => ("●", "进行中", 0x3057da, 0x78bfff),
-        Status::Done => ("✓", "已完成", 0x067451, 0x5cd9a8),
+        Status::Done => ("✓", "本轮完成", 0x067451, 0x5cd9a8),
         Status::Stopped => ("■", "已停止", 0x586579, 0xb7c1cf),
-        Status::Unknown => ("?", "待确认", 0x586579, 0xb7c1cf),
+        Status::Unknown => ("?", "待核对", 0xb66400, 0xffc264),
     };
     (symbol, label, if light { day } else { night })
 }
@@ -163,14 +163,14 @@ pub(super) unsafe fn paint(
         f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         Ok(f)
     };
-    let number = font(14., DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    let number = font(15., DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
     let label = font(11., DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
     let percent = font(
-        12.,
+        12.5,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_TRAILING,
     )?;
-    let marker = font(10., DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    let marker = font(11., DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
     let count = font(
         9.,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,

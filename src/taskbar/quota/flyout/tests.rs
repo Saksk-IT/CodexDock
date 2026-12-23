@@ -505,20 +505,23 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 if i == 1 {
                     rows.retain(|t| t.status == Status::Done);
                 } else {
-                    let mut t = rows[0].clone();
-                    t.id = Uuid::new_v4();
-                    t.title = "核对退款逻辑".into();
-                    t.status = Status::Done;
-                    t.project = "order-service".into();
-                    t.updated = timestamp() - 181;
-                    rows.push(t);
-                    let mut t = rows[0].clone();
-                    t.id = Uuid::new_v4();
-                    t.title = "修正日报汇总".into();
-                    t.status = Status::Waiting;
-                    t.project = "daily-report".into();
-                    t.updated = timestamp() - 120;
-                    rows.push(t);
+                    rows[0].status = Status::Waiting;
+                    rows[0].title = "检查接口兼容性".into();
+                    rows[0].project = "order-service".into();
+                    rows[1].title = "修复购物车数量更新".into();
+                    rows[1].project = "web-client".into();
+                    for (status, title, project, elapsed) in [
+                        (Status::Unknown, "修正日报汇总", "daily-report", 150),
+                        (Status::Done, "核对退款逻辑", "order-service", 181),
+                    ] {
+                        let mut t = rows[0].clone();
+                        t.id = Uuid::new_v4();
+                        t.title = title.into();
+                        t.status = status;
+                        t.project = project.into();
+                        t.updated = timestamp() - elapsed;
+                        rows.push(t);
+                    }
                 }
             }
         }

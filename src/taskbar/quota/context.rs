@@ -6,7 +6,7 @@ use crate::paint::{tone, Canvas, Rect, PALES};
 
 const ITEMS: [(&str, &str, &str); 6] = [
     ("user", "查看账号与额度", "detail"),
-    ("reply", "最近会话", "detailRecent"),
+    ("msg", "最近会话", "detailRecent"),
     ("focus", "定位窗口", "focus"),
     ("terminal", "启动 CLI", "unitCli"),
     ("refresh", "刷新额度", "refreshUnit"),

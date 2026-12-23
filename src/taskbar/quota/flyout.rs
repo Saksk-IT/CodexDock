@@ -758,6 +758,11 @@ impl View<'_> {
                 c.fill(Rect(17., y, w - 34., 1.), line, 0.)
             }
             let (mark, label, rgb) = draw::mark(row.status, light);
+            let label = match row.status {
+                crate::launch::threads::Status::Running => "执行中",
+                crate::launch::threads::Status::Waiting => "等待交互",
+                _ => label,
+            };
             let title = if self.mask {
                 format!("会话 {:02}", self.start + i + 1)
             } else {
