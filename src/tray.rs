@@ -47,56 +47,109 @@ pub struct Tray {
     #[cfg(test)]
     pub fixture_anchor: Option<windows::Win32::Foundation::RECT>,
 }
-pub(crate) fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
-    let digits: [[u8; 5]; 10] = [
-        [7, 5, 5, 5, 7],
-        [2, 6, 2, 2, 7],
-        [7, 1, 7, 4, 7],
-        [7, 1, 7, 1, 7],
-        [5, 5, 7, 1, 1],
-        [7, 4, 7, 1, 7],
-        [7, 4, 7, 5, 7],
-        [7, 1, 1, 1, 1],
-        [7, 5, 7, 5, 7],
-        [7, 5, 7, 1, 7],
-    ];
-    let mut pixels = [0u32; 32 * 32];
-    let c = 0xff000000 | TONES[tone(n)];
-    for y in 0..32 {
-        for x in 0..32 {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let radius = (dx.abs() - 9.).max(0.).hypot((dy.abs() - 9.).max(0.));
-            let j = usize::from(dy > 0.);
-            let progress = dx.atan2(dy.abs()) / std::f32::consts::PI + 0.5;
-            let mut color = if radius < 7. { c } else { 0 };
-            if (5.2..7.).contains(&radius) && dy.abs() > 1. {
-                color = if progress * 100. < values[j].unwrap_or(0) as f32 {
-                    c
-                } else {
-                    0xffb9c6d6
-                };
-            }
-            if (9..24).contains(&y) && (6..27).contains(&x) {
-                let col = (x - 6) / 3;
-                let row = (y - 9) / 3;
-                let d = if col < 3 { n / 10 } else { n % 10 } as usize;
-                if col != 3 && digits[d % 10][row] & (4 >> (col % 4)) != 0 {
-                    color = 0xffffffff
-                }
-            }
-            pixels[(31 - y) * 32 + x] = color;
-        }
-    }
+// Draw the number at the shell's actual small-icon size. Rescaling an old
+// pixel font from 32px to 16/20px could drop an entire stroke.
+pub(crate) fn icon(n: i32, values: [Option<i32>; 2], size: i32) -> windows::core::Result<HICON> {
+    use windows::Win32::{
+        Foundation::{COLORREF, RECT},
+        Graphics::Gdi::*,
+    };
+    let side = size.clamp(16, 128);
+    let width = side as usize;
+    let color = TONES[tone(n)];
     unsafe {
-        CreateIcon(
+        let mut data = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(
             None,
-            32,
-            32,
+            &BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as _,
+                    biWidth: side,
+                    biHeight: -side,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            DIB_RGB_COLORS,
+            &mut data,
+            None,
+            0,
+        )?;
+        let dc = CreateCompatibleDC(None);
+        let old = SelectObject(dc, bitmap);
+        let number = format!("{n:02}");
+        let height = (side * 12 / 20).min(side * 14 / (10 * number.len() as i32));
+        let face = CreateFontW(
+            -height,
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            4,
+            0,
+            w!("Segoe UI"),
+        );
+        let previous = SelectObject(dc, face);
+        std::slice::from_raw_parts_mut(data.cast::<u32>(), width * width).fill(color);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0xffffff));
+        DrawTextW(
+            dc,
+            &mut number.encode_utf16().collect::<Vec<_>>(),
+            &mut RECT {
+                right: side,
+                bottom: side,
+                ..Default::default()
+            },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        let _ = GdiFlush();
+        let _ = SelectObject(dc, previous);
+        let _ = SelectObject(dc, old);
+        let _ = DeleteObject(face);
+        let _ = DeleteDC(dc);
+        let pixels = std::slice::from_raw_parts_mut(data.cast::<u32>(), width * width);
+        let half = side as f32 / 2.;
+        let radius = half * 0.5;
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            let dx = (i % width) as f32 + 0.5 - half;
+            let dy = (i / width) as f32 + 0.5 - half;
+            let distance = (dx.abs() - radius)
+                .max(0.)
+                .hypot((dy.abs() - radius).max(0.));
+            // Keep separate hourly and weekly arcs. The center is entirely
+            // reserved for the two-digit instance number.
+            let progress = dx.atan2(dy.abs()) / std::f32::consts::PI + 0.5;
+            if distance >= radius - side as f32 / 20.
+                && dy.abs() > 1.
+                && progress * 100. >= values[usize::from(dy > 0.)].unwrap_or(0) as f32
+            {
+                *pixel = 0xb9c6d6;
+            }
+            let alpha = ((radius + 0.5 - distance).clamp(0., 1.) * 255.).round() as u32;
+            let component = |shift: u32| (((*pixel >> shift) & 255) * alpha / 255) << shift;
+            *pixel = (alpha << 24) | component(16) | component(8) | component(0);
+        }
+        let mask = vec![0u8; width.div_ceil(32) * 4 * width];
+        let result = CreateIcon(
+            None,
+            side,
+            side,
             1,
             32,
-            [0u8; 128].as_ptr(),
+            mask.as_ptr(),
             pixels.as_ptr().cast(),
-        )
+        );
+        let _ = DeleteObject(bitmap);
+        result
     }
 }
 impl Tray {
@@ -161,7 +214,9 @@ impl Tray {
         let mut live = vec![];
         for entry in entries {
             let id = entry.number as u32;
-            let Ok(image) = icon(entry.number, entry.remaining) else {
+            let Ok(image) = icon(entry.number, entry.remaining, unsafe {
+                GetSystemMetrics(SM_CXSMICON)
+            }) else {
                 continue;
             };
             let labels = entry

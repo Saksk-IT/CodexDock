@@ -36,7 +36,7 @@ pub(super) fn accents(light: bool) -> [u32; 3] {
     if light {
         [0x006e68, 0x6045be, 0xa24c0c]
     } else {
-        [0x62e3d4, 0xc8baff, 0xffbb80]
+        [0x62e3d4, 0xb8a4ff, 0xffbb80]
     }
 }
 
@@ -180,7 +180,7 @@ pub(super) unsafe fn paint(
     let (ink, muted, empty) = if light {
         (0x192337, 0x617087, 0xbb3943)
     } else {
-        (0xffffff, 0xd3d6dc, 0xff9287)
+        (0xeff3fb, 0xcdd7e6, 0xff9287)
     };
     let brush = target.CreateSolidColorBrush(&color(ink, 1.), None)?;
     let text = |rect: D2D_RECT_F, s: &str, format: &IDWriteTextFormat, rgb| {

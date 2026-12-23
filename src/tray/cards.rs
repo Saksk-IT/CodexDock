@@ -40,7 +40,7 @@ impl Face {
             )
         } else {
             (
-                0x242930, 0xf6f7fb, 0xb7c1cf, 0x3b4651, 0x444c58, 0x8baaff, 0xff8a90,
+                0x202b3b, 0xeff3fb, 0xa6b6cf, 0x304667, 0x303b4c, 0x8baaff, 0xff8a90,
             )
         };
         c.start();

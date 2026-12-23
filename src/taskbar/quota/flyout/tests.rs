@@ -364,6 +364,29 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 snapshot(&format!("strip-96-{name}{theme}"));
             }
         }
+        // A reversed bitmap flips both the number and the two quota arcs.
+        // Inspect the HICON after Windows draws it into the actual output DC.
+        for side in [16, 20, 24, 32] {
+            let image = crate::tray::icon(2, [Some(100), Some(0)], side).unwrap();
+            DrawIconEx(dc, 0, 0, image, side, side, 0, None, DI_NORMAL).unwrap();
+            DestroyIcon(image).unwrap();
+            let _ = GdiFlush();
+            let pixels = std::slice::from_raw_parts(data.cast::<u32>(), 1120 * 768);
+            let w = side as usize;
+            let pixel = |x: usize, y: usize| pixels[y * 1120 + x] & 0xffffff;
+            assert_eq!(pixel(w / 2, 0), crate::paint::TONES[1]);
+            assert_eq!(pixel(w / 2, w - 1), 0xb9c6d6);
+            for start in [0, w / 2] {
+                let strokes = (w / 4..3 * w / 4)
+                    .map(|y| {
+                        (start + 1..start + w / 2 - 1)
+                            .filter(|&x| pixel(x, y) >> 16 > 200 && (pixel(x, y) >> 8) & 255 > 200)
+                            .count()
+                    })
+                    .sum::<usize>();
+                assert!(strokes > w / 3, "missing digit at {side}px");
+            }
+        }
         c.bind_test_dc(dc, 1120, 768).unwrap();
         c.left = 0.;
         c.scale = 1.;
@@ -413,7 +436,7 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
                 c.finish().unwrap();
                 if mini {
                     for (i, e) in entries.iter().take(2).enumerate() {
-                        let image = crate::tray::icon(e.number, e.remaining).unwrap();
+                        let image = crate::tray::icon(e.number, e.remaining, 20).unwrap();
                         DrawIconEx(dc, 5 + i as i32 * 30, 14, image, 20, 20, 0, None, DI_NORMAL)
                             .unwrap();
                         DestroyIcon(image).unwrap();

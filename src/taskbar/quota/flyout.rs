@@ -551,9 +551,10 @@ impl View<'_> {
             )
         } else {
             (
-                0x242930, 0x2c323a, 0xf6f7fb, 0xb7c1cf, 0x444c58, 0x3b4651, 0x78bfff,
+                0x202b3b, 0x202b3c, 0xeff3fb, 0xa6b6cf, 0x303b4c, 0x304667, 0x8baaff,
             )
         };
+        let primary_fill = if light { 0x2e54d5 } else { 0x355fe5 };
         let waiting = waiting_for_limits(self.entry, self.slot, self.all, self.total);
         let w = if waiting { 388. } else { WIDTH as f32 };
         let accent = draw::accents(light);
@@ -572,7 +573,7 @@ impl View<'_> {
                 if light {
                     crate::paint::PALES[tone(n)]
                 } else {
-                    0x353f4e
+                    0x323f4f
                 },
                 8.,
             );
@@ -614,7 +615,7 @@ impl View<'_> {
                 c.fill(
                     r,
                     if primary {
-                        0x2e53d6
+                        primary_fill
                     } else if c.over(r) {
                         hot
                     } else {
@@ -643,7 +644,7 @@ impl View<'_> {
                 Rect(299., 15., 76., 25.),
                 "未连接",
                 if light { 0xae5109 } else { 0xffb768 },
-                if light { 0xfff1dd } else { 0x53381c },
+                if light { 0xfff1dd } else { 0x432f21 },
             );
             c.fill(Rect(18., 55., 360., 1.), line, 0.);
             c.t(
@@ -672,7 +673,7 @@ impl View<'_> {
                 c.fill(
                     rect,
                     if primary {
-                        0x2e53d6
+                        primary_fill
                     } else if c.over(rect) {
                         hot
                     } else {
@@ -683,7 +684,16 @@ impl View<'_> {
                 if !primary {
                     c.outline(rect, line, 8.);
                 }
-                c.center(rect, label, 13, if primary { 0xffffff } else { ink }, true);
+                if primary {
+                    c.glyph("refresh", x + 16., rect.1 + 9., 15., 0xffffff);
+                }
+                c.center(
+                    Rect(x + if primary { 9. } else { 0. }, rect.1, rect.2, rect.3),
+                    label,
+                    13,
+                    if primary { 0xffffff } else { ink },
+                    true,
+                );
                 c.hit(rect, (key, 0));
             }
             return c.finish();
@@ -776,7 +786,7 @@ impl View<'_> {
                     if light {
                         crate::paint::PALES[tone(number)]
                     } else {
-                        0x353f4e
+                        0x323f4f
                     },
                     6.,
                 );
