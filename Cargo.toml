@@ -13,6 +13,8 @@ description = "Native Windows and macOS workspace for Codex instances"
 [features]
 # Enabled only by the locally built macOS recovery test app.
 recovery-test = []
+# Local Windows evaluation with independent storage and shell registration.
+windows-ui-review = []
 
 [dependencies]
 codexdock-core = { path = "crates/core" }

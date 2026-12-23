@@ -18,7 +18,11 @@ use windows::{
     },
 };
 
-pub const ID: &str = "CodexDock.Desktop.Manager";
+pub const ID: &str = if crate::UI_REVIEW {
+    "CodexDock.Desktop.UIReview"
+} else {
+    "CodexDock.Desktop.Manager"
+};
 
 pub fn identify_process() {
     // Packaged hosts can supply a process identity. The explicit HWND

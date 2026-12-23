@@ -492,6 +492,10 @@ fn review_workbench() {
 // Screen evidence is restricted to a visible window in this test process.
 // Never record the desktop, other taskbar buttons or the notification area.
 pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
+    capture_owned(hwnd, label, std::process::id());
+}
+
+unsafe fn capture_owned(hwnd: HWND, label: &str, owner: u32) {
     use std::thread::sleep;
     use std::time::Duration;
     let Some(dir) = std::env::var_os("CODEXDOCK_TEST_IMAGES") else {
@@ -502,7 +506,7 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
     assert!(IsWindowVisible(hwnd).as_bool());
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    assert_eq!(pid, std::process::id());
+    assert_eq!(pid, owner);
     let mut r = RECT::default();
     GetWindowRect(hwnd, &mut r).unwrap();
     let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -630,6 +634,95 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
     let _ = DeleteObject(bitmap);
     let _ = DeleteDC(dc);
     let _ = ReleaseDC(if main { hwnd } else { HWND::default() }, screen);
+}
+
+#[test]
+#[ignore = "starts the opt-in UI preview EXE using a temporary LOCALAPPDATA"]
+fn review_isolated_executable() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let tmp = Sandbox::new();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/preview/CodexDock-UI-Review.exe");
+    let launch = || {
+        std::process::Command::new(&path)
+            .env("LOCALAPPDATA", &tmp.0)
+            .spawn()
+            .unwrap()
+    };
+    let sleep = || std::thread::sleep(Duration::from_millis(100));
+    unsafe {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let class = w!("CodexDock.Native.UIReview");
+        assert!(
+            FindWindowW(class, None).is_err(),
+            "another review is already open"
+        );
+        let mut child = launch();
+        let start = Instant::now();
+        let hwnd = loop {
+            if let Ok(h) = FindWindowW(class, None) {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                assert_eq!(pid, child.id());
+                if IsWindowVisible(h).as_bool() {
+                    break h;
+                }
+            }
+            assert!(
+                child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(20)
+            );
+            sleep();
+        };
+        let review = tmp.0.join("CodexDock-UI-Review");
+        let checks = std::panic::catch_unwind(|| {
+            assert!(review.join("codexdock.sqlite3").is_file());
+            assert!(!tmp.0.join("CodexDock").exists());
+            let (width, height) = size(hwnd).unwrap();
+            let dpi = GetDpiForWindow(hwnd);
+            eprintln!("UI preview {width} x {height} @ {dpi} DPI · isolated database");
+            capture_owned(hwnd, "window-preview-tour", child.id());
+            // Skip is part of the first-run overlay. No account or instance controls.
+            if width * 96 == 1280 * dpi && height * 96 == 800 * dpi {
+                let lp = LPARAM(((894 * dpi / 96) | ((518 * dpi / 96) << 16)) as isize);
+                for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                    SendMessageW(hwnd, msg, WPARAM(0), lp);
+                }
+                sleep();
+                assert!(review.join("tour-complete").is_file());
+                capture_owned(hwnd, "window-preview-start", child.id());
+            }
+            SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            assert!(!IsWindowVisible(hwnd).as_bool());
+            let mut second = launch();
+            while second.try_wait().unwrap().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                sleep();
+            }
+            assert!(second.wait().unwrap().success());
+            assert!(IsWindowVisible(hwnd).as_bool());
+            eprintln!("Second launch reopened the same preview window");
+        });
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == child.id() {
+            SendMessageW(hwnd, WM_COMMAND, WPARAM(tray::EXIT), LPARAM(0));
+        }
+        while child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(40));
+            sleep();
+        }
+        assert!(child.wait().unwrap().success());
+        assert!(!tmp.0.join("CodexDock").exists());
+        assert!(Store::open(&review)
+            .unwrap()
+            .read()
+            .unwrap()
+            .accounts
+            .is_empty());
+        SetThreadDpiAwarenessContext(old);
+        checks.unwrap();
+    }
 }
 
 #[test]

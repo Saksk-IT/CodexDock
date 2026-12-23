@@ -417,16 +417,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         DefWindowProcW(hwnd, msg, wp, lp)
     }
 }
+// Only opt-in review binaries use a separate data and shell identity.
+// A command line or environment variable cannot switch an installed build.
+#[cfg(windows)]
+const UI_REVIEW: bool = cfg!(all(feature = "windows-ui-review", not(test)));
+
+#[cfg(windows)]
+fn main_class() -> windows::core::PCWSTR {
+    if UI_REVIEW {
+        w!("CodexDock.Native.UIReview")
+    } else {
+        w!("CodexDock.Native")
+    }
+}
+
 #[cfg(windows)]
 fn root() -> anyhow::Result<PathBuf> {
     let dir = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| anyhow::anyhow!("未找到本机应用数据目录"))?;
-    Ok(PathBuf::from(dir).join("CodexDock"))
+    Ok(PathBuf::from(dir).join(if UI_REVIEW {
+        "CodexDock-UI-Review"
+    } else {
+        "CodexDock"
+    }))
 }
 #[cfg(windows)]
 unsafe fn create_window() -> anyhow::Result<HWND> {
     let module = GetModuleHandleW(None)?;
-    let class = w!("CodexDock.Native");
+    let class = main_class();
     let resource = windows::core::PCWSTR(std::ptr::without_provenance(1));
     let app_icon = |metric| -> windows::core::Result<HICON> {
         let px = GetSystemMetrics(metric);
@@ -458,7 +476,11 @@ unsafe fn create_window() -> anyhow::Result<HWND> {
     let hwnd = CreateWindowExW(
         WINDOW_EX_STYLE(0),
         class,
-        w!("CodexDock"),
+        if UI_REVIEW {
+            w!("CodexDock · 隔离预览")
+        } else {
+            w!("CodexDock")
+        },
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         x,
         y,
@@ -510,9 +532,14 @@ unsafe fn run() -> anyhow::Result<()> {
     let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     taskbar::identify_process();
-    let guard = CreateMutexW(None, false, w!("Local\\CodexDock.0.1"))?;
+    let name = if UI_REVIEW {
+        w!("Local\\CodexDock.UIReview.0.1")
+    } else {
+        w!("Local\\CodexDock.0.1")
+    };
+    let guard = CreateMutexW(None, false, name)?;
     if GetLastError() == ERROR_ALREADY_EXISTS {
-        if let Ok(hw) = FindWindowW(w!("CodexDock.Native"), None) {
+        if let Ok(hw) = FindWindowW(main_class(), None) {
             show_window(hw);
         }
         let _ = CloseHandle(guard);
@@ -531,7 +558,9 @@ unsafe fn run() -> anyhow::Result<()> {
         core_installed = proxy::installed(),
     );
     let app = app::App::open(hwnd, paint::Canvas::create(hwnd, w, h)?, root()?)?;
-    update::archive_previous(&app.root);
+    if !UI_REVIEW {
+        update::archive_previous(&app.root);
+    }
     diagnostic!(
         "app.ready",
         instances = app.data.units.len(),

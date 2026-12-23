@@ -367,7 +367,19 @@ pub(super) fn chrome(
     c.fill(Rect(left + 20., h - 61., width - 40., 1.), LINE, 0.);
     c.glyph("guard", mid - 9., h - 40., 18., GREEN);
     if !folded {
-        c.t(left + 50., h - 44., 96., "本机存储", 12, SUB, true);
+        c.t(
+            left + 50.,
+            h - 44.,
+            96.,
+            if crate::UI_REVIEW {
+                "隔离预览"
+            } else {
+                "本机存储"
+            },
+            12,
+            SUB,
+            true,
+        );
         c.right(
             end - 94.,
             h - 44.,
@@ -2508,7 +2520,11 @@ pub(super) fn settings(
                     ),
                     (
                         "自动下载并在退出时安装",
-                        "开启自动检查后，仅在下载完成并通过签名校验后安装。",
+                        if crate::UI_REVIEW {
+                            "隔离预览版仅检查版本与签名，不安装正式更新。"
+                        } else {
+                            "开启自动检查后，仅在下载完成并通过签名校验后安装。"
+                        },
                         Toggle("installOnExit", m.updates.install_on_exit),
                     ),
                 ],

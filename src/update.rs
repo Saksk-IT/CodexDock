@@ -33,8 +33,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            automatic: true,
-            install_on_exit: true,
+            automatic: !crate::UI_REVIEW,
+            install_on_exit: !crate::UI_REVIEW,
         }
     }
 }
@@ -275,6 +275,14 @@ impl Updater {
             self.percent = None;
             self.checked = Some(chrono::Local::now().format("%m-%d %H:%M").to_string());
             self.status = match result {
+                // Never replace a sandboxed build with one pointing at production profiles.
+                Ok(Check::Available(release)) if crate::UI_REVIEW => {
+                    self.latest = Some(release.manifest.version.clone());
+                    format!(
+                        "v{} 已通过校验。隔离预览版不安装正式更新。",
+                        release.manifest.version
+                    )
+                }
                 Ok(Check::Available(release)) => {
                     diagnostic!("update.verified", automatic = settings.automatic);
                     self.latest = Some(release.manifest.version.clone());
