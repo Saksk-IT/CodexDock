@@ -353,7 +353,10 @@ impl App {
             self.click_visible(("detailTab", tab));
             snapshot(self, &format!("instance-tab-{tab}"));
             if tab == 2 {
-                self.click_visible(("scope", 1));
+                self.click_visible(("openRule", 1));
+                self.draw().unwrap();
+                assert!(self.popup == Some(Popup::RuleEditor));
+                self.click_visible(("advancedRule", 0));
                 assert!(self.ui.rules_open && self.scope == Some(0));
                 self.draw().unwrap();
                 assert!(self
@@ -529,7 +532,12 @@ impl App {
 
     pub(crate) fn verify_rules(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         let has = |a: &App, action: Action| a.canvas.hits.iter().any(|(_, k)| *k == action);
-        for key in ["checkAllSessions", "scope", "recoveryLog", "viewCandidates"] {
+        for key in [
+            "checkAllSessions",
+            "openRule",
+            "recoveryLog",
+            "viewCandidates",
+        ] {
             assert!(has(self, (key, 0)), "missing recovery board action {key}");
         }
         self.click_visible(("checkAllSessions", 0));
@@ -539,7 +547,58 @@ impl App {
         self.click_visible(("back", 0));
         self.draw().unwrap();
         assert!(self.ui.recovery_checked && self.scope.is_none() && self.idle());
-        self.click_visible(("scope", 1));
+        self.click_visible(("openRule", 1));
+        self.draw().unwrap();
+        let before = self.data.units[0].custom.clone();
+        self.click_visible(("draftMode", 4));
+        self.draw().unwrap();
+        assert!(!has(self, ("saveRule", 0)));
+        assert!(self.handle(("saveRule", 0)).is_err());
+        self.click_visible(("ruleConsent", 0));
+        self.draw().unwrap();
+        assert!(has(self, ("saveRule", 0)));
+        self.click_visible(("interrupt", 0));
+        self.draw().unwrap();
+        assert!(!has(self, ("saveRule", 0)));
+        self.click_visible(("draftLimit", 0));
+        assert!(self.form.is_some());
+        assert!(self
+            .submit(("draftLimit", 0), vec!["100".into(), "50".into()])
+            .is_err());
+        self.submit(("draftLimit", 0), vec!["6".into(), "12".into()])
+            .unwrap();
+        self.dismiss();
+        assert_eq!(self.ui.rule_edit.as_ref().unwrap().rule.hourly, 6);
+        self.draw().unwrap();
+        self.click_visible(("draftPrompt", 0));
+        self.act(("back", 0));
+        assert!(self.popup == Some(Popup::RuleEditor));
+        self.act(("back", 0));
+        assert!(
+            self.popup.is_none()
+                && self.ui.rule_edit.is_none()
+                && self.data.units[0].custom == before
+        );
+        self.draw().unwrap();
+        self.click_visible(("openRule", 1));
+        self.draw().unwrap();
+        self.click_visible(("draftMode", 2));
+        self.draw().unwrap();
+        self.click_visible(("saveRule", 0));
+        assert!(
+            self.data.rule(0).quota_alert && !self.data.rule(0).auto_resume && self.scope.is_none()
+        );
+        self.draw().unwrap();
+        self.click_visible(("openRule", 1));
+        self.draw().unwrap();
+        self.click_visible(("draftMode", 0));
+        self.draw().unwrap();
+        self.click_visible(("saveRule", 0));
+        assert!(self.data.units[0].custom.is_none());
+        self.draw().unwrap();
+        self.click_visible(("openRule", 1));
+        self.draw().unwrap();
+        self.click_visible(("advancedRule", 0));
         self.draw().unwrap();
         assert_eq!(self.scope, Some(0));
         self.click_visible(("recoveryBoard", 0));
@@ -547,7 +606,10 @@ impl App {
         assert!(
             self.ui.recovery_checked && self.scope.is_none() && has(self, ("checkAllSessions", 0))
         );
-        self.click_visible(("scope", 0));
+        self.click_visible(("openRule", 0));
+        self.draw().unwrap();
+        assert!(!has(self, ("draftMode", 0)));
+        self.click_visible(("advancedRule", 0));
         self.draw().unwrap();
         snapshot(self, "recovery-global-rules");
         for key in [

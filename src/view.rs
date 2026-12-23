@@ -1089,6 +1089,11 @@ impl App {
                     ],
                 ),
                 Popup::SessionScan => workspace::scan(c, m, &self.ui),
+                Popup::RuleEditor => {
+                    if let Some(draft) = &self.ui.rule_edit {
+                        automation::rule_editor(c, m, draft)
+                    }
+                }
                 Popup::LibraryFilters => {
                     if let Some(draft) = &self.ui.library_filters {
                         library::filters(c, draft)

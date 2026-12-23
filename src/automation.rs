@@ -6,7 +6,10 @@ use std::collections::HashMap;
 type Operations = HashMap<String, Operation>;
 #[path = "batch_view.rs"]
 mod dialogs;
+#[path = "rule_editor.rs"]
+mod editor;
 pub(super) use dialogs::{batch_dialog, batch_settings};
+pub(super) use editor::rule_editor;
 
 fn scopes(c: &mut Canvas, m: &Model, y: f32, scope: Option<usize>, inherited: usize) -> f32 {
     let h = 63. + 61. * (m.units.len() + 1) as f32;
@@ -918,7 +921,7 @@ pub(super) fn board(
         Rect(end - 138., y + 24., 118., 35.),
         "settings",
         "全局设置",
-        ("scope", 0),
+        ("openRule", 0),
         false,
     );
     let y = y + 109.;
@@ -1049,7 +1052,7 @@ pub(super) fn board(
             Rect(end - 90., y + 15., 76., 34.),
             "settings",
             "设置",
-            ("scope", i + 1),
+            ("openRule", i + 1),
             false,
         );
         if rows > 0 {
@@ -1334,7 +1337,7 @@ pub(super) fn local_progress(
         Rect(end - 154., y + 38., 132., 35.),
         "settings",
         "实例规则",
-        ("scope", i + 1),
+        ("openRule", i + 1),
         false,
     );
     c.t(

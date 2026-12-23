@@ -1,6 +1,21 @@
 use super::*;
 use launch::batch::{self, Stage};
 
+pub(super) fn edit_batch_option(r: &mut Rule, key: &str, k: usize) {
+    match key {
+        "parallel" => {
+            r.parallel = if k == 0 {
+                r.parallel.saturating_sub(1).max(1)
+            } else {
+                codexdock_core::recovery::parallel(r.parallel.saturating_add(1))
+            }
+        }
+        "serial" => r.serial_directory = !r.serial_directory,
+        "interrupt" => r.allow_interrupt = !r.allow_interrupt,
+        _ => {}
+    }
+}
+
 impl App {
     pub(super) fn update_batch_activity(&mut self) -> bool {
         let Some(Popup::Batch(i)) = self.popup else {
@@ -31,36 +46,11 @@ impl App {
     pub(super) fn batch_settings(&mut self, key: &str, k: usize) -> Result<()> {
         let r = &mut self.batch_rule;
         match key {
-            "parallel" => {
-                r.parallel = if k == 0 {
-                    r.parallel.saturating_sub(1).max(1)
-                } else {
-                    codexdock_core::recovery::parallel(r.parallel.saturating_add(1))
-                }
-            }
-            "serial" => r.serial_directory = !r.serial_directory,
-            "interrupt" => r.allow_interrupt = !r.allow_interrupt,
+            "parallel" | "serial" | "interrupt" => edit_batch_option(r, key, k),
             "includeAll" => r.excluded_projects.clear(),
             "saveBatch" => {
-                ensure!(
-                    self.scope.is_none_or(
-                        |i| self.data.units[i].profile.launch_mode == InstanceLaunchMode::App
-                    ),
-                    "CLI 实例仍使用单会话恢复"
-                );
-                if self.scope.is_none() && !self.data.global.multi {
-                    for unit in &mut self.data.units {
-                        if unit.profile.launch_mode == InstanceLaunchMode::Cli
-                            && unit.custom.is_none()
-                        {
-                            unit.custom = Some(self.data.global.clone());
-                            unit.recovery_check = RecoveryCheck::Idle;
-                        }
-                    }
-                }
-                *self.data.edit_rule(self.scope) = r.clone();
-                self.commit()?;
-                self.recovery_settings(self.scope, "已确认跨项目多会话恢复");
+                let rule = r.clone();
+                self.save_recovery_rule(self.scope, rule)?;
                 self.dismiss();
                 self.toast("已保存，自动换号将使用工作台推荐的可用账号");
             }

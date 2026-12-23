@@ -30,6 +30,7 @@ mod proxies;
 #[cfg(test)]
 mod qa;
 mod results;
+pub(crate) mod rules;
 pub use proxies::ProxyPanel;
 pub use results::TestHistory;
 
@@ -97,6 +98,7 @@ pub enum Popup {
     TaskMenu,
     SessionScan,
     LibraryFilters,
+    RuleEditor,
     TaskKinds,
     SessionUnits(usize),
     UsageFilter,
@@ -1148,7 +1150,10 @@ impl App {
     pub fn dismiss(&mut self) {
         // A nested details or search form returns to the underlying popup.
         if self.form.take().is_none()
-            || !matches!(self.popup, Some(Popup::TestResults(_) | Popup::Proxy(_)))
+            || !matches!(
+                self.popup,
+                Some(Popup::TestResults(_) | Popup::Proxy(_) | Popup::RuleEditor)
+            )
         {
             self.sheet = 0.;
             match self.popup.take() {
@@ -1174,6 +1179,7 @@ impl App {
                         self.notice.clear();
                     }
                 }
+                Some(Popup::RuleEditor) => self.ui.rule_edit = None,
                 Some(Popup::LibraryFilters) => self.ui.library_filters = None,
                 Some(Popup::TestHistory) => self.test_history = None,
                 Some(Popup::RecoveryLog) => {
@@ -1463,6 +1469,9 @@ impl App {
                 }
             }
             return Ok(());
+        }
+        if self.popup == Some(Popup::RuleEditor) {
+            return self.edit_rule_dialog(key, k);
         }
         if self.popup == Some(Popup::LibraryFilters) {
             return self.edit_filters(key, k);
@@ -1944,6 +1953,7 @@ impl App {
                 self.scope = None;
                 self.scroll = 0.;
             }
+            "openRule" => return self.open_rule(k),
             "scope" => {
                 ensure!(k <= self.data.units.len(), "实例已变化");
                 self.ui.rules_open = true;
@@ -1962,15 +1972,14 @@ impl App {
             "recoveryMode" => {
                 let r = self.data.scoped_rule(self.scope);
                 if k==3 {
-                    ensure!(!r.prompt.trim().is_empty() && r.hourly<100 && r.weekly<100,"请先填写提示词并把阈值设为 100% 以下");
+                    rules::validate_automatic(r)?;
                     self.batch_rule=r.clone();self.batch_rule.parallel=codexdock_core::recovery::parallel(self.batch_rule.parallel);
                     self.batch_rule.multi=true;self.batch_rule.auto_resume=true;self.batch_rule.quota_alert=false;
                     self.sheet=0.;self.popup=Some(Popup::BatchSettings);
                     return Ok(())
                 }
                 if k == 2 && (!r.auto_resume || r.multi) {
-                    ensure!(!r.prompt.trim().is_empty(), "请先填写续跑提示词");
-                    ensure!(r.hourly < 100 && r.weekly < 100, "请先将两项阈值设为 100% 以下，否则没有可用的备用账号");
+                    rules::validate_automatic(r)?;
                     let who = self.scope.map_or_else(|| "所有跟随全局设置的实例".to_owned(),
                         |i| format!("实例 {:02}", self.data.units[i].number));
                     let info = format!("{who}在额度不足时会自动换号并重启。新账号可访问本地会话。续跑会发送提示词、执行任务并消耗额度。");
@@ -2141,6 +2150,7 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "draftLimit" | "draftPrompt" => return self.edit_rule_field(key, &v),
             "sessionSearch" => {
                 self.ui.session_query = v[0].trim().to_owned();
                 self.ui.marked.clear();
@@ -2375,20 +2385,9 @@ impl App {
                 self.data.edit_rule(self.scope).prompt = v[0].clone();
             }
             "changeRule" => {
-                let hourly = v[0].parse().context("5 小时阈值应为整数")?;
-                let weekly = v[1].parse().context("周阈值应为整数")?;
-                let max = if self.data.scoped_rule(self.scope).auto_resume {
-                    99
-                } else {
-                    100
-                };
-                ensure!(
-                    (0..=max).contains(&hourly) && (0..=max).contains(&weekly),
-                    "阈值应在 0 到 {max} 之间"
-                );
+                let limits = rules::limits(&v, self.data.scoped_rule(self.scope).auto_resume)?;
                 let rule = self.data.edit_rule(self.scope);
-                rule.hourly = hourly;
-                rule.weekly = weekly;
+                (rule.hourly, rule.weekly) = limits;
             }
             "interval" => {
                 let interval = |value: &str, name: &str| {

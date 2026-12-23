@@ -407,11 +407,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         }
         a.scope = None;
         a.page = 2;
-        a.ui.rules_open = true;
+        a.act(("openRule", 0));
+        a.act(("draftMode", 4));
         shot(a, "rules");
-        a.scope = Some(0);
-        shot(a, "unit0_auto");
-        a.ui.rules_open = false;
+        a.dismiss();
         for i in 0..3 {
             a.page = 0;
             a.scope = None;
@@ -424,30 +423,24 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 a.dismiss();
             }
             a.scope = Some(i);
-            if i != 0 {
-                a.page = 2;
-                a.ui.rules_open = true;
-                shot(a, &format!("unit{i}_auto"));
-                a.ui.rules_open = false;
-            }
-            a.page = 2;
-            a.ui.rules_open = true;
+            a.page = DETAIL;
+            a.ui.tab = 2;
+            a.act(("openRule", i + 1));
+            shot(a, &format!("unit{i}_auto"));
             let previous = a.data.units[i].custom.clone();
             for mode in 0..5 {
-                let mut rule = a.data.global.clone();
-                rule.auto_resume = mode >= 3;
-                rule.multi = mode == 4;
-                rule.quota_alert = mode == 2;
-                a.data.units[i].custom = (mode != 0).then_some(rule);
+                a.click_visible(("draftMode", mode));
                 shot(a, &format!("unit{i}_rule{mode}"));
+                if mode >= 3 {
+                    assert!(!a.canvas.hits.iter().any(|(_, k)| *k == ("saveRule", 0)));
+                    a.click_visible(("ruleConsent", 0));
+                    shot(a, &format!("unit{i}_rule{mode}yes"));
+                    assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("saveRule", 0)));
+                }
             }
-            a.act(("recoveryMode", 3));
-            assert!(a.popup == Some(Popup::BatchSettings));
-            shot(a, &format!("unit{i}_rule4yes"));
             a.dismiss();
-            a.data.units[i].custom = previous;
-            a.ui.rules_open = false;
-            a.page = DETAIL;
+            assert!(a.data.units[i].custom == previous && a.ui.rule_edit.is_none());
+            a.ui.tab = 0;
             if i != 0 {
                 for (tab, suffix) in [(0, ""), (1, "_recent"), (2, "_recovery"), (3, "_proxy")] {
                     a.ui.tab = tab;
@@ -981,6 +974,15 @@ fn review_desktop_window() {
         capture(hwnd, "window-cards");
         press(("layout", 1));
         capture(hwnd, "window-accounts");
+        press(("libraryFilters", 0));
+        capture(hwnd, "window-filters");
+        press(("labelMenu", 2));
+        press(("labelChoice", 1));
+        press(("back", 0));
+        assert!(APP.with(|c| c.borrow().as_ref().unwrap().filter.low_quality.is_none()));
+        press(("more", 0));
+        capture(hwnd, "window-acct0_more");
+        press(("back", 0));
         press(("searchAccounts", 0));
         capture(hwnd, "window-search");
         press(("back", 0));
@@ -994,6 +996,20 @@ fn review_desktop_window() {
             let a = a.as_mut().unwrap();
             a.ui.recent.clear();
             scene(a);
+        });
+        show_page(2);
+        press(("openRule", 0));
+        press(("draftMode", 4));
+        capture(hwnd, "window-rules");
+        press(("draftLimit", 0));
+        capture(hwnd, "window-rule-limits");
+        press(("back", 0));
+        press(("ruleConsent", 0));
+        press(("back", 0));
+        APP.with(|c| {
+            let state = c.borrow();
+            let a = state.as_ref().unwrap();
+            assert!(a.popup.is_none() && !a.data.global.auto_resume && a.scope.is_none());
         });
         show_page(SESSIONS);
         press(("markSession", 1));
@@ -1013,6 +1029,9 @@ fn review_desktop_window() {
             a.ui.tests=db.test_history().unwrap();
         });
         show_page(TASKS);
+        press(("taskMenu", 0));
+        capture(hwnd, "window-moretask");
+        press(("back", 0));
         press(("batchRecord", 0));
         for _ in 0..80 {
             pump();

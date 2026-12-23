@@ -117,6 +117,7 @@ impl FilterDraft {
 
 #[derive(Default)]
 pub struct Workbench {
+    pub rule_edit: Option<super::rules::RuleDraft>,
     pub library_filters: Option<FilterDraft>,
     pub collapsed: bool,
     pub exit_on_close: bool,
