@@ -1,0 +1,278 @@
+//! Opt-in visual checks. The only store opened here belongs to Sandbox.
+//! Do not start timers or pump account jobs for the tutorial's illustrative PIDs.
+use super::*;
+use crate::app::{workbench::*, App, Popup};
+use crate::launch::threads::Thread;
+use codexdock_core::sessions::Status;
+use uuid::Uuid;
+
+fn scene(a: &mut App) {
+    let mut m = crate::view::workspace::tutorial_sample(3);
+    m.updates.automatic = false;
+    for i in 0..3 {
+        let pid = m.units[i].profile.last_pid.take();
+        m.units[i].profile.bind_account_id = None;
+        m.accounts[i].id = new_id();
+        m.assign(i, Some(i)).unwrap();
+        m.units[i].profile.last_pid = pid;
+    }
+    for (i, name) in ["nora", "alex", "noah", "jo", "evan"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut user = account(3 + i);
+        user.contact.email = format!("{name}.studio@example.com");
+        user.skydive = m.accounts[i % 3].skydive.clone();
+        if i == 4 {
+            user.access = Access::Reauthorize;
+            user.quota = None;
+            user.skydive = None;
+        }
+        m.accounts.push(user);
+    }
+    a.data = m;
+    for (i, (title, project, status)) in [
+        ("修复购物车数量更新", "web-client", Status::Running),
+        ("补充下单流程测试", "web-client", Status::Done),
+        ("检查接口兼容性", "order-service", Status::Waiting),
+        ("修正日报汇总", "daily-report", Status::Unknown),
+        ("核对退款逻辑", "order-service", Status::Done),
+        ("检查请求超时策略", "gateway", Status::Failed),
+        ("导出回归测试报告", "regression", Status::Stopped),
+        ("整理组件文档", "web-client", Status::Done),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let owner = match i {
+            5 => 1,
+            6 => 2,
+            _ => 0,
+        };
+        a.ui.recent.push(Recent::fixture(
+            &a.data,
+            owner,
+            Thread {
+                id: Uuid::new_v4(),
+                turn: None,
+                title: title.into(),
+                project: project.into(),
+                updated: now() - i as i64 * 89,
+                status,
+            },
+        ));
+    }
+}
+
+// One reusable native Direct2D target for all scenes at a given resolution.
+unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, suffix: &str) {
+    let dc = CreateCompatibleDC(None);
+    let mut data = std::ptr::null_mut();
+    let bitmap = CreateDIBSection(
+        dc,
+        &BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        DIB_RGB_COLORS,
+        &mut data,
+        None,
+        0,
+    )
+    .unwrap();
+    let previous = SelectObject(dc, bitmap);
+    a.canvas.bind_test_dc(dc, w, h).unwrap();
+    a.canvas.test_scale(w as u32, h as u32, dpi);
+    let shot = |a: &mut App, key: &str| {
+        for dark in [false, true] {
+            a.draw_theme(dark).unwrap();
+            let _ = GdiFlush();
+            let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
+            let theme = if dark { "-dark" } else { "" };
+            std::fs::write(
+                out.join(format!("review-{key}{theme}{suffix}.bgra")),
+                pixels,
+            )
+            .unwrap();
+        }
+    };
+    a.ui.collapsed = false;
+    a.page = 0;
+    a.scope = None;
+    a.ui.list = false;
+    a.week = false;
+    a.ui.tab = 0;
+    a.ui.settings_tab = 0;
+    a.proxy_ui.tab = 2;
+    a.cards_view = false;
+    shot(a, "home");
+    assert_eq!(
+        a.canvas.which(310. - a.canvas.left, 208.),
+        Some(("detail", 0))
+    );
+    if suffix.is_empty() {
+        for (page, name) in [
+            (0, "list"),
+            (1, "gridacct"),
+            (3, "wake"),
+            (4, "compose"),
+            (5, "week"),
+            (6, "netacct"),
+            (6, "nodes"),
+            (SETTINGS, "pref"),
+            (SETTINGS, "retention"),
+            (SETTINGS, "about"),
+        ] {
+            a.page = page;
+            match name {
+                "list" => a.ui.list = true,
+                "gridacct" => a.cards_view = true,
+                "week" => a.week = true,
+                "netacct" => a.proxy_ui.tab = 1,
+                "nodes" => a.proxy_ui.tab = 0,
+                "pref" => a.ui.settings_tab = 1,
+                "retention" => a.ui.settings_tab = 2,
+                "about" => a.ui.settings_tab = 3,
+                _ => (),
+            }
+            shot(a, name);
+        }
+        a.week = false;
+        a.proxy_ui.tab = 2;
+        a.ui.settings_tab = 0;
+        a.page = 1;
+        a.selected.extend([0, 1]);
+        shot(a, "selected");
+        a.selected.clear();
+    }
+    a.cards_view = false;
+    for folded in [false, true] {
+        a.ui.collapsed = folded;
+        let rail = if folded { "rail_" } else { "" };
+        for (page, name) in [
+            (0, "home"),
+            (0, "list"),
+            (1, "accounts"),
+            (TASKS, "tasks"),
+            (SESSIONS, "sessions"),
+            (2, "recover"),
+            (5, "usage"),
+            (6, "network"),
+            (SETTINGS, "settings"),
+            (DETAIL, "unit0"),
+            (DETAIL, "unit0_recent"),
+            (DETAIL, "unit0_recovery"),
+            (DETAIL, "unit0_proxy"),
+        ] {
+            if !suffix.is_empty()
+                && !matches!(name, "home" | "accounts" | "tasks" | "sessions" | "recover")
+            {
+                continue;
+            }
+            a.page = page;
+            a.scope = (page == DETAIL).then_some(0);
+            a.ui.list = name == "list";
+            a.ui.tab = match name {
+                "unit0_recent" => 1,
+                "unit0_recovery" => 2,
+                "unit0_proxy" => 3,
+                _ => 0,
+            };
+            shot(a, &format!("{rail}{name}"));
+        }
+    }
+    a.ui.collapsed = false;
+    a.scope = None;
+    a.page = 0;
+    if suffix.is_empty() {
+        for (page, key, pop) in [
+            (0, "menu0", Popup::UnitMenu(0)),
+            (0, "menu2", Popup::UnitMenu(2)),
+            (DETAIL, "unit0_menu", Popup::UnitMenu(0)),
+        ] {
+            a.page = page;
+            a.ui.tab = 0;
+            a.scope = (page == DETAIL).then_some(0);
+            a.popup = Some(pop);
+            shot(a, key);
+            a.dismiss();
+        }
+        a.scope = None;
+        a.page = 0;
+        for step in 0..6 {
+            a.ui.tour = Some(step);
+            shot(a, &format!("tour{}", step + 1));
+        }
+        a.ui.collapsed = true;
+        shot(a, "tourRail");
+        a.ui.collapsed = false;
+        a.ui.tour = None;
+    }
+    let _ = SelectObject(dc, previous);
+    let _ = DeleteObject(bitmap);
+    let _ = DeleteDC(dc);
+}
+
+#[test]
+#[ignore = "writes native BGRA to CODEXDOCK_TEST_IMAGES"]
+fn review_workbench() {
+    let out = PathBuf::from(std::env::var_os("CODEXDOCK_TEST_IMAGES").unwrap());
+    let tmp = Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let hwnd = create_window().unwrap();
+        let mut a = App::open(
+            hwnd,
+            paint::Canvas::create(hwnd, 1280, 800).unwrap(),
+            tmp.0.clone(),
+        )
+        .unwrap();
+        scene(&mut a);
+        let mut db = Store::open(&tmp.0).unwrap();
+        db.save(&a.data).unwrap();
+        let mut batch = db
+            .start_test(
+                &a.data,
+                &[0, 1, 2],
+                "自定义测智",
+                "用一句话描述海边的灯塔。".into(),
+                &TestSettings::new("test", "medium").unwrap(),
+            )
+            .unwrap();
+        for (row, msg) in batch.rows.iter_mut().zip([
+            "灯塔在暮色中为归航的船只指路。",
+            "海浪拍打礁石，灯光穿过薄雾。",
+            "海上的第一束光来自山崖上的灯塔。",
+        ]) {
+            row.outcome = Some(Ok(msg.into()));
+            db.record_test(batch.id, row).unwrap();
+        }
+        a.ui.tests = db.test_history().unwrap();
+        a.ui.records = Workbench::tutorial(4, false)
+            .records
+            .into_iter()
+            .skip(1)
+            .collect();
+        render(&mut a, &out, 1280, 800, 96, "");
+        if std::env::var_os("CODEXDOCK_TEST_SCALES").is_some() {
+            for (w, h, dpi, key) in [
+                (1600, 1000, 120, "-125"),
+                (1920, 1200, 144, "-150"),
+                (940, 615, 96, "-small"),
+                (1920, 1080, 96, "-wide"),
+            ] {
+                render(&mut a, &out, w, h, dpi, key);
+            }
+        }
+        drop(a);
+        DestroyWindow(hwnd).unwrap();
+        CoUninitialize();
+    }
+}

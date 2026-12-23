@@ -297,7 +297,7 @@ fn skydive_meter(c: &mut Canvas, r: Rect, a: &Account, k: usize, tasks: &Tasks, 
 }
 
 #[path = "workspace.rs"]
-mod workspace;
+pub(crate) mod workspace;
 fn plan(a: &Account) -> String {
     let plan = if a.contact.plan.is_empty() {
         "套餐未同步"
@@ -887,12 +887,16 @@ pub fn progress(c: &mut Canvas, m: &Model, unit: &Unit, op: &Operation) {
 
 impl App {
     pub fn draw(&mut self) -> windows::core::Result<()> {
+        self.draw_theme(Canvas::system_dark())
+    }
+
+    pub(crate) fn draw_theme(&mut self, dark: bool) -> windows::core::Result<()> {
         let modal = self.form.is_some() || self.popup.is_some();
         let zoomed =
             unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd).as_bool() };
         if let Some(step) = self.ui.tour.filter(|_| !modal) {
             let c = &mut self.canvas;
-            c.dark = Canvas::system_dark();
+            c.dark = dark;
             c.start();
             workspace::tutorial(c, step, self.ui.collapsed, zoomed);
             return c.finish();
@@ -908,7 +912,7 @@ impl App {
         }
         let c = &mut self.canvas;
         let m = &self.data;
-        c.dark = Canvas::system_dark();
+        c.dark = dark;
         c.start();
         let foot = c.height - crate::frame::FOOT;
         let top = crate::frame::HEIGHT - self.scroll;

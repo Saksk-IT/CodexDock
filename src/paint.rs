@@ -119,6 +119,18 @@ impl Canvas {
         if w == 0 || h == 0 {
             return Ok(());
         }
+        unsafe {
+            self.render
+                .cast::<ID2D1HwndRenderTarget>()?
+                .Resize(&D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                })?;
+        }
+        self.transform(w, h, width, height);
+        Ok(())
+    }
+    fn transform(&mut self, w: u32, h: u32, width: f32, height: f32) {
         self.scale = (w as f32 / width)
             .min(h as f32 / height)
             .min(self.dpi_scale);
@@ -137,15 +149,8 @@ impl Canvas {
                 });
         }
         unsafe {
-            self.render
-                .cast::<ID2D1HwndRenderTarget>()?
-                .Resize(&D2D_SIZE_U {
-                    width: w,
-                    height: h,
-                })?;
             self.render.SetDpi(96. * self.scale, 96. * self.scale);
         }
-        Ok(())
     }
     pub fn system_dark() -> bool {
         unsafe {
@@ -472,6 +477,11 @@ impl Canvas {
 }
 #[cfg(test)]
 impl Canvas {
+    pub fn test_scale(&mut self, w: u32, h: u32, dpi: u32) {
+        self.dpi(dpi as f32 / 96.);
+        self.transform(w, h, 1280., 680.);
+    }
+
     pub unsafe fn bind_test_dc(
         &mut self,
         dc: windows::Win32::Graphics::Gdi::HDC,

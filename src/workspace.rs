@@ -365,12 +365,27 @@ pub(super) fn chrome(
         });
     c.t(r.0 + 23., foot + 10., 222., &when, 12, SUB, false);
     if jobs > 0 && ui.tour.is_none() {
-        c.button(
-            Rect(r.0 + 221., foot + 6., 137., 33.),
-            &format!("{jobs} 项任务 · 查看"),
-            ("nav", TASKS),
-            3,
-        );
+        // Keep each live queue and the independent browser sign-in window reachable
+        // even while a different page is open. Seven kinds fit at minimum width.
+        let count = tasks.counts().count();
+        let cell = ((r.2 - 562.) / count.max(1) as f32).min(98.);
+        for (j, (kind, running, queued)) in tasks.counts().enumerate() {
+            let action = if kind == Kind::Login {
+                ("showAuth", 0)
+            } else {
+                ("tasks", kind as usize)
+            };
+            let rect = Rect(r.0 + 159. + j as f32 * cell, foot + 6., cell - 4., 33.);
+            c.hit(rect, action);
+            c.fill(rect, if c.over(rect) { LINE } else { LIGHT }, 7.);
+            c.center(
+                rect,
+                &format!("{} {}", kind.title(), running + queued),
+                12,
+                BLUE,
+                true,
+            );
+        }
     }
     let label = if page == DETAIL {
         format!(
@@ -2006,8 +2021,7 @@ pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {
 
 // Draw only detached examples. The real model, task queue, session reader and
 // selection are never passed to the tutorial, including on a replay.
-pub(super) fn tutorial(c: &mut Canvas, step: usize, collapsed: bool, zoomed: bool) {
-    let ui = Workbench::tutorial(step, collapsed);
+pub(crate) fn tutorial_sample(step: usize) -> Model {
     let mut sample = Model {
         refresh: 300,
         running_refresh: Some(30),
@@ -2098,6 +2112,12 @@ pub(super) fn tutorial(c: &mut Canvas, step: usize, collapsed: bool, zoomed: boo
             });
         }
     }
+    sample
+}
+
+pub(super) fn tutorial(c: &mut Canvas, step: usize, collapsed: bool, zoomed: bool) {
+    let ui = Workbench::tutorial(step, collapsed);
+    let sample = tutorial_sample(step);
     let top = crate::frame::HEIGHT;
     let ops = Operations::new();
     let tasks = Tasks::default();

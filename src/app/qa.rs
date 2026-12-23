@@ -44,6 +44,7 @@ impl App {
         self.draw().unwrap();
         self.click_visible(("nav", 6));
         assert_eq!(self.proxy_ui.tab, 2);
+        self.draw().unwrap();
         self.click_visible(("proxyInspect", 0));
         assert_eq!(self.proxy_ui.tab, 0);
         snapshot(self, "proxy-empty");

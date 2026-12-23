@@ -16,6 +16,16 @@ pub struct Recent {
 }
 
 impl Recent {
+    #[cfg(test)]
+    pub(crate) fn fixture(m: &Model, i: usize, thread: Thread) -> Self {
+        let u = &m.units[i];
+        Self {
+            unit: u.profile.id.clone(),
+            account: u.bound().unwrap().into(),
+            birth: u.birth,
+            thread,
+        }
+    }
     pub fn owner(&self, m: &Model) -> Option<usize> {
         m.units.iter().position(|u| {
             u.profile.id == self.unit && u.bound() == Some(&self.account) && u.birth == self.birth
