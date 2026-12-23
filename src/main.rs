@@ -165,8 +165,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         tray::TRAY_EVENT if wp.0 == tray::MANAGER_ID as usize => {
             match lp.0 as u32 {
-                WM_LBUTTONUP => show_window(hwnd),
-                WM_RBUTTONUP => tray::menu(hwnd).unwrap_or_else(|_| show_window(hwnd)),
+                WM_LBUTTONUP => {
+                    APP.with(|c| {
+                        if let Ok(mut state) = c.try_borrow_mut() {
+                            if let Some(a) = state.as_mut() {
+                                a.tray.close_card();
+                            }
+                        }
+                    });
+                    show_window(hwnd);
+                }
+                WM_MOUSEMOVE => APP.with(|c| {
+                    if let Ok(mut state) = c.try_borrow_mut() {
+                        if let Some(a) = state.as_mut() {
+                            a.tray.hover(0);
+                        }
+                    }
+                }),
+                WM_RBUTTONUP => {
+                    let shown = APP.with(|c| {
+                        c.try_borrow_mut().ok().is_some_and(|mut state| {
+                            state
+                                .as_mut()
+                                .is_some_and(|a| a.tray.show_actions().is_ok())
+                        })
+                    });
+                    if !shown {
+                        tray::menu(hwnd).unwrap_or_else(|_| show_window(hwnd));
+                    }
+                }
                 _ => {}
             }
             return LRESULT(0);
@@ -351,6 +378,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             },
             WM_TIMER => {
                 repaint = a.tick();
+                a.tray.tick_card(&a.data);
                 if a.data.taskbar_quota {
                     a.quotas.position();
                 }
@@ -374,6 +402,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             taskbar::QUOTA_EVENT | tray::TRAY_EVENT => {
+                if msg == tray::TRAY_EVENT {
+                    if lp.0 as u32 == WM_MOUSEMOVE {
+                        a.tray.hover(wp.0 as u32);
+                        return false;
+                    }
+                    a.tray.close_card();
+                }
                 if let Some(i) = a
                     .data
                     .units

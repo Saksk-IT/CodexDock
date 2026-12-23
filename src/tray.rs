@@ -1,3 +1,4 @@
+pub(crate) mod cards;
 use crate::{
     model::QuotaEntry,
     paint::{tone, TONES},
@@ -41,8 +42,9 @@ pub struct Tray {
     hwnd: HWND,
     pub taskbar_created: u32,
     shown: Vec<u32>,
+    cards: cards::Cards,
 }
-fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
+pub(crate) fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
     let digits: [[u8; 5]; 10] = [
         [7, 5, 5, 5, 7],
         [2, 6, 2, 2, 7],
@@ -60,11 +62,11 @@ fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
     for y in 0..32 {
         for x in 0..32 {
             let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let radius = dx.hypot(dy);
+            let radius = (dx.abs() - 9.).max(0.).hypot((dy.abs() - 9.).max(0.));
             let j = usize::from(dy > 0.);
             let progress = dx.atan2(dy.abs()) / std::f32::consts::PI + 0.5;
-            let mut color = if radius < 15.9 { 0xfff8fbff } else { 0 };
-            if (12.1..15.95).contains(&radius) && dy.abs() > 1. {
+            let mut color = if radius < 7. { c } else { 0 };
+            if (5.2..7.).contains(&radius) && dy.abs() > 1. {
                 color = if progress * 100. < values[j].unwrap_or(0) as f32 {
                     c
                 } else {
@@ -76,7 +78,7 @@ fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
                 let row = (y - 9) / 3;
                 let d = if col < 3 { n / 10 } else { n % 10 } as usize;
                 if col != 3 && digits[d % 10][row] & (4 >> (col % 4)) != 0 {
-                    color = c
+                    color = 0xffffffff
                 }
             }
             pixels[(31 - y) * 32 + x] = color;
@@ -100,6 +102,7 @@ impl Tray {
             hwnd,
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             shown: vec![],
+            cards: Default::default(),
         };
         tray.ensure_manager();
         tray

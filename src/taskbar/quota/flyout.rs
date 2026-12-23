@@ -53,6 +53,7 @@ impl Hover {
 enum Click {
     Open(Target),
     Unit(monitor::Source, bool),
+    Quota(monitor::Source, bool),
     Scope,
     Privacy,
     Prev,
@@ -134,6 +135,8 @@ impl Flyout {
         let y = (lp.0 >> 16) as i16 as f32 / c.scale;
         match c.which(x, y)? {
             ("open", i) => Some(Click::Open(self.targets.get(i)?.clone())),
+            ("recent", _) => Some(Click::Quota(self.source.clone()?, false)),
+            ("refreshQuota", _) => Some(Click::Quota(self.source.clone()?, true)),
             ("viewUnit", _) => Some(Click::Unit(self.source.clone()?, false)),
             ("restartUnit", _) => Some(Click::Unit(self.source.clone()?, true)),
             ("scope", _) => Some(Click::Scope),
@@ -154,7 +157,7 @@ impl Flyout {
                 self.all = !self.all;
                 self.page = 0
             }
-            Click::Unit(..) => self.close(),
+            Click::Unit(..) | Click::Quota(..) => self.close(),
             Click::Privacy => self.mask = !self.mask,
             Click::Prev => self.page = self.page.saturating_sub(1),
             Click::Next => self.page = (self.page + 1).min(self.pages.saturating_sub(1)),
@@ -210,7 +213,12 @@ impl Flyout {
             return Ok(());
         }
         let rows = rows_for(monitor, slot, self.all);
-        let geo = geometry(layout, index, info.rcWork, rows.len(), self.all, self.page);
+        let mut geo = geometry(layout, index, info.rcWork, rows.len(), self.all, self.page);
+        let waiting = waiting_for_limits(entry, slot, self.all, rows.len());
+        if waiting {
+            geo.height = 178;
+            geo.rect = position(layout, index, info.rcWork, 388, geo.height);
+        }
         self.pages = rows.len().div_ceil(geo.limit).max(1);
         self.page = self.page.min(self.pages - 1);
         let visible = &rows[self.page * geo.limit..];
@@ -238,7 +246,12 @@ impl Flyout {
         let c = self.canvas.as_mut().unwrap();
         if moved || dirty {
             c.dpi(layout.dpi as f32 / 96.);
-            c.resize_for(w, h, WIDTH as f32, geo.height as f32)?;
+            c.resize_for(
+                w,
+                h,
+                if waiting { 388. } else { WIDTH as f32 },
+                geo.height as f32,
+            )?;
         }
         c.mouse = (
             (cursor.x - r.left) as f32 / c.scale - c.left,
@@ -469,7 +482,22 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 return;
             }
         };
-        if let Click::Unit(source, restart) = click {
+        if let Click::Quota(source, refresh) = click {
+            f.close();
+            if let Some(i) = app.data.units.iter().position(|u| source.matches(u)) {
+                if app.form.is_none() && app.popup.is_none() && app.ui.tour.is_none() {
+                    if refresh {
+                        if let Some(k) = app.data.account(i) {
+                            app.act(("refreshOne", k));
+                        }
+                    } else {
+                        app.act(("detailRecent", i));
+                    }
+                }
+                crate::show_window(app.hwnd);
+                let _ = InvalidateRect(app.hwnd, None, false);
+            }
+        } else if let Click::Unit(source, restart) = click {
             f.close();
             if let Some(i) = app.data.units.iter().position(|u| source.matches(u)) {
                 if app.form.is_none() && app.popup.is_none() && app.ui.tour.is_none() {
@@ -492,6 +520,11 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     LRESULT(0)
 }
 
+fn waiting_for_limits(entry: &Entry, slot: &Slot, all: bool, count: usize) -> bool {
+    !all && count == 0
+        && entry.remaining == [None, None]
+        && matches!(slot.feed, Feed::Checking | Feed::Ready(_))
+}
 struct View<'a> {
     entry: &'a Entry,
     slot: &'a Slot,
@@ -521,7 +554,8 @@ impl View<'_> {
                 0x242930, 0x2c323a, 0xf6f7fb, 0xb7c1cf, 0x444c58, 0x3b4651, 0x78bfff,
             )
         };
-        let w = WIDTH as f32;
+        let waiting = waiting_for_limits(self.entry, self.slot, self.all, self.total);
+        let w = if waiting { 388. } else { WIDTH as f32 };
         let accent = draw::accents(light);
         let n = self.entry.number;
         let foot = c.height - FOOT as f32;
@@ -557,6 +591,53 @@ impl View<'_> {
             ink,
             true,
         );
+        if waiting {
+            c.right(277., 18., 90., "待刷新", 12, sub, false);
+            c.fill(Rect(18., 55., 352., 1.), line, 0.);
+            c.t(20., 69., 351., "还没有收到这个账号的额度。", 14, ink, true);
+            c.t(
+                20.,
+                94.,
+                351.,
+                "额度返回之前，仍可查看会话或定位窗口。",
+                13,
+                sub,
+                false,
+            );
+            for (x, key, label) in [
+                (126., "recent", "最近会话"),
+                (244., "refreshQuota", "刷新额度"),
+            ] {
+                let primary = key == "refreshQuota";
+                let r = Rect(x, 128., if primary { 124. } else { 108. }, 34.);
+                c.hit(r, (key, 0));
+                c.fill(
+                    r,
+                    if primary {
+                        0x2e53d6
+                    } else if c.over(r) {
+                        hot
+                    } else {
+                        paper
+                    },
+                    8.,
+                );
+                if !primary {
+                    c.outline(r, line, 8.);
+                }
+                if primary {
+                    c.glyph("refresh", x + 15., 137., 15., 0xffffff);
+                }
+                c.center(
+                    Rect(x + if primary { 9. } else { 0. }, r.1, r.2, r.3),
+                    label,
+                    13,
+                    if primary { 0xffffff } else { ink },
+                    true,
+                );
+            }
+            return c.finish();
+        }
         if !self.all && matches!(self.slot.feed, Feed::Disconnected | Feed::Unavailable) {
             c.badge(
                 Rect(299., 15., 76., 25.),

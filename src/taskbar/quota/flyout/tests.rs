@@ -366,6 +366,66 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
         c.bind_test_dc(dc, 1120, 768).unwrap();
         c.left = 0.;
         c.scale = 1.;
+        for (light, theme) in [(true, ""), (false, "-dark")] {
+            use crate::tray::cards::Face;
+            let tip = |number, name: &str, a, b| {
+                Face::Tip(Entry {
+                    number,
+                    name: name.into(),
+                    remaining: [Some(a), Some(b)],
+                })
+            };
+            for (name, face) in [
+                ("trayCard", Face::Menu),
+                ("trayEmpty", Face::Empty),
+                ("trayTip", tip(1, "前端开发", 76, 64)),
+                ("trayTip1", tip(2, "接口服务", 8, 48)),
+            ] {
+                face.paint(&mut c, None, light).unwrap();
+                if name == "trayCard" {
+                    assert_eq!(c.which(75., 143.), Some(("trayAction", crate::tray::EXIT)));
+                }
+                if name == "trayEmpty" {
+                    assert_eq!(c.which(275., 99.), Some(("trayAction", crate::tray::OPEN)));
+                }
+                snapshot(&format!("{name}{theme}"));
+            }
+            let icon = HICON(
+                LoadImageW(
+                    GetModuleHandleW(None).unwrap(),
+                    windows::core::PCWSTR(std::ptr::without_provenance(1)),
+                    IMAGE_ICON,
+                    20,
+                    20,
+                    LR_SHARED,
+                )
+                .unwrap()
+                .0,
+            );
+            for mini in [false, true] {
+                c.start();
+                c.fill(
+                    Rect(0., 0., 130., 48.),
+                    if light { 0xe4ecf6 } else { 0x202734 },
+                    0.,
+                );
+                c.finish().unwrap();
+                if mini {
+                    for (i, e) in entries.iter().take(2).enumerate() {
+                        let image = crate::tray::icon(e.number, e.remaining).unwrap();
+                        DrawIconEx(dc, 5 + i as i32 * 30, 14, image, 20, 20, 0, None, DI_NORMAL)
+                            .unwrap();
+                        DestroyIcon(image).unwrap();
+                    }
+                } else {
+                    DrawIconEx(dc, 5, 14, icon, 20, 20, 0, None, DI_NORMAL).unwrap();
+                }
+                snapshot(&format!(
+                    "{}{theme}",
+                    if mini { "trayMini" } else { "trayIdle" }
+                ));
+            }
+        }
         let (mut other, mut state) = sample();
         state[0].remaining = [None, None];
         state[1].remaining = [Some(0), Some(7)];
@@ -373,11 +433,24 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
         for (name, feed) in [
             ("stale", Feed::Disconnected),
             ("loading", Feed::Checking),
+            ("waiting", Feed::Checking),
             ("unavailable", Feed::Unavailable),
             ("idle", Feed::Ready(vec![])),
         ] {
             other.slots.get_mut(&1).unwrap().feed = feed;
-            c.height = 200.;
+            state[0].remaining = if matches!(name, "waiting" | "stale") {
+                [None, None]
+            } else {
+                [Some(76), Some(64)]
+            };
+            if name == "waiting" {
+                state[0].name = "接口服务".into();
+                state[0].number = 2;
+            } else {
+                state[0].name = "前端开发".into();
+                state[0].number = 1;
+            }
+            c.height = if name == "waiting" { 178. } else { 200. };
             let view = View {
                 entry: &state[0],
                 slot: &other.slots[&1],
@@ -395,6 +468,10 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
             for (light, theme) in [(true, ""), (false, "-dark")] {
                 view.draw_theme(&mut c, light).unwrap();
                 snapshot(&format!("{name}{theme}"));
+                if name == "waiting" {
+                    assert_eq!(c.which(284., 144.), Some(("refreshQuota", 0)));
+                    assert_eq!(c.which(170., 144.), Some(("recent", 0)));
+                }
                 if name == "stale" {
                     assert_eq!(c.which(279., 155.), Some(("restartUnit", 0)));
                     draw::paint(
@@ -601,6 +678,21 @@ fn review_explorer_strip() {
                 bar.first = 2;
                 bar.redraw();
                 capture(bar.hwnd, "strip-missing");
+                bar.monitor.slots.get_mut(&3).unwrap().feed = Feed::Checking;
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(620) {
+                    let (shell, current) = taskbar(entries.len()).unwrap();
+                    assert_eq!(current, layout);
+                    bar.show_at(shell, current, pt, Some(0)).unwrap();
+                    pump(80);
+                }
+                assert!(bar
+                    .flyout
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|c| c.which(288., 141.) == Some(("refreshQuota", 0))));
+                capture(bar.flyout.hwnd, "waiting");
+                bar.flyout.close();
                 bar.first = 1;
                 bar.redraw();
                 data.accounts.push(account(1));

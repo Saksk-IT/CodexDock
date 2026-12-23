@@ -1748,6 +1748,11 @@ fn review_desktop_window() {
                 LPARAM(WM_RBUTTONUP as _),
             );
             let _ = KillTimer(hwnd, 9);
+            if let Some(menu) = APP.with(|c| c.borrow().as_ref().unwrap().tray.menu_handle()) {
+                capture(menu, "window-trayCard");
+                SendMessageW(menu, WM_KEYDOWN, WPARAM(27), LPARAM(0));
+                assert!(!IsWindowVisible(menu).as_bool());
+            }
         }
         SendMessageW(hwnd, WM_COMMAND, WPARAM(tray::SETTINGS), LPARAM(0));
         pump();
