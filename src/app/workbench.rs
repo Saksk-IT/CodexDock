@@ -52,6 +52,7 @@ impl Recent {
     }
 }
 
+#[derive(Clone)]
 pub struct Record {
     pub stamp: i64,
     pub title: String,
@@ -173,6 +174,7 @@ pub struct Workbench {
     pub unreadable: usize,
     read: Option<Receiver<(Vec<Recent>, usize)>>,
     pub records: Vec<Record>,
+    pub(super) refresh_batch: Option<super::task_dialogs::RefreshBatch>,
     pub tests: Vec<crate::store::TestSummary>,
     pub expanded_test: Option<TestBatch>,
     pub completed: Vec<Record>,
@@ -898,7 +900,10 @@ impl App {
                 } else {
                     &self.ui.completed
                 };
-                let row = list.get(k).context("记录已更新")?;
+                let row = list.get(k).context("记录已更新")?.clone();
+                if self.record_notice(&row) {
+                    return Ok(());
+                }
                 let title = row.title.clone();
                 let info = format!("{}  ·  {}", row.who, row.state);
                 let msg = row.message.clone();

@@ -45,6 +45,8 @@ pub struct Inspector {
     pub previous: Vec<Page>,
     pub notice: Notice,
     pub review: Option<super::live_controls::Review>,
+    pub ticket: Option<u64>,
+    pub full_record: Option<workbench::Record>,
     pub unit: super::unit_editor::Draft,
     pub ids: Vec<(String, Workspace)>,
     pub contact: Contact,
@@ -452,6 +454,18 @@ impl App {
                 return self.open_batch_control(key, i, k);
             }
             (Notice, "noticeOK") if d.review.is_some() => return self.confirm_batch_control(),
+            (Notice, "noticeOK") if d.ticket.is_some() => return self.confirm_pending(),
+            (Notice, "noticeOK") if d.full_record.is_some() => {
+                let row = d.full_record.take().unwrap();
+                self.dismiss();
+                return self.form(
+                    ("view", 0),
+                    &row.title,
+                    &row.who,
+                    "返回任务记录",
+                    &[("*完整回复", row.message)],
+                );
+            }
             (Notice, "noticeOK") if d.notice.action.0 == "applyArchive" => {
                 let i = d.unit.index(&self.data).context("实例已变化")?;
                 self.submit(("removeUnit", i), vec![])?;

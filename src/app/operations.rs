@@ -1444,59 +1444,6 @@ fn file_busy(err: &anyhow::Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn distinguish_account_proxy_and_post_verification_access_errors() {
-        let mut op = Operation {
-            live: None,
-            plan: None,
-            title: "重启 Codex 实例",
-            target: Some("test".into()),
-            previous: Some("test".into()),
-            release: false,
-            force: false,
-            binding_retries: 0,
-            retry_after: None,
-            restore: None,
-            automatic: None,
-            session: None,
-            run: true,
-            requested_close: false,
-            phase: Phase::Verifying(1),
-        };
-        for (err, status, step) in [
-            (anyhow::anyhow!("登录已失效，请重新授权"), "账号核验失败", 2),
-            (
-                anyhow::Error::new(crate::proxy::ConnectionFailure("代理连接超时")),
-                "代理连接失败",
-                2,
-            ),
-            (
-                anyhow::Error::new(launch::ProcessDenied),
-                "进程访问被拒绝",
-                3,
-            ),
-        ] {
-            op.phase = if step == 2 {
-                Phase::Verifying(1)
-            } else {
-                Phase::Verified
-            };
-            assert_eq!(op.step(), step);
-            let kind = FailureKind::from_error(op.step(), &err);
-            op.phase = Phase::Failed(step, kind, err.to_string());
-            assert_eq!(op.status(), status);
-            assert_eq!(
-                op.proxy_failed(),
-                step == 2 && err.is::<crate::proxy::ConnectionFailure>()
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 impl App {
     pub(crate) fn sample_batch(&mut self, i: usize) -> batch::Live {
         use batch::{Row, Stage::*};
@@ -1556,5 +1503,58 @@ impl App {
             },
         );
         live
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_account_proxy_and_post_verification_access_errors() {
+        let mut op = Operation {
+            live: None,
+            plan: None,
+            title: "重启 Codex 实例",
+            target: Some("test".into()),
+            previous: Some("test".into()),
+            release: false,
+            force: false,
+            binding_retries: 0,
+            retry_after: None,
+            restore: None,
+            automatic: None,
+            session: None,
+            run: true,
+            requested_close: false,
+            phase: Phase::Verifying(1),
+        };
+        for (err, status, step) in [
+            (anyhow::anyhow!("登录已失效，请重新授权"), "账号核验失败", 2),
+            (
+                anyhow::Error::new(crate::proxy::ConnectionFailure("代理连接超时")),
+                "代理连接失败",
+                2,
+            ),
+            (
+                anyhow::Error::new(launch::ProcessDenied),
+                "进程访问被拒绝",
+                3,
+            ),
+        ] {
+            op.phase = if step == 2 {
+                Phase::Verifying(1)
+            } else {
+                Phase::Verified
+            };
+            assert_eq!(op.step(), step);
+            let kind = FailureKind::from_error(op.step(), &err);
+            op.phase = Phase::Failed(step, kind, err.to_string());
+            assert_eq!(op.status(), status);
+            assert_eq!(
+                op.proxy_failed(),
+                step == 2 && err.is::<crate::proxy::ConnectionFailure>()
+            );
+        }
     }
 }

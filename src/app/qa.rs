@@ -3216,3 +3216,75 @@ fn tray_keeps_quota_timer_until_explicit_exit() {
         CoUninitialize();
     }
 }
+
+impl App {
+    pub(crate) fn fixture_refresh_batch(&mut self) {
+        assert!(self.root.starts_with(std::env::temp_dir()) && self.idle());
+        self.refresh_multiple((0..self.data.accounts.len()).collect())
+            .unwrap();
+        while let Some(t) = self.tasks.start() {
+            let mut account = self
+                .data
+                .accounts
+                .iter()
+                .find(|a| a.id == t.id)
+                .unwrap()
+                .clone();
+            account.updated = now();
+            let result = if account.access == Access::Reauthorize {
+                Err(anyhow::anyhow!("登录已失效"))
+            } else {
+                Ok(Update {
+                    account,
+                    login_file: None,
+                    note: "额度已更新".into(),
+                    reply: None,
+                })
+            };
+            self.response((t.ticket, None, result));
+        }
+        assert!(self.popup == Some(Popup::Inspector) && self.idle());
+    }
+    pub(crate) fn fixture_waiting(&mut self, k: usize, test: bool) {
+        assert!(self.root.starts_with(std::env::temp_dir()) && self.idle());
+        let settings = test.then(|| TestSettings::new("test", "medium").unwrap());
+        let t = self
+            .tasks
+            .push(
+                self.data.accounts[k].id.clone(),
+                Job::Message {
+                    label: "离线".into(),
+                    prompt: "隔离样本".into(),
+                    test: settings.clone(),
+                },
+            )
+            .unwrap();
+        if let Some(s) = settings {
+            let mut b = self
+                .db
+                .start_test(&self.data, &[k], "鹈鹕测试", "隔离样本".into(), &s)
+                .unwrap();
+            b.rows[0].ticket = Some(t);
+            self.test_batches.push(b);
+        }
+        self.act(("tasks", if test { Kind::Test } else { Kind::Wake } as usize));
+    }
+    pub(crate) fn fixture_clear(&mut self) {
+        assert!(self.root.starts_with(std::env::temp_dir()) && self.idle());
+        let n = self.db.test_history().unwrap().len();
+        assert!(n > 0);
+        self.act(("clearArchive", 0));
+        self.act(("back", 0));
+        assert_eq!(n, self.db.test_history().unwrap().len());
+        self.act(("clearArchive", 0));
+        self.act(("noticeOK", 0));
+        assert!(
+            self.db.test_history().unwrap().is_empty()
+                && self.db.recent_wakes().unwrap().is_empty()
+        );
+        assert_eq!(
+            self.db.read().unwrap().accounts.len(),
+            self.data.accounts.len()
+        );
+    }
+}

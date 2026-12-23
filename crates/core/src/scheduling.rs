@@ -170,6 +170,31 @@ impl<J: Work> Queue<J> {
         lane.running.push(task.clone());
         Some(task)
     }
+    /// The operation identifier, not the current lane position, owns the confirmation.
+    pub fn pending_message(&self, kind: Kind, id: &str) -> Option<u64> {
+        if !matches!(kind, Kind::Test | Kind::Wake) {
+            return None;
+        }
+        self.lanes
+            .get(&kind)?
+            .pending
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.ticket)
+    }
+    pub fn cancel_pending_message(&mut self, ticket: u64) -> Option<Task<J>> {
+        for kind in [Kind::Test, Kind::Wake] {
+            let Some(lane) = self.lanes.get_mut(&kind) else {
+                continue;
+            };
+            if let Some(pos) = lane.pending.iter().position(|t| t.ticket == ticket) {
+                let task = lane.pending.remove(pos)?;
+                lane.ids.remove(&task.id);
+                return Some(task);
+            }
+        }
+        None
+    }
     pub fn cancel_login(&mut self, id: &str) {
         if let Some(lane) = self.lanes.get_mut(&Kind::Login) {
             lane.pending.retain(|t| t.id != id);
@@ -276,6 +301,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pending_cancel_cannot_cross_tickets_or_interrupt_an_active_job() {
+        let mut q = Queue::default();
+        let wake = Job(Kind::Wake, Priority::Manual);
+        let old = q.push("a".into(), wake.clone()).unwrap();
+        assert_eq!(q.pending_message(Kind::Wake, "a"), Some(old));
+        assert_eq!(q.cancel_pending_message(old).unwrap().ticket, old);
+        let new = q.push("a".into(), wake).unwrap();
+        let login = q
+            .push("b".into(), Job(Kind::Login, Priority::Manual))
+            .unwrap();
+        assert!(
+            q.cancel_pending_message(old).is_none() && q.cancel_pending_message(login).is_none()
+        );
+        while q.start().is_some() {}
+        assert!(q.cancel_pending_message(new).is_none() && q.busy("a"));
+        assert_eq!(q.finish(new).unwrap().ticket, new);
+    }
     #[test]
     fn profile_is_reserved_until_cancelled_worker_really_exits() {
         let mut q = Queue::default();

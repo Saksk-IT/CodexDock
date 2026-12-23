@@ -35,6 +35,7 @@ mod proxies;
 mod qa;
 mod results;
 pub(crate) mod rules;
+mod task_dialogs;
 pub use proxies::ProxyPanel;
 pub use results::TestHistory;
 
@@ -719,6 +720,9 @@ impl App {
             );
             self.ui.completed.truncate(100);
         }
+        if result.is_ok() && kind == Kind::Refresh {
+            self.count_manual(ticket, true);
+        }
         if let Err(e) = result {
             self.job_error(ticket, kind, &id, e);
         } else if kind == Kind::Login {
@@ -887,6 +891,7 @@ impl App {
     fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, err: anyhow::Error) {
         if kind == Kind::Refresh {
             self.recovery_refresh_error(id, ticket, &err);
+            self.count_manual(ticket, false);
         }
         let message = err.to_string();
         diagnostic!(
@@ -1113,6 +1118,7 @@ impl App {
     fn navigate(&mut self, page: usize, retain_scan: bool) {
         self.page = page;
         self.ui.quota_result = None;
+        self.ui.refresh_batch = None;
         self.ui.rules_open = false;
         self.ui.recovery_checked = false;
         self.ui.session_tab = 0;
@@ -1647,6 +1653,7 @@ impl App {
                 self.selected.insert(k);
             }
             "taskMenu" => self.popup = Some(Popup::TaskMenu),
+            "clearArchive"|"applyClear"|"queuedWake"|"queuedTest"|"failedRefresh"=>return self.task_dialog(key,k),
             "scanSessions" if self.ui.recovery_checked && !self.ui.loading && self.scope.is_none() && self.page == 2 => self.navigate(workbench::SESSIONS,true),
             "newTask" if self.page==workbench::TASKS => {
                 self.ui.composer=Some(composer::TaskDraft::new()?);
@@ -1949,9 +1956,8 @@ impl App {
                     .filter(|&id| self.data.accounts[id].can_verify())
                     .collect();
                 ensure!(!ids.is_empty(), "还没有可刷新的账号");
-                for id in ids {
-                    self.enqueue(id, Job::Refresh)
-                }
+                self.refresh_multiple(ids)?;
+                self.pump();
             }
             "refreshOne" | "refreshAccount" => {
                 self.queue_single_refresh(k)?;

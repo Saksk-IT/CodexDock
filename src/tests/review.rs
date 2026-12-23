@@ -949,6 +949,44 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         shot(a, "tourRail");
         a.ui.collapsed = false;
         a.ui.tour = None;
+        a.go(1);
+        a.fixture_refresh_batch();
+        shot(a, "refresh");
+        tap(a, ("noticeOK", 0));
+        assert_eq!((a.page, a.ui.task_filter), (TASKS, 2));
+        tap(a, ("finishedRecord", 0));
+        shot(a, "failed");
+        a.dismiss();
+        a.act(("clearTaskFilters", 0));
+        a.ui.expanded_test = None;
+        a.ui.records.push(Record {
+            stamp: now() + 1,
+            title: "提前唤醒".into(),
+            who: "jo.studio@example.com".into(),
+            state: "已完成",
+            message: "已收到你的消息。需要我帮你处理什么任务？".into(),
+        });
+        tap(a, ("record", a.ui.records.len() - 1));
+        shot(a, "reply");
+        a.dismiss();
+        tap(a, ("taskMenu", 0));
+        tap(a, ("clearArchive", 0));
+        shot(a, "clear");
+        a.dismiss();
+        for test in [false, true] {
+            a.fixture_waiting(4, test);
+            tap(a, (if test { "queuedTest" } else { "queuedWake" }, 4));
+            shot(a, if test { "stopjob" } else { "queue" });
+            tap(a, ("noticeOK", 0));
+            assert!(a.idle() && a.test_batches.is_empty() && a.popup == Some(Popup::Inspector));
+            if test {
+                shot(a, "cancelled");
+            }
+            a.dismiss();
+        }
+        a.ui.completed.clear();
+        a.ui.task_kind = 0;
+        a.ui.task_filter = 0;
     }
     let _ = SelectObject(dc, previous);
     let _ = DeleteObject(bitmap);
@@ -1007,6 +1045,7 @@ fn review_workbench() {
                 render(&mut a, &out, w, h, dpi, key);
             }
         }
+        a.fixture_clear();
         a.go(0);
         let before = a.data.units.len();
         a.act(("createUnit", 0));

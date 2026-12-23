@@ -1301,6 +1301,7 @@ impl App {
                         ),
                         ("history", "恢复日志", ("recoveryLog", 0)),
                         ("lab", "测智记录", ("history", 0)),
+                        ("bin", "清空任务记录", ("clearArchive", 0)),
                     ],
                 ),
                 Popup::QuotaUpdated(k) => workspace::quota_updated(c, m, k),
@@ -1481,6 +1482,29 @@ impl App {
                             let end = (top + 39.).min(y + 462.);
                             if end > start {
                                 c.hit(Rect(r.0, start, r.2, end - start), ("resumeAuth", k));
+                            }
+                            continue;
+                        }
+                        if let Some((k, _)) =
+                            row.filter(|_| !active && matches!(kind, Kind::Test | Kind::Wake))
+                        {
+                            let start = top.max(y + 110.);
+                            let end = (top + 39.).min(y + 462.);
+                            c.fill(Rect(x + 24., top, 488., 39.), BG, 7.);
+                            c.t(x + 36., top + 6., 348., email, 14, INK, false);
+                            c.right(x + 386., top + 6., 110., "排队中 · 取消", 13, BLUE, false);
+                            if end > start {
+                                c.hit(
+                                    Rect(x + 24., start, 488., end - start),
+                                    (
+                                        if kind == Kind::Test {
+                                            "queuedTest"
+                                        } else {
+                                            "queuedWake"
+                                        },
+                                        k,
+                                    ),
+                                );
                             }
                             continue;
                         }

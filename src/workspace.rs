@@ -2943,7 +2943,7 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
     let Rect(ax, ay, aw, ah) = anchor.unwrap_or(Rect(WIDTH + c.left - 48., 64., 16., 22.));
     let (inset, gap) = match rows.first().map(|x| x.2 .0) {
         Some("unitCli") if ay > 100. => (4., 4.),
-        Some("profileSheet") => (1., if ah <= 28. { 17. } else { 6. }),
+        Some("profileSheet") => (1., if aw <= 40. { 18. } else { 6. }),
         _ => (0., 5.),
     };
     let x = (ax + aw + inset - width).clamp(8. - c.left, WIDTH + c.left - width - 8.);
@@ -2981,7 +2981,10 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
         let top = y + 7. + j as f32 * 37.;
         let hit = Rect(x + 5., top, width - 10., 37.);
         c.hit(hit, action);
-        let warning = matches!(action.0, "removeOne" | "archiveUnit" | "stop");
+        let warning = matches!(
+            action.0,
+            "removeOne" | "archiveUnit" | "stop" | "clearArchive"
+        );
         if c.over(hit) {
             let r = Rect(x + 5., top + 2., width - 10., 33.);
             c.fill(

@@ -48,6 +48,20 @@ pub struct TestSummary {
 }
 
 impl Store {
+    pub fn discard_unsent_test(&mut self, batch: i64, account: &str) -> Result<()> {
+        let n = self.0.execute(
+            "DELETE FROM test_entries WHERE batch_id=? AND account_id=? AND run_id IS NULL",
+            params![batch, account],
+        )?;
+        ensure!(n == 1, "未找到排队记录，请重新打开任务");
+        Ok(())
+    }
+    pub fn clear_task_archive(&mut self) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute_batch("DELETE FROM test_entries; DELETE FROM test_batches; DELETE FROM runs;")?;
+        tx.commit()?;
+        Ok(())
+    }
     // The reply arrow targets just this account, even for a multi-account run.
     pub fn last_test(&self, account: &str) -> Result<TestBatch> {
         self.0.query_row(
