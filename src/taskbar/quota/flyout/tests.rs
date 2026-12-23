@@ -323,6 +323,51 @@ fn renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view() {
         c.bind_test_dc(dc, 1120, 768).unwrap();
         c.left = 0.;
         c.scale = 1.;
+        let (mut other, mut state) = sample();
+        state[0].remaining = [None, None];
+        state[1].remaining = [Some(0), Some(7)];
+        state[2].remaining = [Some(100), Some(100)];
+        for (name, feed) in [
+            ("stale", Feed::Disconnected),
+            ("loading", Feed::Checking),
+            ("unavailable", Feed::Unavailable),
+            ("idle", Feed::Ready(vec![])),
+        ] {
+            other.slots.get_mut(&1).unwrap().feed = feed;
+            c.height = 200.;
+            let view = View {
+                entry: &state[0],
+                slot: &other.slots[&1],
+                visible: &[],
+                all: false,
+                mask: false,
+                instances: 3,
+                connected: 2,
+                total: 0,
+                page: 0,
+                pages: 1,
+                start: 0,
+                pitch: 59.,
+            };
+            for (light, theme) in [(true, ""), (false, "-dark")] {
+                view.draw_theme(&mut c, light).unwrap();
+                snapshot(&format!("{name}{theme}"));
+                if name == "stale" {
+                    assert_eq!(c.which(279., 155.), Some(("restartUnit", 0)));
+                    draw::paint(
+                        dc,
+                        SIZE { cx: 294, cy: 40 },
+                        96,
+                        &state,
+                        None,
+                        &other,
+                        light,
+                    )
+                    .unwrap();
+                    snapshot(&format!("strip-96-missing{theme}"));
+                }
+            }
+        }
         let mut f = Flyout::default();
         for all in [false, true] {
             let rows = rows_for(&monitor, slot, all);
@@ -399,6 +444,18 @@ fn review_explorer_strip() {
     unsafe {
         let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        // Keep the fixture thread responsive while timing full Explorer rotations.
+        let pump = |ms| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            let mut msg = MSG::default();
+            while Instant::now() < until {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
         let (monitor, mut entries) = sample();
         entries[1].remaining = [Some(8), Some(48)];
         entries[2].remaining = [None, None];
@@ -420,6 +477,23 @@ fn review_explorer_strip() {
         eprintln!("Actual strip {:?}", layout.rect);
         capture(bar.hwnd, "strip-multi");
         let slot = 1.min(layout.count - 1);
+        let start = Instant::now();
+        let pt = POINT {
+            x: layout.rect.left + slot as i32 * layout.cell + 20,
+            y: layout.rect.top + 20,
+        };
+        while start.elapsed() < PAGE_TIME + Duration::from_millis(200) {
+            let (shell, current) = taskbar(entries.len()).unwrap();
+            assert_eq!(current, layout);
+            // Feed the test slot through the production hover path without moving the user's mouse.
+            bar.show_at(shell, layout, pt, Some(slot)).unwrap();
+            assert_eq!(bar.first, 0);
+            assert_eq!(bar.hover, Some(slot));
+            pump(110);
+        }
+        assert!(IsWindowVisible(bar.flyout.hwnd).as_bool());
+        eprintln!("Hovered slot held for {:?}", start.elapsed());
+        capture(bar.hwnd, "strip-hover");
         let now = Instant::now();
         bar.flyout
             .hover
@@ -444,21 +518,22 @@ fn review_explorer_strip() {
         assert!(bar.flyout.mask && !bar.flyout.all && bar.flyout.page == 0);
         bar.flyout.close();
         let mut data = Model::fresh();
-        data.units[slot].profile.last_pid = Some(500 + slot as u32);
         data.accounts.push(account(slot));
         data.units[slot].profile.last_pid = None;
         data.assign(slot, Some(0)).unwrap();
         data.units[slot].profile.last_pid = Some(500 + slot as u32);
         bar.menu(&data, slot).unwrap();
+        pump(180);
         capture(bar.context.hwnd, "menu");
         if layout.count < entries.len() {
-            bar.hover = Some(slot);
+            // The popup owns input even when the pointer has left the strip.
+            bar.hover = None;
             let start = Instant::now();
             while start.elapsed() < PAGE_TIME + Duration::from_millis(150) {
                 bar.position();
                 assert_eq!(bar.first, 0);
                 assert_eq!(bar.layout, Some(layout));
-                std::thread::sleep(Duration::from_millis(120));
+                pump(120);
             }
             bar.context.close();
             let start = Instant::now();
@@ -466,12 +541,17 @@ fn review_explorer_strip() {
                 bar.position();
                 assert_eq!(bar.layout, Some(layout));
                 assert!(start.elapsed() < PAGE_TIME + Duration::from_secs(2));
-                std::thread::sleep(Duration::from_millis(100));
+                pump(100);
             }
             assert!(start.elapsed() >= PAGE_TIME - Duration::from_millis(180));
             assert_eq!(bar.number_at(15), Some(entries[bar.first].number));
             eprintln!("First rotation after menu dismissal: {:?}", start.elapsed());
             capture(bar.hwnd, "strip-rotate");
+            if layout.count == 1 {
+                bar.first = 2;
+                bar.redraw();
+                capture(bar.hwnd, "strip-missing");
+            }
         }
         bar.context.close();
         bar.sync(Vec::new());

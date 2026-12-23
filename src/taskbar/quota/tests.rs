@@ -93,22 +93,26 @@ fn fits_between_apps_and_tray_in_physical_pixels() {
 #[test]
 fn crowded_bar_rotates_and_keeps_the_hovered_target_stable() {
     let now = Instant::now();
+    // Two complete groups plus 6 DIP on the left and 4 DIP on the right.
+    let mut space = RECT {
+        left: 20,
+        top: 0,
+        right: 20 + 2 * CELL + 10,
+        bottom: 48,
+    };
+    let layout = Layout::fit(space, 96, 3).unwrap();
+    assert_eq!(layout.count, 2);
+    space.right -= 1;
+    let narrow = Layout::fit(space, 96, 3).unwrap();
+    assert_eq!(narrow.count, 1);
+    assert_eq!(narrow.hit(CELL), None);
     let mut bar = QuotaBar {
         tips: None,
         monitor: Default::default(),
         flyout: Default::default(),
         context: Default::default(),
         items: running().running_quotas(),
-        layout: Layout::fit(
-            RECT {
-                left: 20,
-                top: 0,
-                right: 220,
-                bottom: 48,
-            },
-            96,
-            3,
-        ),
+        layout: Some(layout),
         ..Default::default()
     };
     bar.page(2, now);

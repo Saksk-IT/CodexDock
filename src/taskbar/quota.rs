@@ -234,7 +234,7 @@ impl QuotaBar {
         if count >= self.items.len() {
             self.first = 0;
             self.page_since = None;
-        } else if self.hover.is_some() {
+        } else if self.hover.is_some() || self.context.visible() {
             self.page_since = Some(now);
         } else if now.duration_since(*self.page_since.get_or_insert(now)) >= PAGE_TIME {
             self.first = if self.first + count >= self.items.len() {
@@ -282,6 +282,16 @@ impl QuotaBar {
         } else {
             None
         };
+        self.show_at(shell, layout, pt, hover)
+    }
+
+    unsafe fn show_at(
+        &mut self,
+        shell: HWND,
+        layout: Layout,
+        pt: POINT,
+        hover: Option<usize>,
+    ) -> Result<()> {
         let old = (self.first, self.hover);
         let now = Instant::now();
         self.first = self.first.min(self.items.len() - layout.count);
