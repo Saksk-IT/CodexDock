@@ -243,12 +243,22 @@ pub(in crate::view) fn rule_editor(c: &mut Canvas, m: &Model, d: &RuleDraft) {
         );
     }
     c.fill(Rect(x + 1., foot, 742., 1.), LINE, 0.);
-    c.button(
-        Rect(l, foot + 16., 190., 36.),
-        "放弃草稿并打开完整设置",
-        ("advancedRule", 0),
-        4,
-    );
+    if automatic {
+        c.button(
+            Rect(l, foot + 16., 116., 36.),
+            "复制提示词",
+            ("copyRulePrompt", 0),
+            4,
+        );
+    }
+    if mode == 4 && !r.excluded_projects.is_empty() {
+        c.button(
+            Rect(l + 126., foot + 16., 188., 36.),
+            &format!("取消 {} 个项目排除项", r.excluded_projects.len()),
+            ("includeAll", 0),
+            4,
+        );
+    }
     c.button(Rect(x + 482., foot + 16., 76., 36.), "取消", ("back", 0), 0);
     let save = Rect(x + 568., foot + 16., 150., 36.);
     let caption = if consent {

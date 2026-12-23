@@ -96,7 +96,6 @@ pub enum ResetOrder {
 pub enum Popup {
     Inspector,
     DesktopUpdates,
-    BatchSettings,
     Batch(usize),
     Options(usize),
     UnitMenu(usize),
@@ -144,7 +143,6 @@ pub struct App {
     pub recovery_log: Vec<recovery::Entry>,
     pub batch_view: launch::batch::Live,
     progress_watch: crate::taskbar::ProgressWatch,
-    pub batch_rule: Rule,
     pub log_details: bool,
     pub log_run: Option<recovery::RunKey>,
     pub log_filter: Option<(i32, String)>,
@@ -229,7 +227,6 @@ impl App {
             recovery_log: Vec::new(),
             batch_view: launch::batch::live(),
             progress_watch: Default::default(),
-            batch_rule: Rule::default(),
             log_filter: None,
             log_run: None,
             log_details: false,
@@ -1120,7 +1117,6 @@ impl App {
         self.page = page;
         self.ui.quota_result = None;
         self.ui.refresh_batch = None;
-        self.ui.rules_open = false;
         self.ui.recovery_checked = false;
         self.ui.session_tab = 0;
         self.ui.session_unit = None;
@@ -1508,9 +1504,6 @@ impl App {
         }
         if self.popup == Some(Popup::LibraryFilters) {
             return self.edit_filters(key, k);
-        }
-        if self.popup == Some(Popup::BatchSettings) {
-            return self.batch_settings(key, k);
         }
         if let Some(Popup::Batch(i)) = self.popup {
             return self.batch_action(i, key, k);
@@ -1942,57 +1935,8 @@ impl App {
                 self.ui.recovery_checked = true;
                 self.popup = Some(Popup::SessionScan);
             }
-            "recoveryBoard" => {
-                self.ui.rules_open = false;
-                self.scope = None;
-                self.scroll = 0.;
-            }
             "openRule" => return self.open_rule(k),
-            "scope" => {
-                ensure!(k <= self.data.units.len(), "实例已变化");
-                self.ui.rules_open = true;
-                self.scope = k.checked_sub(1);
-                self.scroll = 0.
-            }
             "rule" => return self.detail(k,2),
-            "inherit" => {
-                let info = if self.data.global.auto_resume {
-                    "此实例将改用全局阈值和提示词。额度不足时会自动换号并重启，续跑会向新账号发送原会话内容并消耗额度。"
-                } else {
-                    "此实例将改用全局处理方式、阈值和提示词。当前的独立设置将被移除。"
-                };
-                self.form(("inherit", k), "重新跟随全局设置？", info, "跟随全局", &[])?;
-            }
-            "recoveryMode" => {
-                let r = self.data.scoped_rule(self.scope);
-                if k==3 {
-                    rules::validate_automatic(r)?;
-                    self.batch_rule=r.clone();self.batch_rule.parallel=codexdock_core::recovery::parallel(self.batch_rule.parallel);
-                    self.batch_rule.multi=true;self.batch_rule.auto_resume=true;self.batch_rule.quota_alert=false;
-                    self.sheet=0.;self.popup=Some(Popup::BatchSettings);
-                    return Ok(())
-                }
-                if k == 2 && (!r.auto_resume || r.multi) {
-                    rules::validate_automatic(r)?;
-                    let who = self.scope.map_or_else(|| "所有跟随全局设置的实例".to_owned(),
-                        |i| format!("实例 {:02}", self.data.units[i].number));
-                    let info = format!("{who}在额度不足时会自动换号并重启。新账号可访问本地会话。续跑会发送提示词、执行任务并消耗额度。");
-                    return self.form(("enableRecovery", 0), "开启自动换号并续跑？", &info, "确认开启", &[]);
-                }
-                if k < 2 && (r.auto_resume || r.quota_alert != (k == 1)) {
-                    let r = self.data.edit_rule(self.scope);
-                    r.quota_alert = k == 1;
-                    r.auto_resume = false;
-                    r.multi=false;
-                    self.commit()?;
-                    self.recovery_settings(self.scope, "处理方式已更改");
-                }
-            }
-            "copyRulePrompt" => {
-                let rule = self.data.scoped_rule(self.scope);
-                crate::auth::copy(self.hwnd, &rule.prompt)?;
-                self.toast("已复制会话续跑提示词");
-            }
             "viewCandidates" => {
                 let rule = self.data.scoped_rule(self.scope);
                 let ids: Vec<_> = self.data.candidates(rule).into_iter()
@@ -2018,19 +1962,12 @@ impl App {
                     &[("*符合当前规则的备用账号", detail)],
                 )?;
             }
-            "changeRule" | "editResumePrompt" => {
+            "changeRule" => {
                 let r = self.data.scoped_rule(self.scope);
-                let who = self.scope.map_or_else(|| "全局".to_owned(),
-                    |i| format!("实例 {:02}", self.data.units[i].number));
-                if key == "editResumePrompt" {
-                    self.form((key, 0), &format!("{who} · 续跑提示词"),
-                        "仅在自动恢复开启且任务因额度中断时，向原会话发送一次。请避免在提示词中填写账号或密钥。",
-                        "保存提示词", &[("*提示词", r.prompt.clone())])?;
-                } else {
+                let who = self.scope.map_or_else(|| "全局".to_owned(), |i| format!("实例 {:02}", self.data.units[i].number));
                     self.form((key, 0), &format!("{who} · 触发条件"),
                         "任一项剩余额度达到或低于阈值时触发。填 0 表示用完才触发。备用账号的两项剩余额度都要高于阈值。",
                         "保存阈值", &[("5 小时剩余（%）", r.hourly.to_string()), ("周额度剩余（%）", r.weekly.to_string())])?;
-                }
             }
             "interval" => self.form(
                 ("interval", 0),
@@ -2317,17 +2254,6 @@ impl App {
                 self.data.units[k].custom = None;
                 self.data.units[k].recovery_check = RecoveryCheck::Idle;
             }
-            "enableRecovery" => {
-                let rule = self.data.edit_rule(self.scope);
-                rule.auto_resume = true;
-                rule.multi = false;
-                rule.quota_alert = false;
-                self.toast("已开启自动恢复，下次刷新额度时检查");
-            }
-            "editResumePrompt" => {
-                ensure!(!v[0].trim().is_empty(), "续跑提示词不能为空");
-                self.data.edit_rule(self.scope).prompt = v[0].clone();
-            }
             "changeRule" => {
                 let limits = rules::limits(&v, self.data.scoped_rule(self.scope).auto_resume)?;
                 let rule = self.data.edit_rule(self.scope);
@@ -2421,8 +2347,6 @@ impl App {
         self.commit()?;
         match key {
             "inherit" => self.recovery_settings(Some(k), "已跟随全局"),
-            "enableRecovery" => self.recovery_settings(self.scope, "已开启自动换号并续跑"),
-            "editResumePrompt" => self.recovery_settings(self.scope, "续跑提示词已更新"),
             "changeRule" => self.recovery_settings(self.scope, "触发条件已更新"),
             _ => {}
         }

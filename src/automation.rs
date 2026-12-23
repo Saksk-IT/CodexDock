@@ -8,7 +8,7 @@ type Operations = HashMap<String, Operation>;
 mod dialogs;
 #[path = "rule_editor.rs"]
 mod editor;
-pub(super) use dialogs::{batch_dialog, batch_settings};
+pub(super) use dialogs::batch_dialog;
 pub(super) use editor::rule_editor;
 
 pub(super) fn event_label(event: &str) -> (&'static str, u32) {
@@ -57,289 +57,6 @@ pub(super) fn log_status(v: &View, row: &crate::launch::batch::Row) -> (String, 
     (dialogs::status_text(v, row), dialogs::status_ink(v, row))
 }
 
-fn scopes(c: &mut Canvas, m: &Model, y: f32, scope: Option<usize>, inherited: usize) -> f32 {
-    let h = 63. + 61. * (m.units.len() + 1) as f32;
-    c.panel(Rect(28., y, 242., h));
-    c.t(48., y + 13., 162., "设置范围", 15, INK, true);
-    for j in 0..=m.units.len() {
-        let i = j.checked_sub(1);
-        let yy = y + 49. + j as f32 * 61.;
-        if yy + 56. < crate::frame::HEIGHT || yy > c.height {
-            continue;
-        }
-        let row = Rect(38., yy, 222., 56.);
-        let selected = scope == i;
-        if selected || c.over(row) {
-            c.fill(row, if selected { LIGHT } else { BG }, 9.);
-        }
-        let (title, note) = if let Some(i) = i {
-            let u = &m.units[i];
-            mark(c, 50., yy + 15., u.number, 26.);
-            let source = if u.custom.is_some() {
-                "独立设置"
-            } else {
-                "跟随全局"
-            };
-            (
-                u.profile.name.as_str(),
-                format!("{source} · {}", m.rule(i).mode()),
-            )
-        } else {
-            c.glyph("globe", 52., yy + 17., 22., BLUE);
-            ("全局设置", format!("{inherited} 个实例跟随"))
-        };
-        c.t(
-            87.,
-            yy + 5.,
-            143.,
-            title,
-            14,
-            if selected { BLUE } else { INK },
-            true,
-        );
-        c.t(87., yy + 25., 154., &note, 12, SUB, false);
-        if selected {
-            c.glyph("right", 238., yy + 21., 14., BLUE);
-        }
-        c.hit(row, ("scope", j));
-    }
-    y + h
-}
-
-fn backups(c: &mut Canvas, count: usize, y: f32) -> f32 {
-    c.panel(Rect(28., y, 242., 226.));
-    c.t(48., y + 14., 160., "备用账号", 15, INK, true);
-    c.glyph("users", 231., y + 18., 18., SUB);
-    c.t(
-        48.,
-        y + 52.,
-        204.,
-        &format!("{count} 个可用"),
-        22,
-        if count > 0 { GREEN } else { AMBER },
-        true,
-    );
-    let help = if count == 0 {
-        "请刷新额度或添加空闲账号。没有合适的备用账号时，当前实例会保持原样。"
-    } else {
-        "只选近 10 分钟刷新过、两项额度都高于阈值的空闲账号。优先选余量最多的账号。"
-    };
-    c.wrap(Rect(48., y + 94., 202., 62.), help, 13, SUB);
-    let action = Rect(48., y + 172., 202., 35.);
-    if count > 0 {
-        c.action(action, "list", "查看备用账号", ("viewCandidates", 0), false);
-    } else {
-        c.action(action, "users", "前往账号库", ("nav", 1), false);
-    }
-    y + 226.
-}
-
-fn settings(c: &mut Canvas, m: &Model, scope: Option<usize>, y: f32) -> f32 {
-    let rule = m.scoped_rule(scope);
-    c.panel(Rect(286., y, 806., 307.));
-    c.t(308., y + 14., 166., "额度不足时", 17, INK, true);
-    match scope {
-        Some(i) if m.units[i].custom.is_some() => {
-            c.button(
-                Rect(954., y + 10., 118., 32.),
-                "重新跟随全局",
-                ("inherit", i),
-                4,
-            );
-        }
-        Some(_) => c.right(
-            600.,
-            y + 14.,
-            470.,
-            "当前跟随全局，修改后仅对此实例生效",
-            12,
-            SUB,
-            false,
-        ),
-        None => c.right(
-            600.,
-            y + 14.,
-            470.,
-            "适用于所有跟随全局设置的实例",
-            12,
-            SUB,
-            false,
-        ),
-    }
-    let mode = if rule.auto_resume && rule.multi {
-        3
-    } else if rule.auto_resume {
-        2
-    } else {
-        usize::from(rule.quota_alert)
-    };
-    for (j, (x, w, title, note)) in [
-        (308., 135., "关闭", "不提醒"),
-        (453., 169., "仅提醒", "手动切换账号"),
-        (632., 188., "单会话恢复", "换号后续跑一条"),
-        (830., 240., "多会话恢复", "换号后跨项目并行续跑"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = Rect(x, y + 54., w, 70.);
-        let selected = mode == j;
-        let hot = c.over(r);
-        c.hit(r, ("recoveryMode", j));
-        c.fill(
-            r,
-            if selected {
-                LIGHT
-            } else if hot {
-                BG
-            } else {
-                PAPER
-            },
-            9.,
-        );
-        c.outline(
-            r,
-            if selected {
-                BLUE
-            } else if hot {
-                0x9db7f5
-            } else {
-                LINE
-            },
-            9.,
-        );
-        c.dot(x + 22., y + 77., 8., if selected { BLUE } else { 0xa9b4c5 });
-        c.dot(x + 22., y + 77., if selected { 3. } else { 6.6 }, PAPER);
-        c.t(
-            x + 40.,
-            y + 64.,
-            w - 48.,
-            title,
-            15,
-            if selected { BLUE } else { INK },
-            true,
-        );
-        c.t(x + 40., y + 88., w - 46., note, 12, SUB, false);
-        if j == 3 {
-            c.glyph("right", x + w - 27., y + 69., 14., BLUE);
-        }
-    }
-    c.t(308., y + 144., 103., "触发条件", 14, INK, true);
-    for (x, icon, text) in [
-        (410., "clock", format!("5 小时剩余 ≤ {}%", rule.hourly)),
-        (629., "calendar", format!("周额度剩余 ≤ {}%", rule.weekly)),
-    ] {
-        let r = Rect(x, y + 139., 176., 36.);
-        c.fill(r, if c.over(r) { LIGHT } else { BG }, 7.);
-        c.glyph(icon, x + 13., y + 149., 16., BLUE);
-        c.t(x + 37., y + 144., 134., &text, 13, INK, true);
-        c.hit(r, ("changeRule", 0));
-    }
-    c.center(Rect(586., y + 139., 43., 36.), "或", 13, SUB, false);
-    c.button(
-        Rect(980., y + 140., 92., 34.),
-        "修改阈值",
-        ("changeRule", 0),
-        4,
-    );
-    c.fill(Rect(308., y + 191., 762., 1.), LINE, 0.);
-    c.t(308., y + 204., 102., "续跑提示词", 14, INK, true);
-    c.t(
-        410.,
-        y + 204.,
-        466.,
-        if rule.multi {
-            "每条符合条件的原会话各发一次，已接手的会话跳过"
-        } else {
-            "仅在自动换号后，向因额度中断的原会话发送一次"
-        },
-        12,
-        SUB,
-        false,
-    );
-    if !rule.prompt.is_empty() {
-        c.action(
-            Rect(921., y + 201., 70., 31.),
-            "copy",
-            "复制",
-            ("copyRulePrompt", 0),
-            false,
-        );
-    }
-    c.action(
-        Rect(1000., y + 201., 70., 31.),
-        "pen",
-        "编辑",
-        ("editResumePrompt", 0),
-        false,
-    );
-    let r = Rect(308., y + 240., 762., 50.);
-    c.fill(r, if c.over(r) { LIGHT } else { BG }, 7.);
-    c.hit(r, ("editResumePrompt", 0));
-    if rule.prompt.trim().is_empty() {
-        c.t(
-            322.,
-            y + 252.,
-            732.,
-            "开启自动恢复前，请先填写续跑提示词",
-            13,
-            AMBER,
-            false,
-        );
-    } else {
-        let (h, _) = c
-            .wrapped_height(&rule.prompt, 732., 13, 2)
-            .unwrap_or((37., false));
-        c.wrap(
-            Rect(322., y + 265. - h / 2., 732., h),
-            &rule.prompt,
-            13,
-            INK,
-        );
-    }
-    if rule.multi {
-        let y = y + 321.;
-        c.panel(Rect(286., y, 806., 85.));
-        c.t(
-            308.,
-            y + 10.,
-            540.,
-            &format!(
-                "跨项目恢复   ·   最多同时 {} 条   ·   跟随工作台推荐",
-                codexdock_core::recovery::parallel(rule.parallel)
-            ),
-            15,
-            INK,
-            true,
-        );
-        let msg = format!(
-            "{}   ·   {}   ·   已排除 {} 个目录",
-            if rule.parallel == 1 {
-                "所有目录合计一次只运行 1 条"
-            } else if rule.serial_directory {
-                "同一工作目录一次只运行 1 条"
-            } else {
-                "同一工作目录可同时运行多条"
-            },
-            if rule.allow_interrupt {
-                "允许倒计时中断"
-            } else {
-                "等待运行中的任务结束"
-            },
-            rule.excluded_projects.len()
-        );
-        c.t(308., y + 44., 616., &msg, 13, SUB, false);
-        c.button(
-            Rect(947., y + 24., 123., 36.),
-            "修改恢复设置",
-            ("recoveryMode", 3),
-            4,
-        );
-        return y + 85.;
-    }
-    y + 307.
-}
-
 pub(super) fn operation_color(op: &Operation) -> u32 {
     if op.failure().is_some() {
         return RED;
@@ -349,34 +66,6 @@ pub(super) fn operation_color(op: &Operation) -> u32 {
         Some(p) if p.restored() => GREEN,
         _ => BLUE,
     }
-}
-
-fn activity_counts(p: Progress) -> Option<String> {
-    if p.restored() {
-        return None;
-    }
-    let counts = [
-        ("运行", p.running),
-        ("待交互", p.waiting),
-        ("排队", p.queued),
-        ("待确认", p.submitted + p.sending),
-        ("待核对", p.unknown),
-        ("异常", p.failed),
-        ("停止", p.stopped),
-        ("完成", p.done),
-    ];
-    if counts.iter().map(|(_, n)| n).sum::<usize>() <= 1 {
-        return None;
-    }
-    Some(
-        counts
-            .into_iter()
-            .filter(|(_, n)| *n > 0)
-            .take(3)
-            .map(|(label, n)| format!("{label} {n}"))
-            .collect::<Vec<_>>()
-            .join(" · "),
-    )
 }
 
 pub(super) fn readiness(
@@ -462,136 +151,6 @@ pub(super) fn readiness(
         return ("等待刷新额度", SUB);
     }
     ("监测中", GREEN)
-}
-
-fn instances(
-    c: &mut Canvas,
-    m: &Model,
-    ids: &[usize],
-    count: usize,
-    operations: &Operations,
-    tasks: &Tasks,
-    y: f32,
-) -> f32 {
-    let h = 82. + 48. * ids.len().max(1) as f32;
-    c.panel(Rect(286., y, 806., h));
-    c.t(308., y + 13., 166., "恢复状态", 16, INK, true);
-    c.right(
-        535.,
-        y + 13.,
-        535.,
-        if ids.iter().any(|&i| m.rule(i).batch(&m.units[i])) {
-            "按项目恢复原会话，续跑后继续监测。等待审批或输入时暂缓换号。"
-        } else {
-            "多会话恢复支持桌面版跨项目并行续跑，CLI 仅续跑一条。"
-        },
-        12,
-        SUB,
-        false,
-    );
-    if ids.is_empty() {
-        let note = if m.units.is_empty() {
-            "请先在工作台新建实例"
-        } else {
-            "当前没有实例跟随全局设置"
-        };
-        c.center(Rect(308., y + 46., 762., 62.), note, 13, SUB, false);
-        return y + h;
-    }
-    for (x, title) in [
-        (308., "实例 / 当前账号"),
-        (550., "5 小时剩余"),
-        (638., "周额度剩余"),
-        (728., "当前状态"),
-    ] {
-        c.t(x, y + 43., 155., title, 12, SUB, false);
-    }
-    for (j, &i) in ids.iter().enumerate() {
-        let yy = y + 73. + 48. * j as f32;
-        if yy + 48. < crate::frame::HEIGHT || yy > c.height {
-            continue;
-        }
-        let unit = &m.units[i];
-        let op = operations.get(&unit.profile.id);
-        let k = m.account(i);
-        let a = k.map(|k| &m.accounts[k]);
-        let rule = m.rule(i);
-        c.fill(Rect(308., yy, 762., 1.), LINE, 0.);
-        mark(c, 308., yy + 11., unit.number, 26.);
-        c.t(345., yy + 2., 195., &unit.profile.name, 13, INK, true);
-        let label = k
-            .map(|k| m.account_label(k))
-            .unwrap_or_else(|| "未绑定账号".into());
-        c.t(345., yy + 21., 195., &label, 12, SUB, false);
-        for (x, weekly, threshold) in [(550., false, rule.hourly), (638., true, rule.weekly)] {
-            let left = a
-                .filter(|a| a.active())
-                .and_then(|a| a.remaining(weekly))
-                .map(|w| w.0);
-            let s = left.map_or_else(
-                || "—".to_owned(),
-                |v| crate::diagnostics::recovery::Percent(Some(v)).to_string(),
-            );
-            let low = left.is_some_and(|n| n <= f64::from(threshold));
-            c.t(x, yy + 11., 88., &s, 14, if low { RED } else { INK }, true);
-        }
-        let (label, fg) = readiness(m, i, count, op, tasks);
-        let last = unit.last_recovery.as_ref().filter(|_| op.is_none());
-        let counts = op
-            .and_then(Operation::batch_progress)
-            .and_then(activity_counts);
-        let dy = if last.is_some() || counts.is_some() {
-            2.
-        } else {
-            11.
-        };
-        c.dot(732., yy + dy + 13., 3., fg);
-        c.t(743., yy + dy, 169., label, 12, fg, true);
-        if let Some(text) = counts {
-            c.t(743., yy + 21., 234., &text, 11, SUB, false);
-        } else if let Some(last) = last {
-            let color = if matches!(
-                last.result,
-                RecoveryResult::Failed | RecoveryResult::Unconfirmed
-            ) {
-                RED
-            } else {
-                SUB
-            };
-            c.t(
-                728.,
-                yy + 21.,
-                181.,
-                &format!("{} {}", date(Some(last.at)), last.result.label()),
-                11,
-                color,
-                false,
-            );
-        }
-        if k.is_some() && op.is_none() {
-            c.button(
-                Rect(911., yy + 7., 78., 34.),
-                if rule.batch(unit) {
-                    "检查全部"
-                } else {
-                    "检查会话"
-                },
-                ("checkSession", i),
-                4,
-            );
-        }
-        let (title, key) = if op.is_some() {
-            ("查看进度", "progress")
-        } else if k.is_none() {
-            ("绑定账号", "pick")
-        } else if rule.batch(unit) {
-            ("上次恢复", "batchLast")
-        } else {
-            ("切换账号", "pick")
-        };
-        c.button(Rect(992., yy + 7., 80., 34.), title, (key, i), 4);
-    }
-    y + h
 }
 
 pub(super) fn check_session(
@@ -890,6 +449,12 @@ pub(super) fn board(
     let rule = &m.global;
     let count = spare_count(m, rule, ops, tasks);
     c.heading(Rect(x, top + 13., 260., 35.), "会话恢复", 26, INK);
+    c.tile(
+        Rect(end - 286., top + 13., 36., 35.),
+        "refresh",
+        ("refresh", 0),
+        false,
+    );
     c.action(
         Rect(end - 242., top + 13., 116., 35.),
         "history",
@@ -1206,115 +771,6 @@ pub(super) fn board(
     y + 55.
 }
 
-pub(super) fn draw(
-    c: &mut Canvas,
-    m: &Model,
-    top: f32,
-    scope: Option<usize>,
-    operations: &Operations,
-    tasks: &Tasks,
-) -> f32 {
-    let rule = m.scoped_rule(scope);
-    let inherited: Vec<_> = (0..m.units.len())
-        .filter(|&i| m.units[i].custom.is_none())
-        .collect();
-    c.heading(
-        Rect(28., top + 13., 268., 35.),
-        if scope.is_some() {
-            "实例恢复规则"
-        } else {
-            "全局恢复规则"
-        },
-        26,
-        INK,
-    );
-    c.button(
-        Rect(293., top + 13., 128., 35.),
-        "返回会话恢复",
-        ("recoveryBoard", 0),
-        4,
-    );
-    c.action(
-        Rect(565., top + 13., 113., 35.),
-        "list",
-        "恢复日志",
-        ("recoveryLog", 0),
-        false,
-    );
-    let r = Rect(694., top + 13., 274., 35.);
-    c.hit(r, ("preferences", 1));
-    c.right(
-        r.0,
-        top + 17.,
-        r.2 - 26.,
-        &refresh_summary(m),
-        13,
-        if m.running_interval() == 0 {
-            AMBER
-        } else {
-            SUB
-        },
-        false,
-    );
-    c.glyph(
-        "settings",
-        950.,
-        top + 22.,
-        16.,
-        if c.over(r) { BLUE } else { SUB },
-    );
-    c.action(
-        Rect(982., top + 13., 110., 35.),
-        "refresh",
-        "刷新额度",
-        ("refresh", 0),
-        false,
-    );
-    let y = top + 72.;
-    let count = spare_count(m, rule, operations, tasks);
-    let left = scopes(c, m, y, scope, inherited.len());
-    let left = backups(c, count, left + 16.);
-    let right = settings(c, m, scope, y);
-    let ids = if scope.is_some() {
-        scope.as_slice()
-    } else {
-        &inherited
-    };
-    let right = instances(c, m, ids, count, operations, tasks, right + 16.);
-    left.max(right) + 18.
-}
-
-/// Keep the selected rule and queue bound to the detail page's own unit.
-pub(super) fn local(
-    c: &mut Canvas,
-    m: &Model,
-    y: f32,
-    i: usize,
-    ops: &Operations,
-    tasks: &Tasks,
-) -> f32 {
-    let count = spare_count(m, m.rule(i), ops, tasks);
-    c.panel(Rect(28., y, 242., 206.));
-    c.t(48., y + 14., 200., "实例恢复规则", 16, INK, true);
-    c.t(48., y + 52., 200., &m.units[i].profile.name, 14, SUB, false);
-    c.button(
-        Rect(48., y + 104., 198., 36.),
-        "本实例恢复日志",
-        ("recoveryLog", 0),
-        0,
-    );
-    c.button(
-        Rect(48., y + 150., 198., 36.),
-        "返回恢复进度",
-        ("detailTab", 2),
-        4,
-    );
-    let bottom = settings(c, m, Some(i), y);
-    instances(c, m, &[i], count, ops, tasks, bottom + 16.) + 18.
-}
-
-/// Only read an already available snapshot here. All controls that affect a batch
-/// go through the progress dialog, which validates the current batch and row.
 pub(super) fn local_progress(
     c: &mut Canvas,
     m: &Model,
@@ -1379,7 +835,13 @@ pub(super) fn local_progress(
         SUB,
         false,
     );
-    c.t(x + 90., y + 60., w - 260., &note, 13, SUB, false);
+    c.t(x + 90., y + 60., w - 358., &note, 13, SUB, false);
+    c.button(
+        Rect(end - 258., y + 38., 98., 35.),
+        "备用账号",
+        ("viewCandidates", 0),
+        4,
+    );
     c.action(
         Rect(end - 154., y + 38., 132., 35.),
         "settings",
@@ -1401,6 +863,24 @@ pub(super) fn local_progress(
         true,
     );
 
+    if batch.is_none() {
+        for (j, (label, key)) in [
+            ("恢复日志", ("recoveryLog", 0)),
+            ("上次恢复", ("batchLast", i)),
+            ("检查会话", ("checkSession", i)),
+            ("切换账号", ("pick", i)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c.button(
+                Rect(end - 372. + 94. * j as f32, y + 139., 90., 34.),
+                label,
+                key,
+                4,
+            );
+        }
+    }
     let top = y + 194.;
     let bottom = if let Some(v) = batch {
         let projects = v

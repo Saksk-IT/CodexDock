@@ -1007,7 +1007,7 @@ impl App {
                 | Popup::Recover(j) | Popup::CheckSession(j) | Popup::Proxy(Target::Unit(j))) if j == i)
                 || self.popup == Some(Popup::Inspector)
                     && self.inspector.unit.index(&self.data) == Some(i)
-                || self.popup == Some(Popup::BatchSettings)
+                || self.popup == Some(Popup::RuleEditor)
                 || self.popup == Some(Popup::Batch(i)) && self.batch_view.lock().unwrap().batch == 0
             {
                 defer(self, "正在查看或修改该实例，关闭弹窗后继续");

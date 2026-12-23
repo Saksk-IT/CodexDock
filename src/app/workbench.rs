@@ -168,7 +168,6 @@ pub struct Workbench {
     pub tour: Option<usize>,
     before_tour: Option<bool>,
     pub settings_tab: usize,
-    pub rules_open: bool,
     pub recovery_checked: bool,
     pub recent: Vec<Recent>,
     pub session_unit: Option<String>,

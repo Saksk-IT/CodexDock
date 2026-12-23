@@ -99,11 +99,18 @@ impl App {
             );
         }
         match key {
-            "advancedRule" => {
-                self.dismiss();
-                self.ui.rules_open = true;
-                self.scope = scope;
-                self.scroll = 0.;
+            "copyRulePrompt" => {
+                let rule = if draft.inherit {
+                    &self.data.global
+                } else {
+                    &draft.rule
+                };
+                crate::auth::copy(self.hwnd, &rule.prompt)?;
+                self.toast("已复制续跑提示词");
+            }
+            "includeAll" if draft.mode() == 4 => {
+                draft.rule.excluded_projects.clear();
+                draft.confirmed = false;
             }
             "draftMode" if k <= 4 && (k > 0 || scope.is_some()) => {
                 draft.inherit = k == 0;

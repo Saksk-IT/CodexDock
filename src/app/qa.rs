@@ -386,16 +386,24 @@ impl App {
                 self.click_visible(("openRule", 1));
                 self.draw().unwrap();
                 assert!(self.popup == Some(Popup::RuleEditor));
-                self.click_visible(("advancedRule", 0));
-                assert!(self.ui.rules_open && self.scope == Some(0));
+                self.click_visible(("back", 0));
+                assert!(self.ui.rule_edit.is_none() && self.scope == Some(0));
                 self.draw().unwrap();
-                assert!(self
-                    .canvas
-                    .hits
-                    .iter()
-                    .any(|(_, key)| *key == ("recoveryLog", 0)));
-                self.click_visible(("detailTab", 2));
-                assert!(!self.ui.rules_open);
+                for key in [
+                    "recoveryLog",
+                    "checkSession",
+                    "batchLast",
+                    "viewCandidates",
+                    "pick",
+                ] {
+                    assert!(
+                        self.canvas
+                            .hits
+                            .iter()
+                            .any(|(_, action)| *action == (key, 0)),
+                        "{key}"
+                    );
+                }
             }
             assert_eq!(
                 (self.page, self.scope, self.ui.tab),
@@ -650,10 +658,7 @@ impl App {
         self.draw().unwrap();
         self.click_visible(("openRule", 1));
         self.draw().unwrap();
-        self.click_visible(("advancedRule", 0));
-        self.draw().unwrap();
-        assert_eq!(self.scope, Some(0));
-        self.click_visible(("recoveryBoard", 0));
+        self.click_visible(("back", 0));
         self.draw().unwrap();
         assert!(
             self.ui.recovery_checked && self.scope.is_none() && has(self, ("checkAllSessions", 0))
@@ -661,28 +666,43 @@ impl App {
         self.click_visible(("openRule", 0));
         self.draw().unwrap();
         assert!(!has(self, ("draftMode", 0)));
-        self.click_visible(("advancedRule", 0));
-        self.draw().unwrap();
+        self.click_visible(("draftMode", 4));
         snapshot(self, "recovery-global-rules");
         for key in [
-            "recoveryMode",
-            "changeRule",
-            "editResumePrompt",
+            "draftLimit",
+            "draftPrompt",
             "copyRulePrompt",
-            "viewCandidates",
-            "recoveryLog",
-            "refresh",
+            "parallel",
+            "serial",
+            "interrupt",
+            "ruleConsent",
         ] {
             assert!(has(self, (key, 0)), "{key}");
         }
+        self.click_visible(("back", 0));
+        self.draw().unwrap();
+        for key in ["refresh", "recoveryLog", "viewCandidates"] {
+            assert!(has(self, (key, 0)), "{key}");
+        }
+        let save_mode = |app: &mut App, target, mode| {
+            app.act(("openRule", target));
+            app.draw().unwrap();
+            app.click_visible(("draftMode", mode));
+            app.draw().unwrap();
+            if has(app, ("ruleConsent", 0)) {
+                app.click_visible(("ruleConsent", 0));
+                app.draw().unwrap();
+            }
+            app.click_visible(("saveRule", 0));
+            assert!(app.popup.is_none());
+        };
         assert_eq!(self.data.available(0), [7, 8, 6, 3]);
         self.click_visible(("checkSession", 0));
         wait(self, |a| a.session_check.is_none());
         assert!(self.session_preview.is_none() && self.idle());
         snapshot(self, "automation-no-session");
         self.click_visible(("back", 0));
-        self.act(("recoveryMode", 2));
-        self.act(("submit", 0));
+        save_mode(self, 0, 3);
         self.notice.clear();
         let previous = self.data.units.clone();
         self.data.units[0].profile.last_pid = Some(12000);
@@ -744,14 +764,14 @@ impl App {
         snapshot(self, "recovery-log-scrolled");
         self.click_visible(("back", 0));
         assert!(self.recovery_log.is_empty());
-        self.act(("scope", 1));
-        self.act(("recoveryLog", 0));
+        self.detail(0, 2).unwrap();
+        self.draw().unwrap();
+        self.click_visible(("recoveryLog", 0));
         assert_eq!(self.recovery_log.len(), 1);
         assert!(self.recovery_log.iter().all(|e| e.unit == 1));
         self.dismiss();
-        self.act(("scope", 0));
-        self.draw().unwrap();
-        self.click_visible(("recoveryMode", 0));
+        self.go(2);
+        save_mode(self, 0, 1);
         assert!(!self.data.global.auto_resume && !self.data.global.quota_alert);
         self.act(("viewCandidates", 0));
         let contents = self.form.as_ref().unwrap().values().unwrap();
@@ -762,71 +782,72 @@ impl App {
             );
         }
         self.dismiss();
-        self.act(("scope", 1));
+        self.detail(0, 2).unwrap();
         self.draw().unwrap();
-        assert!(!has(self, ("inherit", 0)) && has(self, ("pick", 0)));
-        self.click_visible(("recoveryMode", 1));
+        assert!(has(self, ("pick", 0)));
+        save_mode(self, 1, 2);
         assert!(self.data.rule(0).quota_alert && !self.data.global.quota_alert);
-        self.act(("changeRule", 0));
+        self.act(("openRule", 1));
+        self.act(("draftMode", 3));
+        self.act(("draftLimit", 0));
         let mut values = self.form.as_ref().unwrap().values().unwrap();
         values[0] = "76".into();
-        values[1] = "66".into(); // Every fixture has exactly 66% weekly quota.
-        self.submit(("changeRule", 0), values).unwrap();
+        values[1] = "66".into();
+        self.submit(("draftLimit", 0), values).unwrap();
         self.dismiss();
-        self.act(("editResumePrompt", 0));
+        self.act(("draftPrompt", 0));
         assert!(self
-            .submit(("editResumePrompt", 0), vec![String::new()])
+            .submit(("draftPrompt", 0), vec![String::new()])
             .is_err());
-        self.submit(
-            ("editResumePrompt", 0),
-            vec!["继续检查上次的测试结果".into()],
-        )
-        .unwrap();
+        self.submit(("draftPrompt", 0), vec!["继续检查上次的测试结果".into()])
+            .unwrap();
         self.dismiss();
-        self.draw().unwrap();
-        self.click_visible(("recoveryMode", 2));
         assert!(!self.data.rule(0).auto_resume);
         snapshot(self, "automation-confirm");
-        self.act(("back", 0));
-        assert!(!self.data.rule(0).auto_resume);
-        self.act(("recoveryMode", 2));
-        self.act(("submit", 0));
+        assert!(!has(self, ("saveRule", 0)));
+        self.click_visible(("ruleConsent", 0));
+        self.draw().unwrap();
+        self.click_visible(("saveRule", 0));
         assert!(self.data.rule(0).auto_resume && !self.data.global.auto_resume);
         self.notice.clear();
         snapshot(self, "automation-instance");
-        assert!(has(self, ("inherit", 0)) && !has(self, ("pick", 1)));
+        assert!(has(self, ("openRule", 1)) && !has(self, ("pick", 1)));
         assert!(self.data.rule(0).hit(&self.data.accounts[0]));
         assert_eq!(self.data.global.hourly, 5);
         let saved = Store::open(&self.root).unwrap().read().unwrap();
         assert_eq!(saved.rule(0).prompt, "继续检查上次的测试结果");
         assert!(saved.rule(0).auto_resume && !saved.global.auto_resume);
         assert!(saved.available(0).is_empty() && !saved.available(1).is_empty());
-        assert!(!has(self, ("viewCandidates", 0)));
-        self.act(("scope", 0));
+        self.click_visible(("viewCandidates", 0));
+        assert_eq!(self.form.as_ref().unwrap().values().unwrap()[0], "");
+        self.dismiss();
+        self.detail(1, 2).unwrap();
         self.draw().unwrap();
         assert!(!has(self, ("pick", 0)) && has(self, ("pick", 1)));
-        self.act(("pick", 1));
+        self.click_visible(("pick", 1));
         assert!(matches!(self.popup, Some(Popup::Pick(1))));
         self.dismiss();
-        self.act(("scope", 1));
-        self.act(("inherit", 0));
-        self.act(("submit", 0));
+        self.detail(0, 2).unwrap();
+        save_mode(self, 1, 0);
         assert!(
             self.data.units[0].custom.is_none()
                 && !self.data.rule(0).quota_alert
                 && !self.data.rule(0).auto_resume
         );
         assert_eq!(self.data.rule(0).prompt, self.data.global.prompt);
-        self.act(("scope", 0));
+        self.go(2);
         let original = self.data.global.clone();
-        self.act(("recoveryMode", 3));
+        self.act(("openRule", 0));
+        self.act(("draftMode", 4));
         assert_eq!(self.data.global, original);
         snapshot(self, "multi-options");
         self.click_visible(("serial", 0));
         snapshot(self, "multi-options-serial");
         self.click_visible(("parallel", 0));
         self.draw().unwrap();
-        self.click_visible(("saveBatch", 0));
+        self.click_visible(("ruleConsent", 0));
+        self.draw().unwrap();
+        self.click_visible(("saveRule", 0));
         assert_eq!(self.data.global.parallel, 4);
         assert!(
             self.data.global.serial_directory

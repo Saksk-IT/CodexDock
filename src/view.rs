@@ -48,18 +48,6 @@ impl Verification {
     }
 }
 
-fn refresh_summary(m: &Model) -> String {
-    let label = |seconds| match seconds {
-        0 => "手动".to_owned(),
-        n => format!("{n} 秒"),
-    };
-    format!(
-        "账号池 {}  ·  运行中 {}",
-        label(m.refresh),
-        label(m.running_interval())
-    )
-}
-
 fn retry_countdown(a: &Account, t: i64) -> String {
     let Some(retry) = a.retry.filter(|r| r.at > t) else {
         return "账号空闲后自动重试".into();
@@ -937,9 +925,7 @@ impl App {
             ),
             5 => activity::usage(c, m, &self.ui, top, self.week),
             SETTINGS => workspace::settings(c, m, &self.ui, top, &self.desktop, &self.updater),
-            2 if !self.ui.rules_open && self.scope.is_none() => {
-                automation::board(c, m, top, &self.ui, &self.operations, &self.tasks)
-            }
+            2 => automation::board(c, m, top, &self.ui, &self.operations, &self.tasks),
             6 => proxy_view::draw(c, m, top, &self.proxy_ui, workspace::body(c, &self.ui, top)),
             1 => library::draw(
                 c,
@@ -957,7 +943,6 @@ impl App {
                 },
             ),
             _ => c.in_panel(left, width, |c| match self.page {
-                2 => automation::draw(c, m, top, self.scope, &self.operations, &self.tasks),
                 3 => activity::wake(c, m, top, &visible, &self.selected),
                 4 => activity::tests(
                     c,
@@ -1166,15 +1151,6 @@ impl App {
                     self.page == 0 && self.ui.list,
                 ),
                 Popup::DesktopUpdates => workspace::desktop_updates(c, m, &self.desktop),
-                Popup::BatchSettings => {
-                    self.sheet_end = automation::batch_settings(
-                        c,
-                        m,
-                        &self.batch_rule,
-                        self.scope,
-                        &mut self.sheet,
-                    );
-                }
                 Popup::Batch(i) => {
                     self.sheet_end = automation::batch_dialog(
                         c,

@@ -598,7 +598,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             (SETTINGS, "settings"),
             (DETAIL, "unit0"),
             (DETAIL, "unit0_recent"),
-            (DETAIL, "unit0_recovery"),
+            (DETAIL, "unit0_recovery_empty"),
             (DETAIL, "unit0_proxy"),
         ] {
             if !suffix.is_empty()
@@ -611,7 +611,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.ui.list = name == "list";
             a.ui.tab = match name {
                 "unit0_recent" => 1,
-                "unit0_recovery" => 2,
+                "unit0_recovery_empty" => 2,
                 "unit0_proxy" => 3,
                 _ => 0,
             };
@@ -952,6 +952,14 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.scope = detail.then_some(0);
             a.page = if detail { DETAIL } else { 2 };
             a.ui.tab = 2;
+            if detail {
+                shot(a, "unit0_recovery");
+                a.ui.collapsed = true;
+                shot(a, "rail_unit0_recovery");
+                a.ui.collapsed = false;
+            } else {
+                shot(a, "recover");
+            }
             let prefix = if detail { "unit0_" } else { "" };
             tap(a, ("liveLog", 0));
             shot(a, &format!("{prefix}log"));

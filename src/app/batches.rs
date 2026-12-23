@@ -43,21 +43,6 @@ impl App {
         view.observe(rows)
     }
 
-    pub(super) fn batch_settings(&mut self, key: &str, k: usize) -> Result<()> {
-        let r = &mut self.batch_rule;
-        match key {
-            "parallel" | "serial" | "interrupt" => edit_batch_option(r, key, k),
-            "includeAll" => r.excluded_projects.clear(),
-            "saveBatch" => {
-                let rule = r.clone();
-                self.save_recovery_rule(self.scope, rule)?;
-                self.dismiss();
-                self.toast("已保存，自动换号将使用工作台推荐的可用账号");
-            }
-            _ => {}
-        }
-        Ok(())
-    }
     pub(super) fn load_logs(&mut self) -> Result<()> {
         let scope = self
             .log_filter
