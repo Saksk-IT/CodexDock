@@ -521,8 +521,18 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 shot(a, &format!("acct{i}_refresh"));
                 a.dismiss();
             }
-            a.act(("more", i));
+            a.draw_theme(false).unwrap();
+            a.click_visible(("more", i));
             shot(a, &format!("acct{i}_more"));
+            let row = a
+                .canvas
+                .hits
+                .iter()
+                .find(|(_, k)| *k == ("profileSheet", i))
+                .unwrap()
+                .0;
+            assert!(row.0 + row.2 <= 1280. && row.1 >= 44. && row.1 + 6. * 37. <= 800.);
+            eprintln!("account {i} menu {:.0} {:.0}", row.0 - 5., row.1 - 7.);
             a.dismiss();
             a.act(("accountProxy", i));
             shot(a, &format!("acct{i}_proxy"));
@@ -581,6 +591,23 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
     a.ui.collapsed = false;
     a.scope = None;
     a.page = 0;
+    if !suffix.is_empty() {
+        a.draw_theme(false).unwrap();
+        a.click_visible(("options", 2));
+        shot(a, "menu2");
+        let c = &a.canvas;
+        for (rect, key) in &c.hits {
+            if matches!(key.0, "unitCli" | "archiveUnit") {
+                assert!(
+                    rect.0 >= -c.left
+                        && rect.0 + rect.2 <= 1120. + c.left
+                        && rect.1 >= 40.
+                        && rect.1 + rect.3 <= c.height
+                );
+            }
+        }
+        a.dismiss();
+    }
     if suffix.is_empty() {
         for (page, key, pop) in [
             (0, "menu0", Popup::UnitMenu(0)),
@@ -595,8 +622,35 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.ui.tab = 0;
             a.scope = (page == DETAIL).then_some(0);
             a.picked = None;
-            a.popup = Some(pop);
+            if let Popup::UnitMenu(i) = pop {
+                a.draw_theme(false).unwrap();
+                a.click_visible((
+                    if page == DETAIL {
+                        "unitMenu"
+                    } else {
+                        "options"
+                    },
+                    i,
+                ));
+                assert!(a.popup == Some(pop));
+            } else {
+                a.popup = Some(pop);
+            }
             shot(a, key);
+            if key == "menu2" {
+                let r = a
+                    .canvas
+                    .hits
+                    .iter()
+                    .find(|(_, k)| *k == ("unitSheet", 2))
+                    .unwrap()
+                    .0;
+                eprintln!("menu2 {:.0} {:.0}", r.0 - 5., r.1 - 44.);
+                a.canvas.mouse = (r.0 + 25., r.1 + 15.);
+                shot(a, "menu2-hover");
+                assert_eq!(a.canvas.which(220., 230.), Some(("back", 0)));
+                a.canvas.mouse = (-1., -1.);
+            }
             a.dismiss();
         }
         a.scope = None;
@@ -1359,6 +1413,8 @@ fn review_desktop_window() {
             let _ = UpdateWindow(hwnd);
         };
         let press = |key| {
+            let _ = InvalidateRect(hwnd, None, false);
+            let _ = UpdateWindow(hwnd);
             let lp = APP.with(|cell| {
                 let a = cell.borrow();
                 let c = &a.as_ref().unwrap().canvas;
@@ -1410,6 +1466,11 @@ fn review_desktop_window() {
         let _ = InvalidateRect(hwnd, None, false);
         pump();
         capture(hwnd, "window-home");
+        press(("options", 2));
+        capture(hwnd, "window-menu2");
+        press(("unitSheet", 2));
+        capture(hwnd, "window-detail2Edit");
+        press(("back", 0));
         press(("maximize", 0));
         assert!(IsZoomed(hwnd).as_bool());
         capture(hwnd, "window-max");
@@ -1583,10 +1644,10 @@ fn review_desktop_window() {
             )
             .unwrap();
         }
-        press(("readResult", 0));
+        press(("readResult", 1));
         capture(hwnd, "window-source0");
         press(("back", 0));
-        press(("readResult", 1));
+        press(("readResult", 2));
         capture(hwnd, "window-source");
         press(("back", 0));
         press(("back", 0));

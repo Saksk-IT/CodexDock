@@ -79,6 +79,14 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector) {
                     key,
                 );
             }
+            if !new {
+                c.button(
+                    Rect(x + 432., y + 390., 113., 36.),
+                    "实例维护",
+                    ("unitTools", 0),
+                    4,
+                );
+            }
             check(
                 c,
                 x,

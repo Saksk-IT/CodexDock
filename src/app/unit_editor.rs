@@ -185,6 +185,11 @@ impl App {
                 )?);
             }
             (UnitEdit | UnitClient, "unitMode") => d.unit.cli = !d.unit.cli,
+            (UnitEdit, "unitTools") => {
+                let i = d.unit.index(&self.data).context("实例已变化")?;
+                self.dismiss();
+                return self.handle(("unitTools", i));
+            }
             (UnitEdit, "unitOption") => {
                 if d.unit.id.is_some() {
                     d.unit.pin = !d.unit.pin

@@ -1207,12 +1207,23 @@ impl App {
         workspace::chrome(c, m, self.page, self.scope, &self.ui, &self.tasks);
         let anchor = self.popup.and_then(|popup| {
             let key = match popup {
-                Popup::More(k) => ("more", k),
+                Popup::More(k) | Popup::AccountTools(k) => ("more", k),
+                Popup::UnitMenu(i) => (
+                    if self.page == DETAIL {
+                        "unitMenu"
+                    } else {
+                        "options"
+                    },
+                    i,
+                ),
                 Popup::TaskMenu => ("taskMenu", 0),
                 Popup::UsageFilter => ("usageFilter", 0),
                 _ => return None,
             };
-            c.hits.iter().find_map(|(r, a)| (*a == key).then_some(*r))
+            c.hits
+                .iter()
+                .filter_map(|(r, a)| (*a == key).then_some(*r))
+                .min_by_key(|r| r.2 as i32)
         });
         if modal {
             c.hits.retain(|(_, action)| {
@@ -1225,6 +1236,7 @@ impl App {
                         | Popup::TaskKinds
                         | Popup::SessionUnits(_)
                         | Popup::More(_)
+                        | Popup::AccountTools(_)
                         | Popup::TaskMenu
                         | Popup::UsageFilter
                 )
@@ -1318,7 +1330,14 @@ impl App {
                         activity::compose(c, m, &visible, d);
                     }
                 }
-                Popup::UnitMenu(i) => workspace::unit_menu(c, m, i, &self.ui),
+                Popup::UnitMenu(i) => workspace::unit_menu(
+                    c,
+                    m,
+                    i,
+                    anchor,
+                    self.page == DETAIL,
+                    self.page == 0 && self.ui.list,
+                ),
                 Popup::DesktopUpdates => workspace::desktop_updates(c, m, &self.desktop),
                 Popup::BatchSettings => {
                     self.sheet_end = automation::batch_settings(
@@ -1558,7 +1577,7 @@ impl App {
                     }
                     c.pop();
                 }
-                Popup::More(k) => {
+                popup @ (Popup::More(k) | Popup::AccountTools(k)) => {
                     let a = &m.accounts[k];
                     let auth = if self.tasks.contains(Kind::Login, &a.id) {
                         "返回授权窗口"
@@ -1572,37 +1591,46 @@ impl App {
                     } else {
                         "标记降智"
                     };
-                    workspace::drop_menu(
-                        c,
-                        anchor,
-                        &[
-                            ("user", "账号资料", ("profileSheet", k)),
-                            ("globe", "账号代理", ("accountProxy", k)),
-                            (
-                                "key",
-                                auth,
+                    if matches!(popup, Popup::AccountTools(_)) {
+                        workspace::drop_menu(
+                            c,
+                            anchor,
+                            &[
+                                ("refresh", "刷新验证", ("refreshOne", k)),
+                                ("tag", mark, ("flag", k)),
+                                ("ticket", "重置卡详情", ("credit", k)),
+                                ("bin", "删除账号", ("removeOne", k)),
+                            ],
+                        );
+                    } else {
+                        workspace::drop_menu(
+                            c,
+                            anchor,
+                            &[
+                                ("pen", "账号资料", ("profileSheet", k)),
+                                ("globe", "账号代理", ("accountProxy", k)),
                                 (
-                                    if self.authorizations.contains_key(&a.id) {
-                                        "login"
-                                    } else {
-                                        "authSheet"
-                                    },
-                                    k,
+                                    "key",
+                                    auth,
+                                    (
+                                        if self.authorizations.contains_key(&a.id) {
+                                            "login"
+                                        } else {
+                                            "authSheet"
+                                        },
+                                        k,
+                                    ),
                                 ),
-                            ),
-                            (
-                                "history",
-                                "查看任务记录",
-                                ("nav", crate::app::workbench::TASKS),
-                            ),
-                            ("lab", "测智", ("accountTest", k)),
-                            ("alarm", "提前唤醒", ("accountWake", k)),
-                            ("refresh", "刷新验证", ("refreshOne", k)),
-                            ("tag", mark, ("flag", k)),
-                            ("ticket", "重置卡详情", ("credit", k)),
-                            ("bin", "删除账号", ("removeOne", k)),
-                        ],
-                    )
+                                (
+                                    "history",
+                                    "查看任务记录",
+                                    ("nav", crate::app::workbench::TASKS),
+                                ),
+                                ("lab", "测智", ("accountTest", k)),
+                                ("alarm", "提前唤醒", ("accountWake", k)),
+                            ],
+                        )
+                    }
                 }
                 picker @ (Popup::Pick(_) | Popup::PickDetails(_)) => {
                     self.sheet_end = switcher(

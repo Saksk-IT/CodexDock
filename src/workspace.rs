@@ -2938,54 +2938,83 @@ pub(super) fn settings(
 
 // Anchor to the actual hit rectangle after scrolling, folding or changing views.
 pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &str, Action)]) {
-    let width = 188.;
-    let height = rows.len() as f32 * 36. + 14.;
+    let width = 184.;
+    let height = rows.len() as f32 * 37. + 14.;
     let Rect(ax, ay, aw, ah) = anchor.unwrap_or(Rect(WIDTH + c.left - 48., 64., 16., 22.));
-    let x = (ax + aw - width).clamp(8. - c.left, WIDTH + c.left - width - 8.);
-    let below = ay + ah + 6.;
-    let y = (if below + height + 10. <= c.height {
+    let (inset, gap) = match rows.first().map(|x| x.2 .0) {
+        Some("unitCli") if ay > 100. => (4., 4.),
+        Some("profileSheet") => (1., if ah <= 28. { 17. } else { 6. }),
+        _ => (0., 5.),
+    };
+    let x = (ax + aw + inset - width).clamp(8. - c.left, WIDTH + c.left - width - 8.);
+    let below = ay + ah + gap;
+    let above = ay - height - gap;
+    let y = if below + height <= c.height - 8. {
         below
+    } else if above >= 44. {
+        above
     } else {
-        ay - height - 6.
-    })
-    .clamp(44., (c.height - height - 8.).max(44.));
+        below.clamp(44., (c.height - height - 8.).max(44.))
+    };
     c.hit(
-        Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
+        Rect(
+            -c.left,
+            crate::frame::HEIGHT,
+            WIDTH + 2. * c.left,
+            c.height - crate::frame::HEIGHT,
+        ),
         ("back", 0),
     );
-    for i in (1..=5).rev() {
-        let pad = i as f32 * 1.7;
+    for i in (1..=7).rev() {
+        let pad = i as f32 * 0.96;
         c.fade_round(
-            Rect(x - pad, y - pad + 3., width + pad * 2., height + pad * 2.),
-            0x09142d,
-            12.,
-            0.025,
+            Rect(x - pad, y - pad + 4., width + pad * 2., height + pad * 2.),
+            0x14245b,
+            11. + pad * 0.5,
+            0.019,
         );
     }
-    c.panel(Rect(x, y, width, height));
-    for (i, &(icon, label, action)) in rows.iter().enumerate() {
-        let y = y + 7. + i as f32 * 36.;
-        let r = Rect(x + 6., y, width - 12., 36.);
-        c.hit(r, action);
-        if c.over(r) {
+    let panel = Rect(x, y, width, height);
+    c.fill(panel, PAPER, 11.);
+    c.outline(panel, LINE, 11.);
+    for (j, &(icon, label, action)) in rows.iter().enumerate() {
+        let top = y + 7. + j as f32 * 37.;
+        let hit = Rect(x + 5., top, width - 10., 37.);
+        c.hit(hit, action);
+        let warning = matches!(action.0, "removeOne" | "archiveUnit" | "stop");
+        if c.over(hit) {
+            let r = Rect(x + 5., top + 2., width - 10., 33.);
             c.fill(
                 r,
                 if c.pressed == Some(action) {
                     LINE
+                } else if warning {
+                    0xffeeee
                 } else {
                     LIGHT
                 },
-                6.,
-            )
+                16.5,
+            );
+            c.outline(r, if warning { 0xff99a0 } else { 0x89adff }, 16.5);
+            c.outline(
+                Rect(r.0 + 1., r.1 + 1., r.2 - 2., r.3 - 2.),
+                if warning { 0xffabb3 } else { 0x89adff },
+                15.5,
+            );
         }
-        let warning = action.0 == "removeOne";
         if !icon.is_empty() {
-            c.glyph(icon, x + 17., y + 10., 16., if warning { RED } else { SUB });
+            c.glyph(
+                icon,
+                x + 17.,
+                top + 11.,
+                15.,
+                if warning { RED } else { 0x40536f },
+            );
         }
         c.t(
-            x + 44.,
-            y + 5.,
-            width - 52.,
+            x + 45.,
+            top + 6.,
+            width - 51.,
             label,
             14,
             if warning { RED } else { INK },
@@ -3044,45 +3073,49 @@ pub(super) fn scan(c: &mut Canvas, m: &Model, ui: &Workbench) {
     }
 }
 
-pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {
+pub(super) fn unit_menu(
+    c: &mut Canvas,
+    m: &Model,
+    i: usize,
+    anchor: Option<Rect>,
+    detail: bool,
+    list: bool,
+) {
     let u = &m.units[i];
-    let rect = body(c, ui, 0.);
-    let x = rect.0 + rect.2 - 206.;
     let mut rows = vec![
-        ("user", "查看账号与额度", "detail"),
-        ("reply", "最近会话", "detailRecent"),
-        ("terminal", "启动 CLI", "unitCli"),
-        ("pen", "编辑实例", "unitSheet"),
-        ("globe", "设置代理", "detailProxy"),
-        ("history", "会话恢复", "rule"),
+        ("terminal", "启动 CLI", ("unitCli", i)),
+        ("pen", "编辑实例", ("unitSheet", i)),
+        (
+            "globe",
+            "设置代理",
+            (if detail { "detailProxy" } else { "proxy" }, i),
+        ),
+        ("history", "会话恢复", ("rule", i)),
     ];
+    if list {
+        rows.insert(
+            0,
+            (
+                "swap",
+                if u.bound().is_some() {
+                    "切换账号"
+                } else {
+                    "选择账号"
+                },
+                ("pick", i),
+            ),
+        );
+    }
     if u.profile.last_pid.is_some() {
-        rows.extend([
-            ("refresh", "重启实例", "restart"),
-            ("stop", "退出实例", "stop"),
-        ]);
+        rows.push(("refresh", "重启实例", ("restart", i)));
+        rows.push(("stop", "退出实例", ("stop", i)));
     } else {
-        rows.push(("folder", "归档实例", "archiveUnit"));
-    }
-    rows.push(("more", "更多操作", "options"));
-    c.hit(
-        Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
-        ("back", 0),
-    );
-    let h = rows.len() as f32 * 37. + 14.;
-    c.fade_round(Rect(x - 3., 93., 212., h + 9.), INK, 12., 0.1);
-    c.panel(Rect(x, 94., 206., h));
-    for (j, (icon, name, key)) in rows.iter().enumerate() {
-        let y = 101. + j as f32 * 37.;
-        let r = Rect(x + 6., y, 194., 37.);
-        c.hit(r, (key, i));
-        if c.over(r) {
-            c.fill(r, LIGHT, 6.);
+        if u.bound().is_some() {
+            rows.push(("unbound", "解除绑定", ("release", i)));
         }
-        let ink = if *key == "stop" { RED } else { INK };
-        c.glyph(icon, x + 19., y + 11., 15., ink);
-        c.t(x + 47., y + 5., 140., name, 14, ink, true);
+        rows.push(("archive", "归档实例", ("archiveUnit", i)));
     }
+    drop_menu(c, anchor, &rows);
 }
 
 // Draw only detached examples. The real model, task queue, session reader and

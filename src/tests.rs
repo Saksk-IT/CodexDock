@@ -762,7 +762,7 @@ fn native_window_and_controls() {
         a.click_visible(("release", 0));
         snapshot(&mut a, "instance-release");
         a.act(("back", 0));
-        a.act(("options", 0));
+        a.act(("unitTools", 0));
         a.draw().unwrap();
         a.click_visible(("forceRestart", 0));
         snapshot(&mut a, "instance-force-restart");
@@ -970,7 +970,7 @@ fn native_window_and_controls() {
         a.act(("nav", 0));
         let old_home = a.data.accounts[1].home(&t.0);
         std::fs::create_dir_all(old_home.join("desktop")).unwrap();
-        a.act(("options", 0));
+        a.act(("unitTools", 0));
         a.draw().unwrap();
         assert!(a.canvas.hits.iter().any(|(_, k)| *k == ("recover", 0)));
         a.act(("recover", 0));

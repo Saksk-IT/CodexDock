@@ -218,6 +218,14 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                 4,
             );
             c.glyph("lock", x + 9., y + 395., 16., BLUE);
+            if !add {
+                c.button(
+                    Rect(x + 195., y + 385., 128., 35.),
+                    "账号管理",
+                    ("accountTools", 0),
+                    4,
+                );
+            }
             c.button(
                 Rect(x + 415., y + 385., 128., 35.),
                 "有效期与备注",

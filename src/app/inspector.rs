@@ -238,6 +238,11 @@ impl App {
         use Page::*;
         let d = &mut self.inspector;
         match (d.page, key) {
+            (Profile, "accountTools") => {
+                let j = d.current(&self.data)?;
+                self.dismiss();
+                self.popup = Some(Popup::AccountTools(j));
+            }
             (Profile | Batch, "profileField") => {
                 let labels = [
                     "登录邮箱",

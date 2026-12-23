@@ -118,6 +118,7 @@ pub enum Popup {
     Pick(usize),
     PickDetails(usize),
     More(usize),
+    AccountTools(usize),
     Tasks(Kind),
     TestHistory,
     TestResults(usize),
@@ -1713,11 +1714,12 @@ impl App {
                     .find(|(kind, _, _)| *kind as usize == k)
                     .map(|(kind, _, _)| Popup::Tasks(kind));
             }
+            "unitTools"=>{ self.check_unit(k)?; self.popup=Some(Popup::Options(k)); }
             "options" => {
                 if self.check_unit(k).is_err() {
                     self.show_progress(k)?;
                 } else {
-                    self.popup = Some(Popup::Options(k));
+                    self.popup = Some(Popup::UnitMenu(k));
                 }
             }
             "proxy" => self.open_proxy(Target::Unit(k)),
