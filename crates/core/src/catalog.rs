@@ -183,6 +183,17 @@ impl Scope {
     }
 }
 
+/// Match exact catalogue labels. An empty selection leaves that dimension open.
+pub fn matches_labels(
+    group: &str,
+    tags: &[String],
+    selected_group: &str,
+    selected_tag: &str,
+) -> bool {
+    (selected_group.is_empty() || selected_group == group)
+        && (selected_tag.is_empty() || tags.iter().any(|tag| tag == selected_tag))
+}
+
 pub fn matches_quality(flagged: bool, filter: Option<bool>) -> bool {
     filter.is_none_or(|wanted| wanted == flagged)
 }

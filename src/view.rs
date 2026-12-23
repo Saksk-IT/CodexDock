@@ -1089,6 +1089,11 @@ impl App {
                     ],
                 ),
                 Popup::SessionScan => workspace::scan(c, m, &self.ui),
+                Popup::LibraryFilters => {
+                    if let Some(draft) = &self.ui.library_filters {
+                        library::filters(c, draft)
+                    }
+                }
                 Popup::NewTask => menu(
                     c,
                     "新建任务",

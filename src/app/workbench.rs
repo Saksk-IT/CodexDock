@@ -67,8 +67,57 @@ pub(super) struct TerminalLaunch {
     pub count: usize,
 }
 
+pub struct FilterDraft {
+    pub choices: [Vec<String>; 3],
+    pub selected: [usize; 3],
+    pub menu: Option<(usize, usize)>,
+    pub order: ResetOrder,
+}
+
+impl FilterDraft {
+    pub fn new(m: &Model, filter: &LibraryFilter, order: ResetOrder) -> Self {
+        let mut choices = [
+            vec![String::new()],
+            vec![String::new()],
+            vec!["不限".into(), "降智".into(), "非降智".into()],
+        ];
+        for a in &m.accounts {
+            choices[0].push(a.contact.group.clone());
+            choices[1].extend(
+                a.contact
+                    .tags
+                    .iter()
+                    .filter(|t| t.as_str() != "降智")
+                    .cloned(),
+            );
+        }
+        let mut selected = [
+            0,
+            0,
+            match filter.low_quality {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+        ];
+        for (n, active) in [&filter.group_name, &filter.tag].into_iter().enumerate() {
+            choices[n].push(active.clone());
+            choices[n].sort();
+            choices[n].dedup();
+            selected[n] = choices[n].binary_search(active).unwrap_or_default();
+        }
+        Self {
+            choices,
+            selected,
+            menu: None,
+            order,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Workbench {
+    pub library_filters: Option<FilterDraft>,
     pub collapsed: bool,
     pub exit_on_close: bool,
     pub(super) terminal: Option<TerminalLaunch>,
@@ -202,6 +251,64 @@ impl Workbench {
 }
 
 impl App {
+    pub(super) fn edit_filters(&mut self, key: &str, k: usize) -> Result<()> {
+        ensure!(self.page == 1, "请返回账号库");
+        let draft = self
+            .ui
+            .library_filters
+            .as_mut()
+            .context("请重新打开筛选窗口")?;
+        match key {
+            "labelMenu" if k < draft.choices.len() => {
+                draft.menu = Some((k, draft.selected[k] / 5 * 5))
+            }
+            "labelPage" => {
+                if let Some((i, _)) = draft.menu {
+                    ensure!(k < draft.choices[i].len(), "筛选项已变化");
+                    draft.menu = Some((i, k));
+                }
+            }
+            "closeLabels" => draft.menu = None,
+            "labelChoice" => {
+                if let Some((i, _)) = draft.menu.take() {
+                    ensure!(k < draft.choices[i].len(), "筛选项已变化");
+                    draft.selected[i] = k;
+                }
+            }
+            "draftOrder" => {
+                draft.order = match k {
+                    0 => ResetOrder::Shortest,
+                    1 => ResetOrder::Longest,
+                    _ => ResetOrder::Original,
+                }
+            }
+            "resetDraft" => {
+                draft.selected = [0; 3];
+                draft.order = ResetOrder::Original;
+                draft.menu = None;
+            }
+            "applyFilters" => {
+                self.filter
+                    .group_name
+                    .clone_from(&draft.choices[0][draft.selected[0]]);
+                self.filter
+                    .tag
+                    .clone_from(&draft.choices[1][draft.selected[1]]);
+                self.filter.low_quality = match draft.selected[2] {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
+                self.reset_order = draft.order;
+                self.selected.clear();
+                self.scroll = 0.;
+                self.dismiss();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn remember(&self, key: &str, enabled: bool) -> Result<()> {
         let path = self.root.join(key);
         if enabled {

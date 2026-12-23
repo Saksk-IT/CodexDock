@@ -290,6 +290,47 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, name);
         }
         a.act(("clearFilters", 0));
+        let old_group =
+            std::mem::replace(&mut a.data.accounts[1].contact.group, "01-测试分组".into());
+        let old_tags = std::mem::replace(
+            &mut a.data.accounts[1].contact.tags,
+            (0..9).map(|i| format!("01-样本{i}")).collect(),
+        );
+        a.selected.insert(1);
+        let click_filter = |a: &mut App, key| {
+            a.draw().unwrap();
+            a.click_visible(key);
+        };
+        click_filter(a, ("libraryFilters", 0));
+        shot(a, "filters");
+        click_filter(a, ("labelMenu", 2));
+        click_filter(a, ("labelChoice", 1));
+        a.act(("back", 0));
+        assert!(
+            a.selected.contains(&1)
+                && a.filter.low_quality.is_none()
+                && a.ui.library_filters.is_none()
+        );
+        click_filter(a, ("libraryFilters", 0));
+        click_filter(a, ("labelMenu", 1));
+        click_filter(a, ("labelPage", 5));
+        click_filter(a, ("labelChoice", 6));
+        click_filter(a, ("labelMenu", 0));
+        click_filter(a, ("labelChoice", 1));
+        click_filter(a, ("draftOrder", 0));
+        click_filter(a, ("applyFilters", 0));
+        assert!(a.selected.is_empty() && a.reset_order == crate::app::ResetOrder::Shortest);
+        assert_eq!(a.filter.tag, "01-样本5");
+        assert_eq!(a.filter.group_name, "01-测试分组");
+        assert_eq!(a.visible_accounts(), [1]);
+        click_filter(a, ("libraryFilters", 0));
+        click_filter(a, ("resetDraft", 0));
+        click_filter(a, ("applyFilters", 0));
+        assert!(
+            a.visible_accounts().len() == 8 && a.reset_order == crate::app::ResetOrder::Original
+        );
+        a.data.accounts[1].contact.group = old_group;
+        a.data.accounts[1].contact.tags = old_tags;
         for i in 0..8 {
             a.act(("more", i));
             shot(a, &format!("acct{i}_more"));
@@ -389,6 +430,23 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 shot(a, &format!("unit{i}_auto"));
                 a.ui.rules_open = false;
             }
+            a.page = 2;
+            a.ui.rules_open = true;
+            let previous = a.data.units[i].custom.clone();
+            for mode in 0..5 {
+                let mut rule = a.data.global.clone();
+                rule.auto_resume = mode >= 3;
+                rule.multi = mode == 4;
+                rule.quota_alert = mode == 2;
+                a.data.units[i].custom = (mode != 0).then_some(rule);
+                shot(a, &format!("unit{i}_rule{mode}"));
+            }
+            a.act(("recoveryMode", 3));
+            assert!(a.popup == Some(Popup::BatchSettings));
+            shot(a, &format!("unit{i}_rule4yes"));
+            a.dismiss();
+            a.data.units[i].custom = previous;
+            a.ui.rules_open = false;
             a.page = DETAIL;
             if i != 0 {
                 for (tab, suffix) in [(0, ""), (1, "_recent"), (2, "_recovery"), (3, "_proxy")] {

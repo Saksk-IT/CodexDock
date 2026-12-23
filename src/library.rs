@@ -920,6 +920,122 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
     y + height + 3.
 }
 
+pub(super) fn filters(c: &mut Canvas, d: &crate::app::workbench::FilterDraft) {
+    let (x, y) = box_head(c, 600., 590., "筛选与排序");
+    let left = x + 152.;
+    let label = |i: usize, j: usize| -> &str {
+        match (i, j) {
+            (0, 0) => "全部分组",
+            (1, 0) => "全部标签",
+            _ => &d.choices[i][j],
+        }
+    };
+    for (i, title) in ["分组", "标签", "账号标记", "排序依据"]
+        .into_iter()
+        .enumerate()
+    {
+        let top = y + 98. + i as f32 * 64.;
+        c.t(x + 28., top + 5., 112., title, 14, INK, false);
+        let field = Rect(left, top, 420., 37.);
+        let interactive = i < d.choices.len();
+        let active = interactive && (c.over(field) || d.menu.is_some_and(|(row, _)| row == i));
+        c.outline(field, if active { TAB } else { LINE }, 8.);
+        let text = if interactive {
+            c.hit(field, ("labelMenu", i));
+            c.center(Rect(left + 384., top, 35., 34.), "⌄", 15, SUB, false);
+            label(i, d.selected[i])
+        } else {
+            "5 小时额度重置时间"
+        };
+        c.t(left + 12., top + 5., 365., text, 13, INK, false);
+    }
+    selector(
+        c,
+        left,
+        y + 353.,
+        "draftOrder",
+        match d.order {
+            ResetOrder::Shortest => 0,
+            ResetOrder::Longest => 1,
+            ResetOrder::Original => 2,
+        },
+        [("最短优先", 138.), ("最长优先", 138.), ("默认顺序", 138.)],
+    );
+    c.t(
+        x + 28.,
+        y + 442.,
+        545.,
+        "切换筛选将清空勾选。全选仅包含筛选后可见的账号。",
+        13,
+        SUB,
+        false,
+    );
+    c.fill(Rect(x + 1., y + 522., 598., 1.), LINE, 0.);
+    c.button(
+        Rect(x + 20., y + 538., 88., 36.),
+        "重置",
+        ("resetDraft", 0),
+        4,
+    );
+    c.button(Rect(x + 365., y + 538., 76., 36.), "取消", ("back", 0), 0);
+    c.button(
+        Rect(x + 451., y + 538., 125., 36.),
+        "应用筛选",
+        ("applyFilters", 0),
+        1,
+    );
+    if let Some((i, start)) = d.menu {
+        c.hit(
+            Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
+            ("closeLabels", 0),
+        );
+        let top = y + 139. + i as f32 * 64.;
+        let count = d.choices[i].len();
+        let rows = (count - start).min(5);
+        let bottom = top + 5. + rows as f32 * 34.;
+        c.panel(Rect(
+            left,
+            top,
+            420.,
+            bottom - top + if count > 5 { 43. } else { 5. },
+        ));
+        for n in 0..rows {
+            let j = start + n;
+            let r = Rect(left + 5., top + 5. + n as f32 * 34., 410., 34.);
+            let active = d.selected[i] == j;
+            c.hit(r, ("labelChoice", j));
+            if active || c.over(r) {
+                c.fill(r, if active { LIGHT } else { BG }, 6.);
+            }
+            c.t(
+                left + 13.,
+                r.1 + 4.,
+                392.,
+                label(i, j),
+                13,
+                if active { TAB } else { INK },
+                active,
+            );
+        }
+        if start > 0 {
+            c.button(
+                Rect(left + 6., bottom, 90., 34.),
+                "上一页",
+                ("labelPage", start.saturating_sub(5)),
+                4,
+            );
+        }
+        if start + rows < count {
+            c.button(
+                Rect(left + 324., bottom, 90., 34.),
+                "下一页",
+                ("labelPage", start + rows),
+                4,
+            );
+        }
+    }
+}
+
 fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>, at: i64) -> f32 {
     let Library {
         ref ids,
@@ -953,6 +1069,17 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>, at: i64) 
         );
         x += w + 19.;
     }
+    c.action(
+        Rect(end - 427., top + 74., 125., 35.),
+        "sort",
+        if filter.group_name.is_empty() {
+            "筛选与排序"
+        } else {
+            &filter.group_name
+        },
+        ("libraryFilters", 0),
+        false,
+    );
     workspace::search_box(
         c,
         Rect(end - 290., top + 74., 290., 35.),

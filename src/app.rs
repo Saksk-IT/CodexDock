@@ -36,6 +36,7 @@ pub use results::TestHistory;
 #[derive(Default)]
 pub struct LibraryFilter {
     pub group: usize,
+    pub group_name: String,
     pub low_quality: Option<bool>,
     pub tag: String,
     pub query: String,
@@ -65,7 +66,12 @@ impl LibraryFilter {
         codexdock_core::workbench::matches(0, false, false, &content, &self.query)
     }
     pub fn matches_tag(&self, a: &Account) -> bool {
-        self.tag.is_empty() || a.contact.tags.contains(&self.tag)
+        codexdock_core::catalog::matches_labels(
+            &a.contact.group,
+            &a.contact.tags,
+            &self.group_name,
+            &self.tag,
+        )
     }
     pub fn matches_quality(&self, a: &Account) -> bool {
         codexdock_core::catalog::matches_quality(a.low_quality(), self.low_quality)
@@ -90,6 +96,7 @@ pub enum Popup {
     NewTask,
     TaskMenu,
     SessionScan,
+    LibraryFilters,
     TaskKinds,
     SessionUnits(usize),
     UsageFilter,
@@ -1167,6 +1174,7 @@ impl App {
                         self.notice.clear();
                     }
                 }
+                Some(Popup::LibraryFilters) => self.ui.library_filters = None,
                 Some(Popup::TestHistory) => self.test_history = None,
                 Some(Popup::RecoveryLog) => {
                     self.recovery_log.clear();
@@ -1455,6 +1463,9 @@ impl App {
                 }
             }
             return Ok(());
+        }
+        if self.popup == Some(Popup::LibraryFilters) {
+            return self.edit_filters(key, k);
         }
         if self.popup == Some(Popup::BatchSettings) {
             return self.batch_settings(key, k);
@@ -1745,6 +1756,10 @@ impl App {
                 } else {
                     self.selected = ids.into_iter().collect()
                 }
+            }
+            "libraryFilters" if self.page == 1 => {
+                self.ui.library_filters=Some(workbench::FilterDraft::new(&self.data,&self.filter,self.reset_order));
+                self.popup=Some(Popup::LibraryFilters);
             }
             "filter" | "quality" | "clearFilters" => {
                 match key {

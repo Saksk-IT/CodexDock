@@ -1,7 +1,19 @@
 use codexdock_core::catalog::{
-    matches_quality, merge_labels, resolve, Access, Availability, Evidence::*, Row, Scope,
-    Workspace,
+    matches_labels, matches_quality, merge_labels, resolve, Access, Availability, Evidence::*, Row,
+    Scope, Workspace,
 };
+
+#[test]
+fn group_and_tag_filters_must_both_match_whole_labels() {
+    let tags = ["A1".to_string(), "日常".to_string()];
+    assert!(matches_labels("", &[], "", ""));
+    assert!(matches_labels("开发", &[], "开发", ""));
+    assert!(matches_labels("", &tags, "", "A1"));
+    assert!(matches_labels("开发", &tags, "开发", "日常"));
+    assert!(!matches_labels("开发", &tags, "开", "日常"));
+    assert!(!matches_labels("开发", &tags, "开发", "A"));
+    assert!(!matches_labels("开发", &tags, "", "a1"));
+}
 
 #[test]
 fn strongest_verified_match_wins_without_touching_native_files() {
