@@ -43,6 +43,9 @@ pub struct Tray {
     pub taskbar_created: u32,
     shown: Vec<u32>,
     cards: cards::Cards,
+    // Only the isolated timer test supplies an icon rect without Explorer.
+    #[cfg(test)]
+    pub fixture_anchor: Option<windows::Win32::Foundation::RECT>,
 }
 pub(crate) fn icon(n: i32, values: [Option<i32>; 2]) -> windows::core::Result<HICON> {
     let digits: [[u8; 5]; 10] = [
@@ -103,6 +106,8 @@ impl Tray {
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             shown: vec![],
             cards: Default::default(),
+            #[cfg(test)]
+            fixture_anchor: None,
         };
         tray.ensure_manager();
         tray
@@ -137,6 +142,10 @@ impl Tray {
     pub fn ensure_manager(&self) -> bool {
         // Borrow the shared small icon from the window class, never destroy it.
         let icon = unsafe { GetClassLongPtrW(self.hwnd, GCLP_HICONSM) };
+        #[cfg(test)]
+        if self.fixture_anchor.is_some() {
+            return icon != 0 && unsafe { IsWindow(self.hwnd).as_bool() };
+        }
         icon != 0
             && self.put(
                 MANAGER_ID,

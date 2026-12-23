@@ -245,6 +245,10 @@ impl Cards {
 }
 impl Tray {
     unsafe fn anchor(&self, id: u32) -> Result<RECT> {
+        #[cfg(test)]
+        if let (MANAGER_ID, Some(anchor)) = (id, self.fixture_anchor) {
+            return Ok(anchor);
+        }
         Shell_NotifyIconGetRect(&NOTIFYICONIDENTIFIER {
             cbSize: size_of::<NOTIFYICONIDENTIFIER>() as _,
             hWnd: self.hwnd,

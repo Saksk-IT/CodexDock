@@ -31,6 +31,13 @@ fn scene(a: &mut App) {
         m.accounts.push(user);
     }
     m.proxies=crate::proxy::Catalog::parse("proxies:\n  - {name: 日本东京 01, type: http, server: 127.0.0.1, port: 9001}\n  - {name: 新加坡 02, type: socks5, server: 127.0.0.1, port: 9002}\n  - {name: 美国西部 03, type: http, server: proxy.invalid, port: 9003}".as_bytes()).unwrap().nodes;
+    for user in &mut m.accounts {
+        let private = serde_json::json!({"extra":{
+            "account_password": Uuid::new_v4().to_string(),
+            "two_factor_secret": data_encoding::BASE32_NOPAD.encode(Uuid::new_v4().as_bytes())
+        }});
+        user.portable = Some(crate::protected::Protected::seal(&user.id, &private).unwrap());
+    }
     m.units[0].proxy = Some(m.proxies[0].id);
     m.units[0].configure_proxy(Some(m.proxies[2].id));
     m.accounts[2].proxy = Some(m.proxies[1].id);
@@ -503,6 +510,13 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, &format!("acct{i}_profile"));
             tap(a, ("privateFields", 0));
             shot(a, &format!("acct{i}_private"));
+            for n in [1, 2] {
+                assert!(a
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, key)| *key == ("copyField", n)));
+            }
             tap(a, ("back", 0));
             assert!(a.popup == Some(Popup::Inspector));
             a.dismiss();
@@ -533,6 +547,17 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 .0;
             assert!(row.0 + row.2 <= 1280. && row.1 >= 44. && row.1 + 6. * 37. <= 800.);
             eprintln!("account {i} menu {:.0} {:.0}", row.0 - 5., row.1 - 7.);
+            if i == 0 {
+                assert!(a.menu_key(40));
+                assert_eq!(a.canvas.menu_focus, Some(("profileSheet", 0)));
+                shot(a, "acct0-hover");
+                a.canvas.pressed = Some(("profileSheet", 0));
+                shot(a, "acct0-press");
+                a.canvas.pressed = None;
+                assert!(a.menu_key(13));
+                assert!(a.popup == Some(Popup::Inspector));
+                assert_eq!(a.inspector.current(&a.data).unwrap(), 0);
+            }
             a.dismiss();
             a.act(("accountProxy", i));
             shot(a, &format!("acct{i}_proxy"));
@@ -648,6 +673,14 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 eprintln!("menu2 {:.0} {:.0}", r.0 - 5., r.1 - 44.);
                 a.canvas.mouse = (r.0 + 25., r.1 + 15.);
                 shot(a, "menu2-hover");
+                a.canvas.pressed = Some(("unitSheet", 2));
+                shot(a, "menu2-press");
+                a.canvas.pressed = None;
+                assert!(a.menu_key(38));
+                assert_eq!(a.canvas.menu_focus, Some(("archiveUnit", 2)));
+                shot(a, "menu2-warning");
+                assert!(a.menu_key(40));
+                assert_eq!(a.canvas.menu_focus, Some(("unitCli", 2)));
                 assert_eq!(a.canvas.which(220., 230.), Some(("back", 0)));
                 a.canvas.mouse = (-1., -1.);
             }
@@ -857,6 +890,13 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.click_visible(key);
         };
         a.scope = None;
+        let previous_rule = a.data.units[0].custom.clone();
+        a.data.units[0].custom = Some(crate::model::Rule {
+            quota_alert: true,
+            auto_resume: true,
+            multi: true,
+            ..a.data.global.clone()
+        });
         let live = a.sample_batch(0);
         for detail in [false, true] {
             a.scope = detail.then_some(0);
@@ -901,6 +941,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         tap(a, ("liveLog", 0));
         a.dismiss();
         a.ui.ended.remove(&id);
+        a.data.units[0].custom = previous_rule;
         a.ui.tab = 0;
         a.scope = None;
         a.page = TASKS;
@@ -950,6 +991,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.ui.collapsed = false;
         a.ui.tour = None;
         a.go(1);
+        let recent = std::mem::take(&mut a.ui.recent);
         a.fixture_refresh_batch();
         shot(a, "refresh");
         tap(a, ("noticeOK", 0));
@@ -984,6 +1026,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             }
             a.dismiss();
         }
+        a.ui.recent = recent;
         a.ui.completed.clear();
         a.ui.task_kind = 0;
         a.ui.task_filter = 0;
@@ -1284,8 +1327,16 @@ fn review_isolated_executable() {
                 assert!(review.join("tour-complete").is_file());
                 capture_owned(hwnd, "window-preview-start", child.id());
             }
-            SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            assert!(!IsWindowVisible(hwnd).as_bool());
+            if std::env::var_os("CODEXDOCK_HEADLESS").is_some() {
+                // No Explorer on this desktop. WM_CLOSE would intentionally exit
+                // to avoid leaving the app inaccessible without a tray icon.
+                assert!(FindWindowW(w!("Shell_TrayWnd"), None).is_err());
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                eprintln!("UI preview hidden without an Explorer tray");
+            } else {
+                SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            assert!(IsWindow(hwnd).as_bool() && !IsWindowVisible(hwnd).as_bool());
             let mut second = launch();
             while second.try_wait().unwrap().is_none() {
                 assert!(start.elapsed() < Duration::from_secs(30));
@@ -1612,7 +1663,7 @@ fn review_desktop_window() {
             for (i,row) in batch.rows.iter_mut().enumerate(){
                 let (sky,sea,red,sun)=if i==0{("#ffe9cf","#284e6b","#d4523d",313)}else{("#daf1f4","#226582","#007c74",122)};
                 let body=format!(r#"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 200' width='100%' height='100%' preserveAspectRatio='xMidYMid slice'><path fill='{sky}' d='M0 0H420V200H0Z'/><circle cx='{sun}' cy='110' r='44' fill='#f5af51'/><path fill='#94c6ca' d='M0 100L76 124 190 90 284 115 420 90V200H0Z'/><path fill='{sea}' d='M0 141Q75 128 190 147T420 140V200H0Z'/><path stroke='#b9dddf' fill='none' stroke-width='2' d='M0 179L182 163 308 179 420 165M211 185L324 190 392 184'/><g transform='translate({} 0)'><path fill='#243a50' d='M-101 153L-39 129 -7 127 73 143 125 150Z M-20 40L0 27 20 40ZM-15 42H15V60H-15Z'/><path fill='#f6a848' d='M-10 45H10V55H-10Z'/><path fill='white' d='M-12 60H12L21 135H-21Z'/><path fill='{red}' d='M-14 75L13 67 15 82 -16 91ZM-18 106L17 96 19 112 -20 122Z'/></g></svg>"#,if i==0{135}else{292});
-                row.outcome=Some(Ok(body));db.record_test(batch.id,row).unwrap();
+                row.outcome=Some(Ok(body.replace("><", ">\n<")));db.record_test(batch.id,row).unwrap();
             }
             a.ui.tests=db.test_history().unwrap();
         });

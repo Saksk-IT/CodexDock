@@ -1378,6 +1378,13 @@ impl App {
         }
         self.act(("readResult", 3));
         snapshot(self, "test-full-reply");
+        let rect = self.form.as_ref().unwrap().rect;
+        assert_eq!((rect.2, rect.3), (794., 566.));
+        assert!(self
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("copyResult", 3)));
         self.click_visible(("flagResult", 3));
         assert!(!self.db.read().unwrap().accounts[2].low_quality());
         assert!(self.data.accounts[2].low_quality_at.is_none());
@@ -2131,6 +2138,9 @@ fn exercise_multi_switch(chain: bool) {
         a.act(("run", 0));
         wait(&mut a, |a| a.idle());
         assert!(launch::connected(&a.data.units[0]), "{}", a.notice);
+        assert!(a.popup == Some(Popup::Inspector));
+        a.act(("back", 0));
+        assert!(a.popup.is_none());
         let pid = a.data.units[0].profile.last_pid;
         // The fixture prepopulates the history just before launching its window.
         a.data.units[0].profile.last_launched_at = Some(stamp);
@@ -2431,6 +2441,14 @@ fn exercise_automatic_switch(
         a.act(("run", 0));
         wait(&mut a, |a| a.idle());
         assert!(launch::running(&a.data.units[0]).unwrap(), "{}", a.notice);
+        // A successful desktop start now displays a receipt. Close it as a
+        // user would before opening the session inspector for this instance.
+        if mode == InstanceLaunchMode::App {
+            assert!(a.popup == Some(Popup::Inspector));
+            assert_eq!(a.inspector.notice.action, ("nav", workbench::TASKS));
+            a.act(("back", 0));
+            assert!(a.popup.is_none());
+        }
         let pid = a.data.units[0].profile.last_pid;
         let interrupted = expected != RecoveryResult::Switched;
         let record = |kind: &str| {
@@ -3158,6 +3176,17 @@ fn tray_keeps_quota_timer_until_explicit_exit() {
         fs::write(legacy_home.join("mock-email"), &legacy.contact.email).unwrap();
         a.data.accounts.push(legacy);
         a.commit().unwrap();
+        let headless = std::env::var_os("CODEXDOCK_HEADLESS").is_some();
+        if headless {
+            assert!(FindWindowW(w!("Shell_TrayWnd"), None).is_err());
+            a.tray.fixture_anchor = Some(windows::Win32::Foundation::RECT {
+                left: 840,
+                top: 752,
+                right: 872,
+                bottom: 800,
+            });
+            eprintln!("Isolated desktop: synthetic icon anchor, native menu and window messages");
+        }
         let taskbar_created = a.tray.taskbar_created;
         assert_ne!(taskbar_created, 0);
         APP.with(|cell| *cell.borrow_mut() = Some(a));
@@ -3196,17 +3225,28 @@ fn tray_keeps_quota_timer_until_explicit_exit() {
         send(WM_COMMAND, tray::OPEN, 0);
         assert!(IsWindowVisible(hwnd).as_bool());
         send(WM_CLOSE, 0, 0);
-        // Select the last command in the real right-click menu. Target only
-        // this test HWND and bound the wait if the menu fails to respond.
+        // The system fallback runs a nested menu loop. Queue its keys before
+        // sending the event. The custom menu has its own keyboard target.
         assert_ne!(SetTimer(hwnd, 2, 2000, Some(cancel_menu)), 0);
-        for key in [VK_UP, VK_RETURN] {
-            PostMessageW(hwnd, WM_KEYDOWN, WPARAM(key.0 as usize), LPARAM(1)).unwrap();
+        if !headless {
+            for key in [VK_UP, VK_RETURN] {
+                PostMessageW(hwnd, WM_KEYDOWN, WPARAM(key.0 as usize), LPARAM(1)).unwrap();
+            }
         }
         send(
             tray::TRAY_EVENT,
             tray::MANAGER_ID as usize,
             WM_RBUTTONUP as isize,
         );
+        let _ = KillTimer(hwnd, 2);
+        let card = APP.with(|c| c.borrow().as_ref().unwrap().tray.menu_handle());
+        assert!(!headless || card.is_some());
+        if let Some(menu) = card {
+            for key in [VK_UP, VK_RETURN] {
+                SendMessageW(menu, WM_KEYDOWN, WPARAM(key.0 as usize), LPARAM(1));
+            }
+            assert!(!IsWindowVisible(menu).as_bool());
+        }
         let mut msg = MSG::default();
         if PeekMessageW(&mut msg, hwnd, WM_COMMAND, WM_COMMAND, PM_REMOVE).as_bool() {
             DispatchMessageW(&msg);
