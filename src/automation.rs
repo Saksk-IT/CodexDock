@@ -1242,7 +1242,7 @@ pub(super) fn draw(
         false,
     );
     let r = Rect(694., top + 13., 274., 35.);
-    c.hit(r, ("interval", 0));
+    c.hit(r, ("preferences", 1));
     c.right(
         r.0,
         top + 17.,

@@ -160,10 +160,9 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
         a.sync_quotas();
         assert!(a.quotas.hwnd.is_invalid());
         assert_eq!(a.tray.instances(), [1, 2, 3]);
-        a.act(("interval", 0));
-        a.act(("taskbarQuota", 0));
+        a.act(("preferences", 0));
         assert_eq!(a.tray.instances(), [1, 2, 3]);
-        a.act(("submit", 0));
+        a.act(("taskbarQuota", 0));
         assert!(a.data.taskbar_quota);
         assert!(a.tray.instances().is_empty());
         let (_, layout) = taskbar(3).unwrap();
@@ -201,9 +200,9 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
         a.data.accounts[0].quota.as_mut().unwrap().weekly_percentage = 0;
         a.sync_quotas();
         assert_eq!(a.quotas.items[0].remaining, [Some(0), Some(0)]);
-        a.act(("interval", 0));
+        a.act(("preferences", 0));
         a.act(("taskbarQuota", 0));
-        a.act(("submit", 0));
+        a.act(("saveSettings", 0));
         assert!(!IsWindow(strip).as_bool());
         assert_eq!(a.tray.instances(), [1, 2, 3]);
         a.data.units[0].stopped();

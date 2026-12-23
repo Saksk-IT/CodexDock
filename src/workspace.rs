@@ -397,13 +397,16 @@ pub(super) fn chrome(
     let r = body(c, ui, foot);
     c.fill(Rect(end, foot, r.2 + 64., 56.), BG, 0.);
     c.hit(Rect(end, foot, r.2 + 64., 56.), ("none", 0));
+    if page == 1 && jobs == 0 {
+        return;
+    }
     if page == SETTINGS && jobs == 0 {
         c.glyph("alert", r.0, foot + 16., 15., SUB);
         c.t(
             r.0 + 24.,
             foot + 11.,
             r.2 - 190.,
-            "开关更改自动保存，仅适用于这台电脑。",
+            "更改仅适用于这台电脑。",
             12,
             SUB,
             false,
@@ -565,7 +568,7 @@ pub(super) fn chrome(
             c.tile(
                 Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
                 "settings",
-                ("interval", 0),
+                ("preferences", 1),
                 false,
             );
         }
@@ -913,14 +916,14 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
             Rect(cx - 139., cy, 135., 40.),
             "upload",
             "导入账号",
-            ("files", 0),
+            ("importSheet", 0),
             false,
         );
         c.action(
             Rect(cx + 8., cy, 135., 40.),
             "plus",
             "添加账号",
-            ("add", 0),
+            ("addSheet", 0),
             true,
         );
         c.fill(Rect(cx - 240., cy + 115., 480., 1.), LINE, 0.);
@@ -2649,6 +2652,50 @@ pub(super) fn records(
     y + 6.
 }
 
+pub(super) fn dropdown(c: &mut Canvas, r: Rect, text: &str, action: Action) {
+    c.fill(r, PAPER, 8.);
+    c.outline(r, if c.over(r) { BLUE } else { LINE }, 8.);
+    c.hit(r, action);
+    c.t(
+        r.0 + 12.,
+        r.1 + (r.3 - 26.) * 0.5,
+        r.2 - 41.,
+        text,
+        13,
+        INK,
+        false,
+    );
+    let (x, y) = (r.0 + r.2 - 18., r.1 + r.3 * 0.5);
+    c.line(x - 4.5, y - 2., x, y + 2.5, SUB, 1.);
+    c.line(x, y + 2.5, x + 4.5, y - 2., SUB, 1.);
+}
+
+pub(super) fn interval_menu(c: &mut Canvas, anchor: Option<Rect>, current: i64) {
+    let mut rows = Vec::new();
+    for (seconds, label) in [
+        (30, "每 30 秒"),
+        (60, "每 1 分钟"),
+        (120, "每 2 分钟"),
+        (300, "每 5 分钟"),
+        (600, "每 10 分钟"),
+        (1800, "每 30 分钟"),
+        (3600, "每 1 小时"),
+        (0, "仅手动刷新"),
+    ] {
+        rows.push((
+            if current == seconds as i64 {
+                "check"
+            } else {
+                ""
+            },
+            label,
+            ("setRate", seconds),
+        ));
+    }
+    rows.push(("pen", "自定义间隔…", ("interval", 0)));
+    drop_menu(c, anchor, &rows);
+}
+
 pub(super) fn rate(seconds: i64) -> String {
     match seconds {
         0 => "手动刷新".to_owned(),
@@ -2663,22 +2710,22 @@ pub(super) fn settings(
     ui: &Workbench,
     top: f32,
     desktop: &Versions,
-    update_status: &str,
+    updater: &crate::update::Updater,
 ) -> f32 {
     enum Control<'a> {
         Link(&'a str, Action),
+        Choice(&'a str, Action),
         Toggle(&'static str, bool),
     }
     use Control::*;
     let Rect(x, _, w, _) = body(c, ui, top);
     let right = x + w;
     title(c, x, top, w - 316., "设置");
-    c.action(
-        Rect(right - 126., top + 13., 126., 35.),
-        "settings",
-        "编辑设置",
-        ("interval", 0),
-        true,
+    c.button(
+        Rect(right - 109., top + 14., 109., 34.),
+        "保存设置",
+        ("saveSettings", 0),
+        1,
     );
     c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
     let mut left = x;
@@ -2715,8 +2762,36 @@ pub(super) fn settings(
             SUB,
             false,
         );
-        if !update_status.is_empty() {
-            c.t(x + 138., y + 112., w - 168., update_status, 12, SUB, false);
+        if let Some(time) = updater.checked.as_deref() {
+            c.t(
+                x + 346.,
+                y + 81.,
+                w - 640.,
+                &format!(
+                    "最新版本 {}   ·   上次检查 {time}",
+                    updater.latest.as_deref().unwrap_or("—")
+                ),
+                12,
+                SUB,
+                false,
+            );
+        }
+        c.t(
+            x + 138.,
+            y + 112.,
+            w - 168.,
+            &updater.status,
+            12,
+            SUB,
+            false,
+        );
+        if let Some(n) = updater.percent {
+            c.fill(Rect(x + 138., y + 143., w - 170., 4.), LINE, 2.);
+            c.fill(
+                Rect(x + 138., y + 143., (w - 170.) * n as f32 / 100., 4.),
+                BLUE,
+                2.,
+            );
         }
         c.button(
             Rect(right - 269., y + 64., 103., 34.),
@@ -2727,8 +2802,19 @@ pub(super) fn settings(
         c.action(
             Rect(right - 155., y + 64., 125., 34.),
             "refresh",
-            "检查更新",
-            ("aboutCheck", 0),
+            if updater.ready() {
+                "重启并更新"
+            } else {
+                "检查更新"
+            },
+            (
+                if updater.ready() {
+                    "restartUpdate"
+                } else {
+                    "aboutCheck"
+                },
+                0,
+            ),
             false,
         );
         y += 185.;
@@ -2743,6 +2829,9 @@ pub(super) fn settings(
             c.t(x + 22., ry + 7., w - 204., name, 14, INK, true);
             c.t(x + 22., ry + 30., w - 204., note, 12, SUB, false);
             match control {
+                Choice(label, action) => {
+                    dropdown(c, Rect(right - 182., ry + 14., 158., 34.), label, *action)
+                }
                 Link(label, action) => {
                     c.button(Rect(right - 146., ry + 14., 123., 35.), label, *action, 0)
                 }
@@ -2772,12 +2861,15 @@ pub(super) fn settings(
                     (
                         "运行中实例",
                         "优先读取运行中实例所绑定的账号。",
-                        Link(&rate(m.running_interval()), ("interval", 0)),
+                        Choice(
+                            rate(m.running_interval()).trim_end_matches("刷新"),
+                            ("rateMenu", 0),
+                        ),
                     ),
                     (
-                        "其他账号",
-                        "按账号池的刷新间隔更新额度。",
-                        Link(&rate(m.refresh), ("interval", 0)),
+                        "其他已授权账号",
+                        "包括备用和已停止实例的账号。",
+                        Choice(rate(m.refresh).trim_end_matches("刷新"), ("rateMenu", 1)),
                     ),
                     (
                         "导入后自动验证",
@@ -2800,7 +2892,10 @@ pub(super) fn settings(
                             "按全局规则处理。5 小时剩余 ≤ {}% 或本周剩余 ≤ {}% 时触发。",
                             m.global.hourly, m.global.weekly
                         ),
-                        Link("修改阈值", ("changeRule", 0)),
+                        Choice(
+                            &format!("剩余 {}% / {}%", m.global.hourly, m.global.weekly),
+                            ("changeRule", 0),
+                        ),
                     ),
                     (
                         "自动恢复",
@@ -2842,7 +2937,7 @@ pub(super) fn settings(
                     (
                         "本机资料",
                         "账号和实例资料保存在本机，请勿共享数据目录。",
-                        Link("查看设置", ("interval", 0)),
+                        Link("查看目录", ("dataDirectory", 0)),
                     ),
                 ],
             );

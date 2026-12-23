@@ -362,7 +362,7 @@ impl App {
             }
             (UnitRate, "rateSettings") => {
                 self.dismiss();
-                return self.handle(("interval", 0));
+                return self.handle(("preferences", 1));
             }
             (UnitEdit | UnitClient | UnitFolder, "applyUnit") => return self.apply_unit(),
             _ => {}

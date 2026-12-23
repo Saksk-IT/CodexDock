@@ -229,7 +229,8 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.proxy_ui.tab = 2;
         a.ui.settings_tab = 0;
         a.page = 1;
-        a.selected.extend([0, 1]);
+        a.cards_view = false;
+        a.selected.extend([0, 3, 5]);
         shot(a, "selected");
         a.selected.clear();
     }
@@ -419,7 +420,11 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             (0..9).map(|i| format!("01-样本{i}")).collect(),
         );
         a.selected.insert(1);
-        let click_filter = |a: &mut App, key| {
+        let click_filter = |a: &mut App, key: crate::paint::Action| {
+            if !a.selected.is_empty() && key.0 == "libraryFilters" {
+                a.draw().unwrap();
+                a.click_visible(("libraryMenu", 0));
+            }
             a.draw().unwrap();
             a.click_visible(key);
         };
@@ -852,7 +857,12 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.act(("pick", i));
             shot(a, &format!("unit{i}_switch"));
             a.click_visible(("pickDetails", 0));
-            assert!(a.popup == Some(Popup::PickDetails(i)));
+            assert!(a.popup == Some(Popup::Pick(i)) && a.ui.picker.details);
+            shot(a, &format!("unit{i}_switch_expanded"));
+            a.click_visible(("pickSort", 0));
+            shot(a, &format!("unit{i}_switch_sort"));
+            a.click_visible(("pickOrder", 1));
+            assert_eq!(a.ui.picker.order, 1);
             a.draw_theme(false).unwrap();
             a.dismiss();
             a.act(("pick", i));

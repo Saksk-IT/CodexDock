@@ -529,7 +529,7 @@ fn native_window_and_controls() {
         a.updater = update::Updater::with_test_update(&t.0);
         snapshot(&mut a, "update-ready");
         assert_eq!(a.canvas.which(right - 217., 20.), Some(restart));
-        assert_eq!(a.canvas.which(right - 40., 767.), Some(("interval", 0)));
+        assert_eq!(a.canvas.which(right - 40., 767.), Some(("preferences", 1)));
         a.tasks.push("test".into(), codex::Job::Refresh);
         a.act(restart);
         assert!(!a.updater.restart);
@@ -539,89 +539,71 @@ fn native_window_and_controls() {
         let mut msg = MSG::default();
         assert!(PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
         a.updater.restart = false;
-        a.act(("interval", 0));
-        snapshot(&mut a, "update-settings-ready");
+        a.act(("preferences", 1));
         let quota = ("taskbarQuota", 0);
         let sessions = ("taskbarSessions", 0);
         let retry = ("retryFailed", 0);
         let imported = ("verifyImported", 0);
-        let form = a.form.as_ref().unwrap();
-        assert_eq!(form.values().unwrap(), ["120", "60"]);
-        assert!(!form.taskbar_quota && !form.taskbar_sessions && form.auto_update);
-        assert!(form.auto_verify.retry_failed && form.auto_verify.verify_imported);
-        for (x, action) in [
-            (35., retry),
-            (110., retry),
-            (311., imported),
-            (356., imported),
-        ] {
-            assert_eq!(
-                a.canvas.which(form.rect.0 + x, form.rect.1 + 258.),
-                Some(action)
-            );
-        }
-        for x in [35., 90.] {
-            assert_eq!(
-                a.canvas.which(form.rect.0 + x, form.rect.1 + 222.),
-                Some(quota)
-            );
-        }
-        for x in [311., 383.] {
-            assert_eq!(
-                a.canvas.which(form.rect.0 + x, form.rect.1 + 222.),
-                Some(sessions)
-            );
-        }
-        a.act(sessions);
-        assert!(a.form.as_ref().unwrap().taskbar_sessions && !a.data.taskbar_sessions);
-        a.act(retry);
-        a.act(imported);
+        let tap = |a: &mut app::App, action| {
+            a.draw().unwrap();
+            a.click_visible(action)
+        };
+        assert!(a.form.is_none() && a.page == app::workbench::SETTINGS && a.ui.settings_tab == 1);
+        assert!(!a.data.taskbar_quota && !a.data.taskbar_sessions && a.data.updates.automatic);
         assert!(a.data.auto_verify.retry_failed && a.data.auto_verify.verify_imported);
-        assert!(a.form.as_ref().unwrap().taskbar_quota && !a.data.taskbar_quota);
-        a.act(("back", 0));
-        a.act(("interval", 0));
-        assert!(!a.form.as_ref().unwrap().taskbar_quota);
-        assert!(!a.form.as_ref().unwrap().taskbar_sessions);
-        assert!(a.form.as_ref().unwrap().auto_verify.retry_failed);
-        assert!(a.form.as_ref().unwrap().auto_verify.verify_imported);
-        a.act(retry);
-        a.act(quota);
-        a.act(sessions);
+        tap(&mut a, ("rateMenu", 0));
+        snapshot(&mut a, "running-interval-menu");
+        tap(&mut a, ("setRate", 30));
+        assert_eq!((a.data.refresh, a.data.running_interval()), (120, 30));
+        tap(&mut a, ("rateMenu", 1));
+        tap(&mut a, ("setRate", 300));
+        assert_eq!((a.data.refresh, a.data.running_interval()), (300, 30));
+        tap(&mut a, ("rateMenu", 1));
+        tap(&mut a, ("setRate", 120));
+        tap(&mut a, ("rateMenu", 0));
+        tap(&mut a, ("setRate", 60));
+        tap(&mut a, retry);
+        tap(&mut a, ("settingsTab", 0));
+        tap(&mut a, sessions);
+        assert!(a.data.taskbar_quota && a.data.taskbar_sessions);
         snapshot(&mut a, "taskbar-quota-enabled");
-        a.act(("submit", 0));
-        assert!(a.data.taskbar_quota && a.updater.ready());
+        tap(&mut a, ("saveSettings", 0));
         let saved = Store::open(&t.0).unwrap().read().unwrap();
-        assert!(saved.taskbar_quota && saved.updates.automatic);
+        assert!(saved.taskbar_quota && saved.updates.automatic && a.updater.ready());
         assert!(saved.monitor_sessions() && saved.needs_desktop_link(0));
         assert!(!saved.rule(0).auto_resume && !saved.rule(0).multi);
         assert!(!saved.auto_verify.retry_failed && saved.auto_verify.verify_imported);
-        a.act(("interval", 0));
-        assert!(a.form.as_ref().unwrap().taskbar_quota);
-        assert!(a.form.as_ref().unwrap().taskbar_sessions);
-        assert!(!a.form.as_ref().unwrap().auto_verify.retry_failed);
-        a.act(imported);
-        a.draw().unwrap();
-        assert_eq!(a.canvas.which(right - 217., 20.), Some(("caption", 0)));
+        tap(&mut a, ("settingsTab", 1));
+        tap(&mut a, imported);
+        tap(&mut a, ("settingsTab", 3));
+        snapshot(&mut a, "update-settings-ready");
         assert!(a.canvas.hits.iter().any(|(_, k)| *k == restart));
-        a.act(("autoUpdate", 0));
+        tap(&mut a, ("autoUpdate", 0));
         a.act(restart);
         assert!(!a.updater.ready() && !a.updater.restart);
         assert!(!PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
         assert!(!a.data.updates.automatic && a.data.taskbar_quota);
         assert!(!a.data.auto_verify.retry_failed && !a.data.auto_verify.verify_imported);
-        a.dismiss();
-        a.act(("interval", 0));
-        a.act(retry);
-        a.act(imported);
+        tap(&mut a, ("autoUpdate", 0));
+        tap(&mut a, ("installOnExit", 0));
+        assert!(!a.data.updates.install_on_exit);
         snapshot(&mut a, "update-settings");
-        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "exportLog"));
-        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "checkUpdate"));
+        for key in ["aboutCheck", "releaseNotes"] {
+            assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == key));
+        }
         assert!(!a.canvas.hits.iter().any(|(_, k)| k.0 == "updateFile"));
-        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "releaseNotes"));
+        tap(&mut a, ("settingsTab", 2));
+        a.draw().unwrap();
+        assert!(a.canvas.hits.iter().any(|(_, k)| k.0 == "exportLog"));
+        tap(&mut a, ("settingsTab", 0));
+        tap(&mut a, quota);
+        tap(&mut a, ("settingsTab", 1));
+        tap(&mut a, retry);
+        tap(&mut a, imported);
+        tap(&mut a, ("rateMenu", 0));
+        tap(&mut a, ("interval", 0));
         assert_eq!(a.form.as_ref().unwrap().values().unwrap(), ["120", "60"]);
-        assert!(a.form.as_ref().unwrap().install_on_exit);
-        a.click_visible(("installOnExit", 0));
-        assert!(!a.form.as_ref().unwrap().install_on_exit);
+        snapshot(&mut a, "custom-intervals");
         let pool = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
         let running = FindWindowExW(hwnd, pool, w!("Edit"), None).unwrap();
         SetWindowTextW(pool, w!("86401")).unwrap();
@@ -633,8 +615,6 @@ fn native_window_and_controls() {
         assert!(a.form.as_ref().unwrap().error.contains("运行中"));
         assert_eq!((a.data.refresh, a.data.running_interval()), (120, 60));
         SetWindowTextW(running, w!("30")).unwrap();
-        a.act(quota);
-        a.act(("autoUpdate", 0));
         a.act(("submit", 0));
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert!(!saved.taskbar_quota && saved.updates.automatic);
@@ -950,13 +930,10 @@ fn native_window_and_controls() {
         a.scroll_by(10000.);
         assert!(a.scroll > 0.);
         snapshot(&mut a, "library-scrolled");
-        let library_x = |x: f32| 132. + x * (1280. - 212.) / 1120.;
-        assert_eq!(
-            a.canvas.which(library_x(585.), 77.),
-            Some(("libraryTest", 0))
-        );
-        assert_eq!(a.canvas.which(library_x(300.), 77.), Some(("editBatch", 0)));
-        assert_eq!(a.canvas.which(library_x(350.), 77.), Some(("none", 0)));
+        for key in ["editBatch", "libraryTest", "history", "unselect"] {
+            let (r, act) = a.canvas.hits.iter().find(|(_, a)| a.0 == key).unwrap();
+            assert_eq!(a.canvas.which(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(*act));
+        }
         a.scroll_by(-10000.);
         a.act(("remove", 0));
         a.act(("submit", 0));

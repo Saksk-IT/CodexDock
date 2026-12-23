@@ -1,5 +1,5 @@
 use crate::{
-    model::{AutoVerify, TestSettings, DEFAULT_TEST_MODEL, PELICAN_LABEL},
+    model::{TestSettings, DEFAULT_TEST_MODEL, PELICAN_LABEL},
     paint::*,
     upstream::{TEST_EFFORTS, TEST_MODELS},
 };
@@ -177,11 +177,6 @@ pub struct Form {
     pub test_accounts: Vec<String>,
     model_picker: Option<HWND>,
     effort: &'static str,
-    pub taskbar_quota: bool,
-    pub taskbar_sessions: bool,
-    pub auto_verify: AutoVerify,
-    pub auto_update: bool,
-    pub install_on_exit: bool,
     other_prompt: String,
     reply_kind: Option<&'static str>,
     pub unit_confirmation: Option<crate::app::inspector::Notice>,
@@ -245,11 +240,6 @@ impl Form {
             test_accounts: Vec::new(),
             model_picker: None,
             effort: TestSettings::default_effort(DEFAULT_TEST_MODEL),
-            taskbar_quota: false,
-            taskbar_sessions: false,
-            auto_verify: AutoVerify::default(),
-            auto_update: false,
-            install_on_exit: true,
             other_prompt: String::new(),
             reply_kind: None,
             unit_confirmation: None,
@@ -330,7 +320,7 @@ impl Form {
             f.rect.3 += 36.;
         }
         if key.0 == "interval" {
-            f.rect.3 = 531.;
+            f.rect.3 = 280.;
         }
         if matches!(key.0, "mail" | "text" | "files") {
             f.rect = Rect(240., 0., 640., if key.0 == "text" { 472. } else { 403. });
@@ -759,7 +749,7 @@ impl Form {
             1,
         );
     }
-    pub fn draw(&self, c: &mut Canvas, updater: &crate::update::Updater) {
+    pub fn draw(&self, c: &mut Canvas, _updater: &crate::update::Updater) {
         if let Some(kind) = self.reply_kind {
             self.draw_reply(c, kind);
             return;
@@ -843,125 +833,6 @@ impl Form {
                 c.outline(r, if selected || c.over(r) { BLUE } else { LINE }, 7.);
                 c.center(r, label, 13, if selected { BLUE } else { SUB }, selected);
             }
-        }
-        if self.key.0 == "interval" {
-            c.t(
-                x + 26.,
-                y + 174.,
-                532.,
-                "可设 30 到 86400 秒，填 0 暂停该组自动刷新与验证。实例停止后按账号池间隔刷新。",
-                12,
-                SUB,
-                false,
-            );
-            let quota = ("taskbarQuota", 0);
-            crate::view::check(c, x + 27., y + 214., self.taskbar_quota, quota);
-            c.t(x + 53., y + 209., 112., "任务栏显示额度", 13, INK, true);
-            c.t(x + 168., y + 209., 130., "关闭后移至托盘", 12, SUB, false);
-            c.hit(Rect(x + 49., y + 207., 235., 31.), quota);
-            let sessions = ("taskbarSessions", 0);
-            crate::view::check(c, x + 303., y + 214., self.taskbar_sessions, sessions);
-            c.t(x + 329., y + 209., 115., "任务栏会话状态", 13, INK, true);
-            c.t(x + 441., y + 209., 120., "重启桌面实例生效", 12, SUB, false);
-            c.hit(Rect(x + 325., y + 207., 233., 31.), sessions);
-
-            for (left, checked, key, label) in [
-                (
-                    27.,
-                    self.auto_verify.retry_failed,
-                    "retryFailed",
-                    "刷新失败后自动重试验证",
-                ),
-                (
-                    303.,
-                    self.auto_verify.verify_imported,
-                    "verifyImported",
-                    "自动验证已导入的账号",
-                ),
-            ] {
-                let action = (key, 0);
-                crate::view::check(c, x + left, y + 250., checked, action);
-                c.t(x + left + 26., y + 245., 222., label, 13, INK, true);
-                c.hit(Rect(x + left + 22., y + 243., 160., 31.), action);
-            }
-            c.fill(Rect(x + 26., y + 281., 532., 111.), BG, 9.);
-            c.t(
-                x + 39.,
-                y + 289.,
-                340.,
-                concat!(
-                    "CodexDock  v",
-                    env!("CARGO_PKG_VERSION"),
-                    "    ·    GitHub Releases"
-                ),
-                14,
-                INK,
-                true,
-            );
-            c.button(
-                Rect(x + 429., y + 290., 116., 31.),
-                "查看更新日志",
-                ("releaseNotes", 0),
-                0,
-            );
-            let latest = updater.latest.as_deref().unwrap_or("未获取");
-            let checked = updater.checked.as_deref().unwrap_or("尚未检查");
-            c.t(
-                x + 39.,
-                y + 319.,
-                493.,
-                &format!("最新版本　{latest}　　　 上次检查　{checked}"),
-                12,
-                SUB,
-                false,
-            );
-            let status = if updater.status.is_empty() {
-                "可手动检查，下载后将验证签名和文件"
-            } else {
-                &updater.status
-            };
-            c.t(x + 39., y + 347., 500., status, 13, INK, false);
-            if let Some(percent) = updater.percent {
-                c.fill(Rect(x + 39., y + 379., 504., 4.), LINE, 2.);
-                if percent > 0 {
-                    c.fill(
-                        Rect(x + 39., y + 379., 504. * percent as f32 / 100., 4.),
-                        BLUE,
-                        2.,
-                    );
-                }
-            }
-            for (left, enabled, key, text) in [
-                (
-                    27.,
-                    self.auto_update,
-                    "autoUpdate",
-                    "启动时及每小时自动检查并下载",
-                ),
-                (
-                    303.,
-                    self.install_on_exit,
-                    "installOnExit",
-                    "自动更新时，彻底退出后安装",
-                ),
-            ] {
-                let action = (key, 0);
-                crate::view::check(c, x + left, y + 408., enabled, action);
-                c.t(x + left + 26., y + 403., 230., text, 13, INK, true);
-                c.hit(Rect(x + left + 22., y + 401., 210., 31.), action);
-            }
-            let (label, key) = if updater.ready() {
-                ("重启并更新", "restartUpdate")
-            } else {
-                ("保存并检查更新", "checkUpdate")
-            };
-            c.button(Rect(x + 26., y + h - 56., 146., 36.), label, (key, 0), 0);
-            c.button(
-                Rect(x + 182., y + h - 56., 122., 36.),
-                "导出诊断日志",
-                ("exportLog", 0),
-                0,
-            );
         }
         c.t(x + 26., y + h - 84., w - 52., &self.error, 13, RED, false);
         if self.key.0 != "view" {

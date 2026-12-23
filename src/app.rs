@@ -107,6 +107,8 @@ pub enum Popup {
     QuotaUpdated(usize),
     Outlet(Option<uuid::Uuid>),
     LibraryFilters,
+    LibraryMenu,
+    RateMenu(usize),
     RuleEditor,
     TaskKinds,
     SessionUnits(usize),
@@ -117,7 +119,6 @@ pub enum Popup {
     CheckSession(usize),
     RecoveryLog,
     Pick(usize),
-    PickDetails(usize),
     More(usize),
     AccountTools(usize),
     Tasks(Kind),
@@ -1171,14 +1172,7 @@ impl App {
         fields: &[(&str, String)],
     ) -> Result<()> {
         self.popup = None;
-        let mut form = Form::new(self.hwnd, &self.canvas, key, title, info, ok, fields)?;
-        if key.0 == "interval" {
-            form.auto_update = self.data.updates.automatic;
-            form.install_on_exit = self.data.updates.install_on_exit;
-            form.taskbar_quota = self.data.taskbar_quota;
-            form.taskbar_sessions = self.data.monitor_sessions();
-            form.auto_verify = self.data.auto_verify;
-        }
+        let form = Form::new(self.hwnd, &self.canvas, key, title, info, ok, fields)?;
         self.form = Some(form);
         Ok(())
     }
@@ -1364,6 +1358,10 @@ impl App {
         }
     }
     fn handle(&mut self, (key, k): Action) -> Result<()> {
+        if key == "back" && matches!(self.popup, Some(Popup::Pick(_))) && self.ui.picker.menu {
+            self.ui.picker.menu = false;
+            return Ok(());
+        }
         if key == "back" {
             if self.popup == Some(Popup::Inspector) && self.form.is_none() && self.inspector.back()
             {
@@ -1420,29 +1418,17 @@ impl App {
                 | "retryFailed"
                 | "verifyImported"
         ) {
-            // The page edits directly. The existing modal retains its draft until Save.
-            let direct =
-                self.form.is_none() && self.page == workbench::SETTINGS && self.popup.is_none();
-            let (quota, sessions, verify, auto, on_exit) = if direct {
-                let model = &mut self.data;
-                (
-                    &mut model.taskbar_quota,
-                    &mut model.taskbar_sessions,
-                    &mut model.auto_verify,
-                    &mut model.updates.automatic,
-                    &mut model.updates.install_on_exit,
-                )
-            } else if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "interval") {
-                (
-                    &mut f.taskbar_quota,
-                    &mut f.taskbar_sessions,
-                    &mut f.auto_verify,
-                    &mut f.auto_update,
-                    &mut f.install_on_exit,
-                )
-            } else {
+            if self.form.is_some() || self.page != workbench::SETTINGS || self.popup.is_some() {
                 return Ok(());
-            };
+            }
+            let model = &mut self.data;
+            let (quota, sessions, verify, auto, on_exit) = (
+                &mut model.taskbar_quota,
+                &mut model.taskbar_sessions,
+                &mut model.auto_verify,
+                &mut model.updates.automatic,
+                &mut model.updates.install_on_exit,
+            );
             match key {
                 "taskbarQuota" => {
                     *quota = !*quota;
@@ -1461,11 +1447,9 @@ impl App {
                 "installOnExit" => *on_exit = !*on_exit,
                 _ => *auto = !*auto,
             }
-            if direct {
-                self.commit()?;
-                if key == "autoUpdate" {
-                    self.updater.reset();
-                }
+            self.commit()?;
+            if key == "autoUpdate" {
+                self.updater.reset();
             }
             return Ok(());
         }
@@ -1501,17 +1485,6 @@ impl App {
         {
             return self.updater.begin(true);
         }
-        if key == "checkUpdate" {
-            let form = self
-                .form
-                .as_ref()
-                .filter(|f| f.key.0 == "interval")
-                .context("请先打开设置")?;
-            self.submit(form.key, form.values()?)?;
-            self.updater.begin(true)?;
-            self.form.as_mut().unwrap().error.clear();
-            return Ok(());
-        }
         if key == "restartUpdate" {
             if self.updater.restart {
                 return Ok(());
@@ -1519,11 +1492,7 @@ impl App {
             ensure!(self.idle(), "请等待当前任务完成");
             ensure!(self.updater.ready(), "请先检查更新");
             ensure!(self.popup.is_none(), "请先关闭当前弹窗");
-            if let Some(form) = &self.form {
-                ensure!(form.key.0 == "interval", "请先关闭当前窗口");
-                self.submit(form.key, form.values()?)?;
-                ensure!(self.updater.ready(), "设置已更改，请重新检查更新");
-            }
+            ensure!(self.form.is_none(), "请先关闭当前窗口");
             unsafe {
                 use windows::Win32::{
                     Foundation::{LPARAM, WPARAM},
@@ -1622,10 +1591,27 @@ impl App {
                 Ok(())
             };
         }
-        if let ("pickDetails", Some(Popup::Pick(i))) = (key, self.popup) {
-            self.sheet = 0.;
-            self.popup = Some(Popup::PickDetails(i));
-            return Ok(());
+        if matches!(self.popup, Some(Popup::Pick(_))) {
+            let picker = &mut self.ui.picker;
+            match key {
+                "pickSort" => {
+                    picker.menu = true;
+                    return Ok(());
+                }
+                "pickDetails" => {
+                    picker.details = !picker.details;
+                    picker.menu = false;
+                    self.sheet = 0.;
+                    return Ok(());
+                }
+                "pickOrder" if k < 3 => {
+                    picker.order = k;
+                    picker.menu = false;
+                    self.sheet = 0.;
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         if key == "candidate" {
             self.picked = Some(k);
@@ -1645,6 +1631,16 @@ impl App {
                 &[],
             );
         }
+        if let (Some(Popup::RateMenu(group)), "setRate") = (self.popup, key) {
+            let mut rates = vec![
+                self.data.refresh.to_string(),
+                self.data.running_interval().to_string(),
+            ];
+            rates[usize::from(group == 0)] = k.to_string();
+            self.submit(("interval", 0), rates)?;
+            self.dismiss();
+            return Ok(());
+        }
         if key == "pickRefresh" {
             for id in 0..self.data.accounts.len() {
                 if self.data.accounts[id].can_verify() {
@@ -1659,9 +1655,16 @@ impl App {
             "createUnit"|"unitSheet"|"editClient"|"editFolder"|"showRate"|"archiveUnit"=>return self.unit_panel(key,k),
             "profileSheet"|"addSheet"|"editBatch"|"authSheet"|"authFull"|"importSheet"|"exportSheet"=>return self.open_inspector(key,k),
             "applyManual" => return self.restore_sessions(true),
-            "monitorInfo"=>self.prompt("任务栏会话监控","通过实例的本机连接读取会话状态。","仅显示运行中和等待交互的会话，不自动处理审批。","guard","监控设置",("interval",0)),
+            "monitorInfo"=>self.prompt("任务栏会话监控","通过实例的本机连接读取会话状态。","仅显示运行中和等待交互的会话，不自动处理审批。","guard","监控设置",("preferences",0)),
             "importNodes"=>self.prompt("导入代理节点","从可信的 YAML 文件中读取节点，保留已有的节点和绑定。","跳过重名或不支持的节点。原文件可能含私密参数，请妥善保存。","upload","选择文件",("proxyFile",0)),
-            "nav" => self.go(k),
+            "saveSettings" if self.page==workbench::SETTINGS=>{self.commit()?;self.toast("设置已保存");}
+            "dataDirectory" => {
+                let location=if cfg!(test){"隔离测试目录".into()}else{self.root.display().to_string()};
+                self.prompt("本机数据目录",&location,"该目录含账号和会话资料，请勿共享。","folder","完成",("back",0));
+            }
+            "preferences"=>{self.go(workbench::SETTINGS);self.ui.settings_tab=k.min(3);}
+            "rateMenu" if self.page==workbench::SETTINGS && k<=1=>self.popup=Some(Popup::RateMenu(k)),
+            "nav" => {if k==workbench::SETTINGS {self.ui.settings_tab=0;}self.go(k)},
             "checkCli" => {
                 let path = codex::cli()?;
                 self.form(("view", 0), "命令行工具", "已找到 Codex CLI。", "关闭",
@@ -1686,7 +1689,7 @@ impl App {
             "taskMenu" => self.popup = Some(Popup::TaskMenu),
             "clearArchive"|"applyClear"|"queuedWake"|"queuedTest"|"failedRefresh"=>return self.task_dialog(key,k),
             "scanSessions" if self.ui.recovery_checked && !self.ui.loading && self.scope.is_none() && self.page == 2 => self.navigate(workbench::SESSIONS,true),
-            "newTask" if self.page==workbench::TASKS => {
+            "newTask" if matches!(self.page,workbench::TASKS|1) => {
                 self.ui.composer=Some(composer::TaskDraft::new()?);
                 self.popup=Some(Popup::NewTask);
             }
@@ -1801,7 +1804,7 @@ impl App {
             "pick" => {
                 self.check_unit(k)?;
                 self.picked = None;
-                self.popup = Some(Popup::Pick(k))
+                self.ui.picker=Default::default();self.popup = Some(Popup::Pick(k))
             }
             "choose" => self.confirm_unit(("assign", k))?,
             "run" => {
@@ -1821,7 +1824,7 @@ impl App {
                     self.begin(k, id, true)?
                 } else {
                     self.picked = None;
-                    self.popup = Some(Popup::Pick(k))
+                    self.ui.picker=Default::default();self.popup = Some(Popup::Pick(k))
                 }
             }
             "forceRestart" => self.form(
@@ -1865,6 +1868,9 @@ impl App {
                     self.selected = ids.into_iter().collect()
                 }
             }
+            "libraryMenu" if self.page==1 => self.popup=Some(Popup::LibraryMenu),
+            "libraryJump" if self.page==1 => self.scroll=if k==0{(self.scroll-460.).max(0.)}else{(self.scroll+460.).min(self.end)},
+            "unselect" if self.page==1 => self.selected.clear(),
             "libraryFilters" if self.page == 1 => {
                 self.ui.library_filters=Some(workbench::FilterDraft::new(&self.data,&self.filter,self.reset_order));
                 self.popup=Some(Popup::LibraryFilters);
@@ -2136,9 +2142,9 @@ impl App {
             }
             "interval" => self.form(
                 ("interval", 0),
-                "额度与更新设置",
-                &if cfg!(test) { "本机数据目录　隔离测试目录".to_owned() } else { format!("本机数据目录　{}", self.root.display()) },
-                "保存设置",
+                "自定义刷新间隔",
+                "分别填写 30 至 86400 秒。填 0 时，该组仅支持手动刷新。",
+                "保存间隔",
                 &[
                     ("账号池刷新间隔（秒）", self.data.refresh.to_string()),
                     ("运行中实例的账号刷新间隔（秒）", self.data.running_interval().to_string()),
@@ -2505,20 +2511,10 @@ impl App {
                 };
                 let pool = interval(&v[0], "账号池")?;
                 let running = interval(&v[1], "运行中实例的账号")?;
-                let form = self.form.as_ref().context("请先打开设置")?;
-                let settings = crate::update::Settings {
-                    install_on_exit: form.install_on_exit,
-                    automatic: form.auto_update,
-                };
-                let changed = settings.automatic != self.data.updates.automatic;
                 let interval_changed =
                     running != self.data.running_interval() || pool != self.data.refresh;
                 self.data.refresh = pool;
                 self.data.running_refresh = Some(running);
-                self.data.auto_verify = form.auto_verify;
-                self.data.taskbar_quota = form.taskbar_quota;
-                self.data.taskbar_sessions = form.taskbar_sessions;
-                self.data.updates = settings;
                 self.commit()?;
                 if interval_changed {
                     recovery!(
@@ -2528,9 +2524,6 @@ impl App {
                         running as u64,
                         pool as u64
                     );
-                }
-                if changed {
-                    self.updater.reset();
                 }
                 return Ok(());
             }

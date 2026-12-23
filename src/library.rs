@@ -85,7 +85,7 @@ fn selector(
     choices: [(&str, f32); 3],
 ) {
     let width = choices.iter().map(|(_, w)| w).sum::<f32>() + 6.;
-    c.fill(Rect(x, y, width, 33.), BG, 8.);
+    c.fill(Rect(x, y, width, 33.), LINE, 8.);
     let mut x = x + 3.;
     for (key, (label, w)) in choices.into_iter().enumerate() {
         let r = Rect(x, y + 3., w, 27.);
@@ -444,7 +444,7 @@ pub struct Library<'a> {
     pub details: bool,
 }
 pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
-    let Rect(l, top, width, _) = body;
+    let Rect(l, _, width, _) = body;
     let end = l + width;
     // Only reorder the drawing indices. Selection pruning and pending batch
     // confirmations rely on stable account order, even as reset times change.
@@ -452,108 +452,137 @@ pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
     sort_resets(state.ids, m, state.order, at);
     let sel = state.selected;
     let n = state.ids.len();
-    let latest = state.ids.iter().map(|&k| m.accounts[k].updated).max();
-    let bottom = accounts(c, m, body, state, at);
-    // Keep batch actions reachable after selecting the last row of a long list.
-    let scrolled = top < crate::frame::HEIGHT;
+    let bottom = accounts(c, m, body, &state, at);
     let top = crate::frame::HEIGHT;
     let bar = Rect(l - 32., top, width + 64., 67.);
     c.fill(bar, BG, 0.);
-    if scrolled {
-        c.fill(Rect(bar.0, top + bar.3 - 1., bar.2, 1.), LINE, 0.);
-    }
     c.hit(bar, ("none", 0));
     c.heading(Rect(l, top + 13., 96., 35.), "账号库", 26, INK);
-    let mut subtitle = if !sel.is_empty() {
-        format!("已选 {} 个", sel.len())
-    } else if n == m.accounts.len() {
-        format!("共 {n} 个")
+    let subtitle = if n == m.accounts.len() {
+        format!("{n} 个账号")
     } else {
-        format!("显示 {n} / {} 个", m.accounts.len())
+        format!("{n} / {} 个账号", m.accounts.len())
     };
-    if !sel.is_empty() {
-        c.action(
-            Rect(l + 164., top + 13., 102., 35.),
-            "edit",
-            "批量编辑",
-            ("editBatch", 0),
-            false,
-        );
-    }
-    if let Some(time) = latest.and_then(|t| update_time(t, at)) {
-        subtitle.push_str(&format!("    ·    最近更新  {time}"));
-    }
-    let actions = end - 445.;
     c.t(
         l + 94.,
-        top + 17.,
-        if sel.is_empty() {
-            actions - l - 325.
-        } else {
-            68.
-        },
+        top + 21.,
+        (width - 580.).max(96.),
         &subtitle,
         12,
         SUB,
         false,
     );
-    c.action(
-        Rect(actions - 222., top + 13., 103., 35.),
-        "history",
-        "测试记录",
-        ("history", 0),
-        false,
-    );
-    c.action(
-        Rect(actions - 111., top + 13., 103., 35.),
-        "lab",
-        "批量测智",
-        ("libraryTest", 0),
-        !sel.is_empty(),
-    );
-    if sel.is_empty() {
-        c.action(
-            Rect(end - 445., top + 13., 103., 35.),
-            "upload",
-            "导入",
-            ("importSheet", 0),
-            false,
-        );
-    } else {
-        c.action(
-            Rect(end - 445., top + 13., 103., 35.),
-            "bin",
-            "删除所选",
-            ("remove", 0),
-            false,
-        )
-    }
-    c.action(
-        Rect(end - 224., top + 13., 113., 35.),
-        "refresh",
-        if sel.is_empty() {
-            "刷新验证"
-        } else {
+    for (dx, w, icon, label, key) in [
+        (445., 92., "upload", "导入", "importSheet"),
+        (343., 92., "export", "导出", "exportSheet"),
+        (241., 115., "refresh", "刷新验证", "refresh"),
+        (116., 116., "plus", "添加账号", "addSheet"),
+    ] {
+        let selected = !sel.is_empty();
+        let text = if key == "refresh" && selected {
             "验证所选"
-        },
-        ("refresh", 0),
-        false,
-    );
-    c.action(
-        Rect(end - 335., top + 13., 103., 35.),
-        "export",
-        "导出",
-        ("exportSheet", 0),
-        false,
-    );
-    c.action(
-        Rect(end - 103., top + 13., 103., 35.),
-        "plus",
-        "添加账号",
-        ("addSheet", 0),
-        sel.is_empty(),
-    );
+        } else {
+            label
+        };
+        c.action(
+            Rect(end - dx, top + 14., w, 34.),
+            icon,
+            text,
+            (key, 0),
+            key == "addSheet",
+        );
+    }
     bottom
+}
+
+pub(super) fn footer(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &crate::app::workbench::Workbench,
+    state: (usize, bool, bool, f32, f32),
+) {
+    let (n, cards, details, scroll, end) = state;
+    let foot = c.height - crate::frame::FOOT;
+    let Rect(x, _, w, _) = workspace::body(c, ui, foot);
+    let step = if cards {
+        230.
+    } else if details {
+        134.
+    } else {
+        58.
+    };
+    let first = (scroll / step).round() as usize * if cards { 3 } else { 1 };
+    let count = if cards {
+        (((foot - 230. + 16.) / 230.).floor().max(1.) as usize) * 3
+    } else {
+        ((foot - 272.) / step).floor().max(1.) as usize
+    };
+    let note = if cards && n > count {
+        format!(
+            "显示 {}–{} / {n} 个账号",
+            first.min(n - 1) + 1,
+            (first + count).min(n)
+        )
+    } else if n < m.accounts.len() {
+        format!("显示 {n} / {} 个账号", m.accounts.len())
+    } else {
+        format!("显示 {n} / {n} 个账号")
+    };
+    c.t(x, foot + 10., w - 435., &note, 12, SUB, false);
+    if cards && end > 0. {
+        if scroll > 0. {
+            c.button(
+                Rect(x + w - 262., foot + 5., 70., 34.),
+                "上一页",
+                ("libraryJump", 0),
+                4,
+            );
+        }
+        if scroll < end {
+            c.button(
+                Rect(x + w - 190., foot + 5., 70., 34.),
+                "下一页",
+                ("libraryJump", 1),
+                4,
+            );
+        }
+    }
+    let (caption, action) = if cards {
+        ("全部账号  ›", ("layout", 1))
+    } else {
+        ("查看任务记录  ›", ("nav", crate::app::workbench::TASKS))
+    };
+    c.button(Rect(x + w - 116., foot + 5., 116., 34.), caption, action, 4);
+}
+
+pub(super) fn actions(
+    c: &mut Canvas,
+    anchor: Option<Rect>,
+    details: bool,
+    selected: bool,
+    expiring: usize,
+) {
+    let soon = format!("即将到期  {expiring}");
+    let mut rows = vec![
+        ("check", "全选 / 取消全选", ("all", 0)),
+        ("sort", "筛选与排序", ("libraryFilters", 0)),
+        ("clock", soon.as_str(), ("filter", 5)),
+        (
+            "list",
+            if details {
+                "收起用量详情"
+            } else {
+                "展开用量详情"
+            },
+            ("layout", if details { 1 } else { 2 }),
+        ),
+        ("history", "测试记录", ("history", 0)),
+        ("lab", "新建任务", ("newTask", 0)),
+    ];
+    if selected {
+        rows.push(("bin", "删除所选", ("remove", 0)))
+    }
+    workspace::drop_menu(c, anchor, &rows);
 }
 
 #[derive(Default)]
@@ -777,7 +806,8 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
         x + 731. + extra * 0.87,
     ];
     let status_x = right - 159.;
-    let height = 41. + 59. * state.ids.len() as f32;
+    let step = if state.details { 134. } else { 58. };
+    let height = 42. + step * state.ids.len() as f32;
     c.panel(Rect(x, y, w, height));
     c.fill(Rect(x + 1., y + 1., w - 2., 39.), 0xf5f7fb, 10.);
     c.fill(Rect(x + 1., y + 25., w - 2., 15.), 0xf5f7fb, 0.);
@@ -800,18 +830,50 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
         c.t(col, y + 7., 103., text, 12, SUB, true);
     }
     for (j, &k) in state.ids.iter().enumerate() {
-        let y = y + 41. + j as f32 * 59.;
-        if y > c.height || y + 59. < crate::frame::HEIGHT {
+        let y = y + 42. + j as f32 * step;
+        if y > c.height || y + step < crate::frame::HEIGHT {
             continue;
         }
         let a = &m.accounts[k];
         let owner = m.identity_owner(k);
         let row = Rect(x + 1., y, w - 2., 58.);
+        if state.details {
+            let status = Verification::for_account(m, a, state.tasks);
+            let details = Rect(x + 16., y + 57., w - 32., 70.);
+            c.fill(details, BG, 7.);
+            assignment(c, m, k, x + 27., y + 65., 219.);
+            credit(c, k, a, x + 340., y + 71., true, status);
+            plan_line(c, Rect(x + 355., y + 63., 176., 48.), a, true);
+            let stamp = update_time(a.updated, at).unwrap_or_else(|| "尚未刷新".to_owned());
+            c.t(
+                x + 27.,
+                y + 90.,
+                238.,
+                &format!("最近更新  {stamp}"),
+                12,
+                SUB,
+                false,
+            );
+            if skydive_height(a) > 0. {
+                skydive_meter(
+                    c,
+                    Rect(x + 545., y + 72., w - 575., 39.),
+                    a,
+                    k,
+                    state.tasks,
+                    at,
+                );
+            }
+        }
         let selected = state.selected.contains(&k);
         if selected || c.over(row) {
-            c.fill(row, if selected { 0xf2f6ff } else { BG }, 4.)
+            c.fill(
+                Rect(x + 1., y, w - 2., 58.),
+                if selected { 0xf2f6ff } else { BG },
+                4.,
+            )
         }
-        c.fill(Rect(x + 1., y, w - 2., 1.), LINE, 0.);
+        c.fill(Rect(x + 15., y, w - 30., 1.), LINE, 0.);
         c.hit(row, ("select", k));
         check(c, x + 15., y + 21., selected, ("select", k));
         c.t(
@@ -1061,156 +1123,160 @@ pub(super) fn filters(c: &mut Canvas, d: &crate::app::workbench::FilterDraft) {
     }
 }
 
-fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>, at: i64) -> f32 {
-    let Library {
-        ref ids,
-        tasks,
-        selected: sel,
-        filter,
-        order,
-        cards,
-        ..
-    } = state;
+fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64) -> f32 {
+    let (ids, sel, filter, order, cards) = (
+        &state.ids,
+        state.selected,
+        state.filter,
+        state.order,
+        state.cards,
+    );
     let Rect(l, top, width, _) = body;
     let end = l + width;
     let counts = counts(m, filter);
     let pending = counts.total - counts.verified;
-    let errors = pending - counts.waiting - counts.retry;
-    c.fill(Rect(l, top + 114., width, 1.), LINE, 0.);
+    let fixed = crate::frame::HEIGHT;
     let mut x = l;
+    c.fill(Rect(l, fixed + 114., width, 1.), LINE, 0.);
     for (key, title, n, w) in [
-        (0, "全部", counts.total, 54.),
-        (1, "已绑定", counts.bound, 73.),
-        (2, "备用", counts.reserve, 60.),
-        (3, "待处理", pending, 78.),
-        (5, "即将到期", counts.soon, 94.),
+        (0, "全部", counts.total, 45.),
+        (1, "已绑定", counts.bound, 57.),
+        (2, "备用", counts.reserve, 45.),
+        (3, "待处理", pending, 57.),
+        (5, "即将到期", counts.soon, 90.),
     ] {
+        if key == 5 && filter.group != 5 {
+            continue;
+        }
+        let w = if n > 9 { w + 10. } else { w };
         workspace::tab(
             c,
-            Rect(x, top + 69., w, 46.),
+            Rect(x, fixed + 69., w, 46.),
             &format!("{title}  {n}"),
             filter.group == key,
             ("filter", key),
         );
-        x += w + 19.;
+        x += w + 27.;
     }
-    c.action(
-        Rect(end - 427., top + 74., 125., 35.),
-        "sort",
-        if filter.group_name.is_empty() {
-            "筛选与排序"
-        } else {
-            &filter.group_name
-        },
-        ("libraryFilters", 0),
-        false,
-    );
     workspace::search_box(
         c,
-        Rect(end - 290., top + 74., 290., 35.),
+        Rect(end - 290., fixed + 75., 290., 34.),
         &filter.query,
         "搜索账号、实例、标签或备注",
         ("searchAccounts", 0),
         ("clearAccounts", 0),
     );
-    let y = top + 133.;
-    let all = !ids.is_empty() && ids.iter().all(|k| sel.contains(k));
-    check(c, l + 4., y + 8., all, ("all", 0));
-    c.t(l + 28., y + 3., 38., "全选", 13, INK, false);
-    c.hit(Rect(l + 25., y, 38., 33.), ("all", 0));
-    let tags = Rect(l + 74., y, 113., 33.);
-    c.fill(tags, PAPER, 7.);
-    c.outline(tags, if c.over(tags) { TAB } else { LINE }, 7.);
-    c.hit(tags, ("tags", 0));
-    c.t(
-        tags.0 + 11.,
-        y + 3.,
-        78.,
-        if filter.tag.is_empty() {
-            "全部标签"
-        } else {
-            &filter.tag
-        },
-        13,
-        if filter.tag.is_empty() { INK } else { TAB },
-        false,
-    );
-    c.center(Rect(tags.0 + 86., y + 1., 18., 27.), "⌄", 15, SUB, false);
-    selector(
-        c,
-        l + 201.,
-        y,
-        "quality",
-        match filter.low_quality {
-            None => 0,
-            Some(true) => 1,
-            Some(false) => 2,
-        },
-        [
-            ("全部标记", 69.),
-            (&format!("降智 {}", counts.flagged), 67.),
-            (&format!("非降智 {}", counts.unflagged), 83.),
-        ],
-    );
-    c.glyph("sort", l + 446., y + 9., 15., SUB);
-    c.t(l + 468., y + 3., 79., "5 小时倒计时", 12, INK, false);
-    selector(
-        c,
-        l + 551.,
-        y,
-        "resetOrder",
-        order as usize,
-        [("默认", 49.), ("最短优先", 70.), ("最长优先", 70.)],
-    );
-    c.button(
-        Rect(end - 191., y, 103., 33.),
-        if state.details {
-            "收起详情"
-        } else {
-            "详细列表"
-        },
-        ("layout", if state.details { 1 } else { 2 }),
-        4,
-    );
-    c.fill(Rect(end - 74., y, 74., 34.), LINE, 8.);
-    for (j, icon) in ["grid", "list"].into_iter().enumerate() {
+    let y = fixed + 134.;
+    if sel.is_empty() {
+        for (dx, w, text) in [
+            (
+                0.,
+                118.,
+                if filter.group_name.is_empty() {
+                    "全部分组"
+                } else {
+                    filter.group_name.as_str()
+                },
+            ),
+            (
+                128.,
+                118.,
+                if filter.tag.is_empty() {
+                    "全部标签"
+                } else {
+                    filter.tag.as_str()
+                },
+            ),
+            (
+                256.,
+                132.,
+                match filter.low_quality {
+                    None => "全部标记",
+                    Some(true) => "降智",
+                    Some(false) => "非降智",
+                },
+            ),
+            (
+                398.,
+                177.,
+                match order {
+                    ResetOrder::Original => "5 小时重置时间",
+                    ResetOrder::Shortest => "5 小时重置时间 ↑",
+                    ResetOrder::Longest => "5 小时重置时间 ↓",
+                },
+            ),
+        ] {
+            workspace::dropdown(c, Rect(l + dx, y, w, 34.), text, ("libraryFilters", 0));
+        }
+        c.button(
+            Rect(end - 194., y, 98., 34.),
+            "批量任务",
+            ("libraryMenu", 0),
+            4,
+        );
+        c.fill(Rect(end - 74., y, 74., 34.), LINE, 8.);
+        for (j, icon) in ["grid", "list"].into_iter().enumerate() {
+            c.tile(
+                Rect(end - 71. + j as f32 * 34., y + 3., 34., 28.),
+                icon,
+                ("layout", j),
+                cards == (j == 0),
+            );
+        }
+    } else {
+        let panel = Rect(l, y - 3., width, 44.);
+        c.fill(panel, 0xf2f6ff, 9.);
+        c.outline(panel, 0xcdd9ff, 9.);
+        check(
+            c,
+            l + 15.,
+            y + 10.,
+            ids.iter().all(|j| sel.contains(j)),
+            ("all", 0),
+        );
+        c.t(
+            l + 44.,
+            y + 6.,
+            195.,
+            &format!("已选择 {} 个账号", sel.len()),
+            13,
+            TAB,
+            false,
+        );
         c.tile(
-            Rect(end - 71. + j as f32 * 34., y + 3., 34., 28.),
-            icon,
-            ("layout", j),
-            !state.details && cards == (j == 0),
+            Rect(end - 479., y + 2., 33., 33.),
+            "more",
+            ("libraryMenu", 0),
+            false,
+        );
+        c.button(
+            Rect(end - 439., y + 2., 104., 34.),
+            "取消选择",
+            ("unselect", 0),
+            4,
+        );
+        c.button(
+            Rect(end - 323., y + 2., 97., 34.),
+            "批量编辑",
+            ("editBatch", 0),
+            0,
+        );
+        c.action(
+            Rect(end - 216., y + 2., 106., 34.),
+            "history",
+            "任务记录",
+            ("history", 0),
+            false,
+        );
+        c.action(
+            Rect(end - 100., y + 2., 90., 34.),
+            "lab",
+            "测智",
+            ("libraryTest", 0),
+            true,
         );
     }
-    let mut start = top + 190.;
-    if state.details {
-        c.panel(Rect(l, start, width, 50.));
-        for (dx, label, n, ink) in [
-            (17., "验证通过", counts.verified, GREEN),
-            (156., "需要重新授权", errors, WARN),
-            (317., "待首次授权", counts.waiting, TAB),
-            (474., "待刷新验证", counts.retry, TAB),
-        ] {
-            c.dot(l + dx + 4., start + 25., 3.5, ink);
-            c.t(
-                l + dx + 15.,
-                start + 12.,
-                124.,
-                &format!("{label}  {n}"),
-                13,
-                ink,
-                false,
-            );
-        }
-        if pending > 0 {
-            c.button(
-                Rect(end - 146., start + 8., 130., 34.),
-                &format!("待处理（{pending}）"),
-                ("filter", 3),
-                3,
-            );
-        }
-        start += 62.;
-    }
+    let start = top + 190.;
     if ids.is_empty() {
         let empty = m.accounts.is_empty();
         c.panel(Rect(l, start, width, 259.));
@@ -1245,124 +1311,41 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>, at: i64) 
             } else {
                 "清除筛选"
             },
-            (if empty { "add" } else { "clearFilters" }, 0),
+            (if empty { "addSheet" } else { "clearFilters" }, 0),
             true,
         );
         return start + 275.;
     }
-    if cards {
+    let clip_top = fixed + 190.;
+    let available = (c.height - crate::frame::FOOT - clip_top).max(1.);
+    let rows = (((available + 16.) / 230.).floor() as usize).max(1);
+    let h = if cards {
+        (rows as f32 * 230. - 16.).min(available)
+    } else {
+        available
+    };
+    c.clip(Rect(l - 1., clip_top - 1., width + 2., h + 2.));
+    let index = c.hits.len();
+    let bottom = if cards {
         let cw = (width - 32.) / 3.;
         for (j, &k) in ids.iter().enumerate() {
             let x = l + (j % 3) as f32 * (cw + 16.);
             let y = start + (j / 3) as f32 * 230.;
-            if y <= c.height && y + 214. >= crate::frame::HEIGHT {
-                account_card(c, m, &state, k, Rect(x, y, cw, 214.), at);
+            if y < clip_top + h && y + 214. > clip_top {
+                account_card(c, m, state, k, Rect(x, y, cw, 214.), at);
             }
         }
-        return start + ids.len().div_ceil(3) as f32 * 230. + 2.;
+        start + ids.len().div_ceil(3) as f32 * 230. - 16. + available - h
+    } else {
+        compact(c, m, state, Rect(l, start, width, 0.), at)
+    };
+    c.pop();
+    for (r, _) in &mut c.hits[index..] {
+        let bottom = (r.1 + r.3).min(clip_top + h);
+        r.1 = r.1.max(clip_top);
+        r.3 = (bottom - r.1).max(0.);
     }
-    if !state.details {
-        return compact(c, m, &state, Rect(l, start, width, 0.), at);
-    }
-    let base = 69.;
-    let mut height = 0.;
-    let rows = ids
-        .chunks(1)
-        .map(|ids| {
-            let extra = ids
-                .iter()
-                .map(|&k| skydive_height(&m.accounts[k]))
-                .fold(0., f32::max);
-            let y = start + height;
-            height += base + extra;
-            (y, extra)
-        })
-        .collect::<Vec<_>>();
-    c.panel(Rect(l, start, width, height));
-    for (j, &k) in ids.iter().enumerate() {
-        let x = l;
-        let (y, extra) = rows[j];
-        if y > c.height || y + base + extra < crate::frame::HEIGHT {
-            continue;
-        }
-        let a = &m.accounts[k];
-        let status = Verification::for_account(m, a, tasks);
-        let selected = sel.contains(&k);
-        let r = Rect(x, y, width, base + extra);
-        if j > 0 {
-            c.fill(Rect(l, y, width, 1.), LINE, 0.)
-        }
-        if selected {
-            c.fill(Rect(l + 1., y + 1., width - 2., 67. + extra), 0xf5f8ff, 9.)
-        }
-        c.hit(r, ("select", k));
-        let edt = end;
-        let ey = y + 21.;
-        let proxy = Rect(edt - 90., ey, 27., 26.);
-        c.tile(proxy, "globe", ("accountProxy", k), false);
-        if m.account_proxy(k).is_some() {
-            c.dot(
-                proxy.0 + 21.,
-                ey + 6.,
-                3.,
-                if a.proxy.is_some() { BLUE } else { GREEN },
-            );
-        }
-        c.tile(
-            Rect(edt - 63., ey, 27., 26.),
-            "edit",
-            ("profileSheet", k),
-            false,
-        );
-        c.tile(Rect(edt - 36., ey, 27., 26.), "more", ("more", k), false);
-        let dy = -5.;
-        check(c, x + 16., y + 17. + dy, selected, ("select", k));
-        let email = m.account_label(k);
-        let name_w = width * 0.31 - 48.;
-        c.t(x + 41., y + 13. + dy, name_w, &email, 13, INK, false);
-        c.hit(Rect(x + 39., y + 13. + dy, name_w, 26.), ("more", k));
-        let updated = update_time(a.updated, at)
-            .map(|time| format!("额度更新  {time}"))
-            .unwrap_or_else(|| "额度尚未更新".into());
-        let split = x + width * 0.34;
-        assignment(c, m, k, x + 15., y + 35., width * 0.34 - 118.);
-        credit(c, k, a, split - 16., y + 35., false, status);
-        plan_line(
-            c,
-            Rect(split, y + if a.active() { 5. } else { 12. }, 166., 43.),
-            a,
-            false,
-        );
-        if a.active() {
-            c.t(split, y + 42., 166., &updated, 11, SUB, false);
-        }
-        let qx = split + 177.;
-        quota_pair(
-            c,
-            Rect(
-                qx,
-                y + if a.active() { 6. } else { 16. },
-                end - qx - 101.,
-                if a.active() { 59. } else { 37. },
-            ),
-            a,
-            k,
-            &state,
-            status,
-            at,
-        );
-        if extra > 0. {
-            skydive_meter(
-                c,
-                Rect(qx, y + 65., end - qx - 101., extra),
-                a,
-                k,
-                tasks,
-                at,
-            );
-        }
-    }
-    start + height + 16.
+    bottom
 }
 
 #[cfg(test)]

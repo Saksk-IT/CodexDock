@@ -118,15 +118,6 @@ fn quota(a: Option<&Account>, w: bool) -> (String, Option<i64>, Option<i32>) {
     }
 }
 const AMBER: u32 = 0xa65312;
-/// Text and bar colors for a remaining percentage.
-fn level(v: Option<i32>) -> (u32, u32) {
-    match v {
-        None => (SUB, LINE),
-        Some(..=19) => (RED, RED),
-        Some(20..=49) => (AMBER, 0xe0913a),
-        Some(_) => (GREEN, 0x22a37f),
-    }
-}
 /// How a free account fits the switcher, most usable first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Fit {
@@ -341,15 +332,13 @@ fn choice_dot(c: &Canvas, x: f32, y: f32, on: bool) {
 fn switcher(
     c: &mut Canvas,
     m: &Model,
-    picker: Popup,
+    picker: (usize, crate::app::workbench::Picker),
     offset: f32,
     selected: Option<usize>,
     operations: &std::collections::HashMap<String, Operation>,
     tasks: &Tasks,
 ) -> f32 {
-    let (Popup::Pick(i) | Popup::PickDetails(i)) = picker else {
-        unreachable!()
-    };
+    let (i, ui) = picker;
     let reserved = |k: usize| operations.values().any(|op| op.reserves(&m.accounts[k].id));
     let current = m.account(i);
     let owner = m.identity_owners();
@@ -376,17 +365,23 @@ fn switcher(
             .cmp(&fit(&m.accounts[b], ready.contains(&b)))
             .then_with(|| m.accounts[a].recommendation_order(&m.accounts[b]))
     });
-    let fits: Vec<_> = available
-        .iter()
-        .map(|&k| fit(&m.accounts[k], ready.contains(&k)))
-        .collect();
-    let recommended = fits
+    let recommended = available
         .first()
-        .filter(|&&f| f == Fit::Ready)
-        .map(|_| available[0]);
+        .copied()
+        .filter(|k| ready.contains(k) && fit(&m.accounts[*k], true) == Fit::Ready);
+    if ui.order > 0 {
+        let key = |k: usize| {
+            let value = m.accounts[k]
+                .limit(ui.order == 2)
+                .map(|(n, _)| f64::from(n))
+                .unwrap_or(f64::NAN);
+            codexdock_core::workbench::account_sort_key(value, false, true, 0.)
+        };
+        available.sort_by(|&a, &b| key(a).total_cmp(&key(b)));
+    }
     // Until the user clicks a row, the recommended account is preselected.
     let selected = selected.filter(|k| available.contains(k)).or(recommended);
-    if matches!(picker, Popup::Pick(_)) && c.height >= 610. {
+    {
         let h = (c.height - 24.).min(640.);
         let r = inspector::head(c, 750., h, "切换账号");
         let (l, y) = (r.0 + 26., r.1);
@@ -404,36 +399,66 @@ fn switcher(
             SUB,
             false,
         );
-        let (pct, _, _) = quota(current.map(|j| &m.accounts[j]), false);
+        let (pct, _, v) = quota(current.map(|j| &m.accounts[j]), false);
+        let low = v.is_some_and(|v| v <= 10);
         c.badge(
-            Rect(l + 560., y + 94., 138., 25.),
+            Rect(l + 598., y + 92., 96., 24.),
             &format!("5 小时剩余 {pct}"),
-            BLUE,
-            LIGHT,
+            if low { AMBER } else { BLUE },
+            if low { 0xfff3e6 } else { LIGHT },
         );
-        c.fill(Rect(r.0 + 1., y + 144., 748., 1.), LINE, 0.);
+        c.fill(Rect(l, y + 137., 698., 1.), LINE, 0.);
         c.t(l, y + 160., 78., "备用账号", 16, INK, true);
         c.t(
-            l + 80.,
+            l + 76.,
             y + 161.,
-            150.,
+            110.,
             &format!("{} 个", available.len()),
             13,
             SUB,
             false,
         );
         c.tile(
-            Rect(l + 436., y + 157., 34., 34.),
+            Rect(l + 442., y + 157., 34., 34.),
             "refresh",
             ("pickRefresh", 0),
             false,
         );
-        c.button(
-            Rect(l + 482., y + 155., 216., 36.),
-            "推荐顺序  ·  查看详细额度",
-            ("pickDetails", 0),
-            0,
+        let anchor = Rect(l + 489., y + 155., 209., 35.);
+        workspace::dropdown(
+            c,
+            anchor,
+            ["推荐顺序", "按 5 小时剩余排序", "按本周剩余排序"][ui.order.min(2)],
+            ("pickSort", 0),
         );
+        if ui.details {
+            let account = current.map(|k| &m.accounts[k]);
+            let stamp = account
+                .and_then(|a| {
+                    Local
+                        .timestamp_opt(a.updated, 0)
+                        .single()
+                        .filter(|_| a.updated > 0)
+                })
+                .map(|v| v.format("刷新于 %H:%M:%S").to_string())
+                .unwrap_or_else(|| "未刷新".into());
+            let (week, wt, _) = quota(account, true);
+            let (_, ht, _) = quota(account, false);
+            c.t(
+                l + 36.,
+                y + 111.,
+                652.,
+                &format!(
+                    "{}   ·   {stamp}   ·   5 小时 {} 重置    本周 {week}   {} 重置",
+                    account.map(plan).unwrap_or_default(),
+                    date(ht),
+                    date(wt)
+                ),
+                11,
+                SUB,
+                false,
+            );
+        }
         for (x, t) in [
             (34., "账号"),
             (305., "5 小时剩余"),
@@ -443,23 +468,29 @@ fn switcher(
             c.t(l + x, y + 207., 118., t, 13, SUB, true);
         }
         let top = y + 238.;
-        let height = h - 409.;
-        let step = (height / available.len().clamp(4, 6) as f32).min(57.);
-        let content = available.len() as f32 * step;
+        let height = (h - 409.).max(53.);
+        let step = if ui.details { 82. } else { 57. };
+        let content = available.len() as f32 * step
+            + if ui.details {
+                unavailable.len() as f32 * 42.
+            } else {
+                0.
+            };
         let max = (content - height).max(0.);
         let offset = offset.clamp(0., max);
         let area = Rect(l - 2., top, 702., height);
-        if available.is_empty() {
+        if content == 0. {
             c.center(
                 area,
-                "暂无可切换的账号，可在详细列表查看占用原因",
+                "暂无可切换的账号，可展开详情查看占用原因",
                 14,
                 SUB,
                 false,
             );
         }
         c.clip(area);
-        for (n, (&k, &f)) in available.iter().zip(&fits).enumerate() {
+        for (n, &k) in available.iter().enumerate() {
+            let f = fit(&m.accounts[k], ready.contains(&k));
             let yy = top + n as f32 * step - offset;
             let start = yy.max(top);
             let end = (yy + step).min(top + height);
@@ -468,9 +499,9 @@ fn switcher(
             }
             let row = Rect(l, yy + 1., 698., step - 3.);
             let on = Some(k) == selected;
-            let mid = yy + step / 2.;
+            let mid = yy + 27.;
             if on || c.over(row) {
-                c.fill(row, if on { LIGHT } else { BG }, 8.);
+                c.fill(row, if on { 0xf2f6ff } else { BG }, 8.);
                 if on {
                     c.outline(row, 0xb5c8ff, 8.);
                 }
@@ -480,9 +511,29 @@ fn switcher(
             choice_dot(c, l + 18., mid, on);
             c.hit(Rect(l, start, 698., end - start), ("candidate", k));
             let a = &m.accounts[k];
-            c.t(l + 35., mid - 14., 263., &m.account_label(k), 14, INK, on);
+            c.t(l + 35., mid - 14., 263., &m.account_label(k), 13, INK, on);
+            if ui.details {
+                let time = Local
+                    .timestamp_opt(a.updated, 0)
+                    .single()
+                    .filter(|_| a.updated > 0)
+                    .map(|v| v.format("刷新于 %H:%M").to_string())
+                    .unwrap_or_else(|| "未刷新".into());
+                c.t(l + 35., yy + 44., 263., &plan(a), 12, SUB, false);
+                c.t(l + 568., yy + 44., 124., &time, 11, SUB, false);
+            }
             for (x, week) in [(305., false), (436., true)] {
-                let (s, _, v) = quota(Some(a), week);
+                let (s, t, v) = quota(Some(a), week);
+                if ui.details {
+                    let timing = if t.is_some() {
+                        format!("{} {}", date(t), if v == Some(0) { "恢复" } else { "重置" })
+                    } else if v.is_some() {
+                        "尚未起算".into()
+                    } else {
+                        "暂无数据".into()
+                    };
+                    c.t(l + x, yy + 44., 131., &timing, 11, SUB, false);
+                }
                 c.t(l + x, mid - 14., 52., &s, 14, INK, true);
                 c.fill(Rect(l + x + 47., mid - 2., 60., 4.), LINE, 2.);
                 if let Some(q) = v.filter(|v| *v > 0) {
@@ -513,6 +564,34 @@ fn switcher(
                 bg,
             );
         }
+        if ui.details {
+            for (n, &k) in unavailable.iter().enumerate() {
+                let line = top + available.len() as f32 * step + n as f32 * 42. - offset;
+                if line + 42. <= top || line >= top + height {
+                    continue;
+                }
+                c.glyph("lock", l + 10., line + 12., 15., SUB);
+                c.t(
+                    l + 35.,
+                    line + 7.,
+                    380.,
+                    &m.account_label(k),
+                    13,
+                    SUB,
+                    false,
+                );
+                let reason = owner(k)
+                    .map(|u| format!("实例 {:02} 已占用", m.units[u].number))
+                    .unwrap_or_else(|| {
+                        if reserved(k) {
+                            "操作中".into()
+                        } else {
+                            m.accounts[k].access.text().into()
+                        }
+                    });
+                c.right(l + 414., line + 7., 267., &reason, 12, SUB, false);
+            }
+        }
         c.pop();
         if max > 0. {
             let thumb = (height * height / content).max(18.);
@@ -535,20 +614,34 @@ fn switcher(
             INK,
             false,
         );
-        c.t(
-            l,
-            y + h - 126.,
-            690.,
-            &format!(
-                "另有 {} 个账号不可选。核验未通过时不更改原绑定。",
+        let eligible = available.iter().filter(|k| ready.contains(*k)).count();
+        let spent = available
+            .iter()
+            .filter(|&&k| fit(&m.accounts[k], ready.contains(&k)) == Fit::Spent)
+            .count();
+        let note = if ui.details {
+            format!(
+                "{eligible} 个符合规则   ·   {spent} 个额度已用完   ·   {} 个不可选",
                 unavailable.len()
-            ),
-            13,
-            AMBER,
-            false,
+            )
+        } else if u.profile.last_pid.is_some() {
+            "退出超时请核对进程状态，再按提示处理。".into()
+        } else {
+            "仅更改当前实例，核验未通过时不更改原绑定。".into()
+        };
+        c.t(l, y + h - 126., 524., &note, 13, AMBER, false);
+        c.button(
+            Rect(l + 536., y + h - 131., 160., 35.),
+            if ui.details {
+                "收起详情"
+            } else {
+                "额度与占用详情"
+            },
+            ("pickDetails", 0),
+            4,
         );
         if available.is_empty() {
-            inspector::footer(c, r, "取消", "添加账号", ("add", 0), false);
+            inspector::footer(c, r, "取消", "添加账号", ("addSheet", 0), false);
         } else if let Some(k) = selected.filter(|k| available.contains(k)) {
             inspector::footer(
                 c,
@@ -565,328 +658,24 @@ fn switcher(
         } else {
             inspector::footer(c, r, "", "取消", ("back", 0), false);
         }
-        return max;
-    }
-    let spent = fits.iter().filter(|&&f| f == Fit::Spent).count();
-    let usable = fits.iter().filter(|&&f| f == Fit::Ready).count();
-    // Exhausted accounts sit under their own heading at the end of the list.
-    let divider = if spent > 0 && spent < available.len() {
-        30.
-    } else {
-        0.
-    };
-    let row_y = |index: usize| {
-        index as f32 * 71.
-            + if fits[index] == Fit::Spent {
-                divider
-            } else {
-                0.
-            }
-    };
-    let content =
-        available.len().max(1) as f32 * 71. + divider + unavailable.len().div_ceil(3) as f32 * 36.;
-    let h = (content + 292.).max(385.).min(c.height - 44.);
-    let x = (WIDTH - 640.) / 2.;
-    let y = (c.height - h) * 0.5;
-    let u = &m.units[i];
-    let l = x + 22.;
-    c.panel(Rect(x, y, 640., h));
-    c.t(
-        l,
-        y + 25.,
-        524.,
-        &format!("切换账号　实例 {:02}", u.number),
-        18,
-        INK,
-        true,
-    );
-    c.tile(
-        Rect(x + 586., y + 22., 32., 32.),
-        "close",
-        ("back", 0),
-        false,
-    );
-    c.fill(Rect(l, y + 70., 596., 95.), BG, 11.);
-    mark(c, l + 15., y + 83., u.number, 24.);
-    c.t(l + 45., y + 82., 145., &u.profile.name, 13, INK, true);
-    let account = current.map(|k| &m.accounts[k]);
-    let stamp = account
-        .filter(|a| a.updated > 0)
-        .and_then(|a| Local.timestamp_opt(a.updated, 0).single())
-        .map(|v| v.format("刷新于 %H:%M:%S").to_string())
-        .unwrap_or_else(|| "当前账号".to_owned());
-    c.right(l + 168., y + 82., 136., &stamp, 12, SUB, false);
-    c.t(
-        l + 15.,
-        y + 110.,
-        292.,
-        &current
-            .map(|k| m.account_label(k))
-            .unwrap_or_else(|| "未登录".to_owned()),
-        13,
-        INK,
-        false,
-    );
-    c.t(
-        l + 15.,
-        y + 131.,
-        292.,
-        &account.map(plan).unwrap_or_default(),
-        12,
-        SUB,
-        false,
-    );
-    for (n, &color) in TONES.iter().take(2).enumerate() {
-        let xx = l + 321. + 136. * n as f32;
-        let (s, time, value) = quota(account, n == 1);
-        c.t(
-            xx,
-            y + 90.,
-            68.,
-            if n == 0 { "5 小时" } else { "周额度" },
-            12,
-            INK,
-            false,
-        );
-        c.right(xx + 64., y + 90., 59., &s, 14, INK, true);
-        c.fill(Rect(xx, y + 118., 123., 4.), LINE, 2.);
-        if let Some(value) = value {
-            c.fill(Rect(xx, y + 118., 1.23 * value as f32, 4.), color, 2.)
-        }
-        let label = if time.is_some() {
-            format!("{} 重置", date(time))
-        } else if value.is_some() {
-            "尚未起算".into()
-        } else {
-            "暂无数据".into()
-        };
-        c.t(xx, y + 120., 123., &label, 11, SUB, false);
-    }
-    c.t(
-        l,
-        y + 184.,
-        130.,
-        &format!("空闲账号（{}）", available.len()),
-        14,
-        INK,
-        true,
-    );
-    if !available.is_empty() {
-        let mut summary = vec![if usable > 0 {
-            format!("{usable} 个符合规则")
-        } else {
-            "暂无符合规则的账号".into()
-        }];
-        if spent > 0 {
-            summary.push(format!("{spent} 个额度已用完"));
-        }
-        c.t(
-            l + 128.,
-            y + 185.,
-            330.,
-            &summary.join(" · "),
-            12,
-            if usable > 0 { GREEN } else { SUB },
-            false,
-        );
-    }
-    c.glyph("sort", l + 481., y + 190., 15., SUB);
-    c.t(l + 504., y + 184., 64., "可用额度", 12, SUB, false);
-    c.tile(
-        Rect(l + 565., y + 181., 30., 32.),
-        "refresh",
-        ("pickRefresh", 0),
-        false,
-    );
-    let top = y + 221.;
-    let bottom = y + h - 66.;
-    let max = (content - bottom + top).max(0.);
-    let offset = offset.min(max);
-    c.clip(Rect(l - 2., top - 1., 600., bottom - top + 1.));
-    if available.is_empty() {
-        c.center(
-            Rect(l, top - offset, 596., 64.),
-            "暂无空闲账号，请先添加或完成授权",
-            14,
-            SUB,
-            false,
-        )
-    }
-    if divider > 0. {
-        let yy = top + row_y(available.len() - spent) - divider - offset;
-        if yy + 24. >= top && yy < bottom {
-            c.line(l, yy + 15., l + 596., yy + 15., LINE, 1.);
-            let label = format!("额度已用完（{spent}）· 恢复前无法使用");
-            c.fill(Rect(l + 12., yy + 3., 232., 24.), PAPER, 0.);
-            c.t(l + 18., yy + 2., 226., &label, 12, SUB, true);
-        }
-    }
-    for (index, &k) in available.iter().enumerate() {
-        let yy = top + row_y(index) - offset;
-        if yy + 64. < top || yy >= bottom {
-            continue;
-        }
-        let a = &m.accounts[k];
-        let f = fits[index];
-        let dim = f == Fit::Spent;
-        let r = Rect(l, yy, 596., 64.);
-        let picked = selected == Some(k);
-        let best = recommended == Some(k);
-        c.fill(
-            r,
-            if picked {
-                LIGHT
-            } else if dim {
-                0xfafbfc
-            } else {
-                PAPER
-            },
-            10.,
-        );
-        c.outline(
-            r,
-            if picked || c.over(r) {
-                BLUE
-            } else if best {
-                0x8fd0b8
-            } else {
-                LINE
-            },
-            10.,
-        );
-        c.dot(l + 20., yy + 32., 8., if picked { BLUE } else { 0xd9dfe9 });
-        c.dot(l + 20., yy + 32., if picked { 3. } else { 7. }, PAPER);
-        c.t(
-            l + 37.,
-            yy + 9.,
-            198.,
-            &m.account_label(k),
-            13,
-            if dim { SUB } else { INK },
-            true,
-        );
-        c.t(l + 37., yy + 30., 198., &plan(a), 11, SUB, false);
-        for n in 0..2 {
-            let xx = l + 248. + n as f32 * 128.;
-            let (s, t, v) = quota(Some(a), n == 1);
-            let (ink, bar) = level(v);
-            c.t(
-                xx,
-                yy + 5.,
-                60.,
-                if n == 0 { "5 小时" } else { "周额度" },
-                11,
-                SUB,
-                false,
+        if ui.menu {
+            c.hits.retain(|(_, a)| crate::frame::is_system(Some(*a)));
+            workspace::drop_menu(
+                c,
+                Some(anchor),
+                &[
+                    ("sort", "推荐顺序", ("pickOrder", 0)),
+                    ("sort", "按 5 小时剩余排序", ("pickOrder", 1)),
+                    ("sort", "按本周剩余排序", ("pickOrder", 2)),
+                ],
             );
-            c.right(xx + 52., yy + 4., 60., &s, 13, ink, true);
-            c.fill(Rect(xx, yy + 31., 112., 5.), LINE, 2.5);
-            if let Some(v) = v.filter(|&v| v > 0) {
-                c.fill(Rect(xx, yy + 31., 1.12 * v.min(100) as f32, 5.), bar, 2.5);
-            }
-            let when = if t.is_some() {
-                format!("{} {}", date(t), if v == Some(0) { "恢复" } else { "重置" })
-            } else if v.is_some() {
-                "尚未起算".into()
-            } else {
-                "暂无数据".into()
-            };
-            c.t(xx, yy + 36., 120., &when, 11, SUB, false);
         }
-        let (text, fg, bg) = match f {
-            Fit::Ready if best => ("推荐", PAPER, GREEN),
-            Fit::Ready => ("符合规则", GREEN, 0xe5f6ef),
-            Fit::Verify => ("切换时验证", AMBER, 0xfff3e6),
-            Fit::Manual => manual_reason(a, rule),
-            Fit::LowQuality => ("已标记降智", RED, 0xffeeee),
-            Fit::Spent => ("额度已用完", RED, 0xffeeee),
-        };
-        let w = 22. + 12. * text.chars().count() as f32;
-        c.badge(Rect(l + 584. - w, yy + 10., w, 22.), text, fg, bg);
-        let stamp = Local
-            .timestamp_opt(a.updated, 0)
-            .single()
-            .filter(|_| a.updated > 0)
-            .map(|d| d.format("刷新于 %H:%M").to_string())
-            .unwrap_or("未刷新".into());
-        c.right(l + 480., yy + 34., 104., &stamp, 11, SUB, false);
-        let vis = yy.max(top);
-        c.hit(
-            Rect(l, vis, 596., (yy + 64.).min(bottom) - vis),
-            ("candidate", k),
-        )
+        max
     }
-    let base = top + available.len().max(1) as f32 * 71. + divider - offset;
-    for (n, &k) in unavailable.iter().enumerate() {
-        let yy = base + (n / 3) as f32 * 36.;
-        if yy < top - 30. || yy > bottom {
-            continue;
-        }
-        let xx = l + (n % 3) as f32 * 200.;
-        let a = &m.accounts[k];
-        c.fill(Rect(xx, yy, 194., 29.), BG, 6.);
-        c.glyph("lock", xx + 8., yy + 8., 13., SUB);
-        c.t(
-            xx + 26.,
-            yy + 1.,
-            83.,
-            a.contact.email.split('@').next().unwrap_or(""),
-            11,
-            SUB,
-            false,
-        );
-        let reason = owner(k)
-            .map(|u| format!("实例 {:02} 已占用", m.units[u].number))
-            .unwrap_or_else(|| {
-                if reserved(k) {
-                    "操作中".into()
-                } else {
-                    a.access.text().into()
-                }
-            });
-        c.right(xx + 102., yy + 1., 84., &reason, 11, SUB, false);
-    }
-    c.pop();
-    if max > 0. {
-        let t = bottom - top;
-        let height = (t * t / content).max(21.);
-        c.fill(
-            Rect(l + 601., top + offset / max * (t - height), 4., height),
-            0xb4bfd1,
-            2.,
-        )
-    }
-    c.glyph("guard", l, y + h - 47., 15., SUB);
-    c.t(
-        l + 21.,
-        y + h - 52.,
-        180.,
-        &format!("仅更改实例 {:02}", u.number),
-        12,
-        SUB,
-        false,
-    );
-    c.button(
-        Rect(l + 430., y + h - 57., 55., 35.),
-        "取消",
-        ("back", 0),
-        0,
-    );
-    let r = Rect(l + 493., y + h - 57., 103., 35.);
-    if available.is_empty() {
-        c.action(r, "plus", "添加账号", ("add", 0), true);
-    } else if let Some(k) = selected.filter(|k| available.contains(k)) {
-        c.action(r, "arrow", "确认选择", ("choose", i * 100000 + k), true)
-    } else {
-        c.fill(r, 0x93a9ee, 8.);
-        c.glyph("arrow", r.0 + 13., r.1 + 9., 16., PAPER);
-        c.t(r.0 + 36., r.1 + 4., 65., "确认选择", 13, PAPER, true)
-    }
-    max
 }
+
 #[path = "proxy_view.rs"]
 mod proxy_view;
-
 fn menu(c: &mut Canvas, title: &str, items: Vec<(&str, &'static str, u8)>, ix: usize) {
     let (x, y) = box_head(c, 454., 91. + items.len() as f32 * 49., title);
     for (j, (label, key, style)) in items.into_iter().enumerate() {
@@ -1147,9 +936,7 @@ impl App {
                 &self.test_batches,
             ),
             5 => activity::usage(c, m, &self.ui, top, self.week),
-            SETTINGS => {
-                workspace::settings(c, m, &self.ui, top, &self.desktop, &self.updater.status)
-            }
+            SETTINGS => workspace::settings(c, m, &self.ui, top, &self.desktop, &self.updater),
             2 if !self.ui.rules_open && self.scope.is_none() => {
                 automation::board(c, m, top, &self.ui, &self.operations, &self.tasks)
             }
@@ -1205,6 +992,20 @@ impl App {
         }
         crate::frame::title(c, zoomed, self.updater.ready() && !modal);
         workspace::chrome(c, m, self.page, self.scope, &self.ui, &self.tasks);
+        if self.page == 1 && self.tasks.counts().all(|(_, q, r)| q + r == 0) {
+            library::footer(
+                c,
+                m,
+                &self.ui,
+                (
+                    visible.len(),
+                    self.cards_view,
+                    self.library_details,
+                    self.scroll,
+                    self.end,
+                ),
+            );
+        }
         let anchor = self.popup.and_then(|popup| {
             let key = match popup {
                 Popup::More(k) | Popup::AccountTools(k) => ("more", k),
@@ -1216,6 +1017,9 @@ impl App {
                     },
                     i,
                 ),
+                Popup::LibraryMenu => ("libraryMenu", 0),
+                Popup::RateMenu(j) => ("rateMenu", j),
+                Popup::TaskMenu if self.page == 1 => ("libraryMenu", 0),
                 Popup::TaskMenu => ("taskMenu", 0),
                 Popup::UsageFilter => ("usageFilter", 0),
                 _ => return None,
@@ -1238,6 +1042,8 @@ impl App {
                         | Popup::More(_)
                         | Popup::AccountTools(_)
                         | Popup::TaskMenu
+                        | Popup::LibraryMenu
+                        | Popup::RateMenu(_)
                         | Popup::UsageFilter
                 )
             ) {
@@ -1275,6 +1081,22 @@ impl App {
                 Popup::TaskKinds | Popup::SessionUnits(_) => {
                     workspace::filter_menu(c, m, &self.ui, p, self.scroll)
                 }
+                Popup::LibraryMenu => library::actions(
+                    c,
+                    anchor,
+                    self.library_details,
+                    !self.selected.is_empty(),
+                    m.accounts.iter().filter(|a| a.expiring()).count(),
+                ),
+                Popup::RateMenu(j) => workspace::interval_menu(
+                    c,
+                    anchor,
+                    if j == 0 {
+                        m.running_interval()
+                    } else {
+                        m.refresh
+                    },
+                ),
                 Popup::UsageFilter => {
                     let rows = codexdock_core::workbench::SCOPES
                         .iter()
@@ -1660,11 +1482,11 @@ impl App {
                         )
                     }
                 }
-                picker @ (Popup::Pick(_) | Popup::PickDetails(_)) => {
+                Popup::Pick(i) => {
                     self.sheet_end = switcher(
                         c,
                         m,
-                        picker,
+                        (i, self.ui.picker),
                         self.sheet,
                         self.picked,
                         &self.operations,

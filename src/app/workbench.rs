@@ -140,8 +140,16 @@ impl Dialogue {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct Picker {
+    pub details: bool,
+    pub menu: bool,
+    pub order: usize,
+}
+
 #[derive(Default)]
 pub struct Workbench {
+    pub picker: Picker,
     pub(super) quota_result: Option<(u64, usize, Option<usize>)>,
     pub dialogue: Option<Dialogue>,
     pub composer: Option<super::composer::TaskDraft>,
@@ -333,6 +341,14 @@ impl App {
                 draft.menu = None;
             }
             "applyFilters" => {
+                let clear = self.filter.group_name != draft.choices[0][draft.selected[0]]
+                    || self.filter.tag != draft.choices[1][draft.selected[1]]
+                    || self.filter.low_quality
+                        != match draft.selected[2] {
+                            1 => Some(true),
+                            2 => Some(false),
+                            _ => None,
+                        };
                 self.filter
                     .group_name
                     .clone_from(&draft.choices[0][draft.selected[0]]);
@@ -345,7 +361,9 @@ impl App {
                     _ => None,
                 };
                 self.reset_order = draft.order;
-                self.selected.clear();
+                if clear {
+                    self.selected.clear();
+                }
                 self.scroll = 0.;
                 self.dismiss();
             }
