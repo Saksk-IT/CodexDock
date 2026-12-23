@@ -169,6 +169,9 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
         "跟随绑定实例".into()
     };
     match d.page {
+        UnitEdit | UnitNetwork | UnitAccount | UnitRate | UnitClient | UnitFolder => {
+            unit_editor::draw(c, m, d)
+        }
         Profile => {
             let add = count == 0;
             let title = if add {

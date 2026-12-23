@@ -7,13 +7,14 @@ pub const TASKS: usize = 7;
 pub const SESSIONS: usize = 8;
 pub const DETAIL: usize = 9;
 pub const SETTINGS: usize = 10;
-pub const TASK_KINDS: [&str; 7] = [
+pub const TASK_KINDS: [&str; 8] = [
     "全部类型",
     "账号测智",
     "提前唤醒",
     "刷新额度",
     "会话恢复",
     "账号授权",
+    "启动实例",
     "其他",
 ];
 pub fn task_label(title: &str) -> &str {
@@ -153,6 +154,7 @@ pub struct Workbench {
     pub search: String,
     pub tab: usize,
     pub rail_start: usize,
+    pub pins: HashSet<String>,
     pub tour: Option<usize>,
     before_tour: Option<bool>,
     pub settings_tab: usize,
@@ -371,6 +373,10 @@ impl App {
             Err(_) => Err(anyhow::anyhow!("启动 CLI 的操作已中止")),
         };
         let name = task.name.clone();
+        let unit =
+            self.data.units.iter().position(|u| {
+                u.profile.id == task.unit && u.bound() == Some(task.account.as_str())
+            });
         let count = task.count;
         let action = if count == 0 {
             "启动 CLI"
@@ -399,6 +405,9 @@ impl App {
             },
         );
         self.ui.completed.truncate(100);
+        if let Some(i) = unit.filter(|_| count == 0 && state == "已完成") {
+            self.unit_feedback(i, "cli");
+        }
         self.toast(message);
         true
     }

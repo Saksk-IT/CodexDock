@@ -19,6 +19,12 @@ pub enum Page {
     Export,
     CheckExport,
     Notice,
+    UnitEdit,
+    UnitAccount,
+    UnitNetwork,
+    UnitFolder,
+    UnitClient,
+    UnitRate,
 }
 
 #[derive(Default)]
@@ -37,6 +43,7 @@ pub struct Inspector {
     pub page: Page,
     pub previous: Vec<Page>,
     pub notice: Notice,
+    pub unit: super::unit_editor::Draft,
     pub ids: Vec<(String, Workspace)>,
     pub contact: Contact,
     pub network: Option<Uuid>,
@@ -396,6 +403,14 @@ impl App {
                 };
                 self.dismiss();
                 return self.handle(action);
+            }
+            (UnitEdit | UnitAccount | UnitNetwork | UnitFolder | UnitClient | UnitRate, _) => {
+                return self.unit_control(key, k)
+            }
+            (Notice, "noticeOK") if d.notice.action.0 == "applyArchive" => {
+                let i = d.unit.index(&self.data).context("实例已变化")?;
+                self.submit(("removeUnit", i), vec![])?;
+                self.dismiss();
             }
             (Notice, "noticeOK") => {
                 let action = d.notice.action;

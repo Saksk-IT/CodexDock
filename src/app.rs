@@ -24,6 +24,7 @@ pub(crate) mod composer;
 pub(crate) mod inspector;
 mod operations;
 mod panels;
+pub(crate) mod unit_editor;
 pub(crate) mod workbench;
 pub use operations::Operation;
 pub(crate) use panels::Authorization;
@@ -1616,6 +1617,7 @@ impl App {
         self.popup = None;
         self.sheet = 0.;
         match key {
+            "createUnit"|"unitSheet"|"editClient"|"editFolder"|"showRate"|"archiveUnit"=>return self.unit_panel(key,k),
             "profileSheet"|"addSheet"|"editBatch"|"authSheet"|"authFull"|"importSheet"|"exportSheet"=>return self.open_inspector(key,k),
             "applyManual" => return self.restore_sessions(true),
             "monitorInfo"=>self.prompt("任务栏会话监控","通过实例的本机连接读取会话状态。","仅显示运行中和等待交互的会话，不自动处理审批。","guard","监控设置",("interval",0)),
@@ -1817,7 +1819,7 @@ impl App {
                 "确认重启",
                 &[],
             )?,
-            "focus" => self.focus_unit(k)?,
+            "focus" => { self.focus_unit(k)?;self.unit_feedback(k,"focus"); }
             "stop" => self.form(
                 ("stop", k),
                 "停止当前实例",
@@ -2247,6 +2249,7 @@ impl App {
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
             "panelInput" => return self.inspector.input(k, v),
+            "unitInput" => return self.unit_input(k, v),
             "draftMessage" => return self.apply_message(v),
             "draftLimit" | "draftPrompt" => return self.edit_rule_field(key, &v),
             "sessionSearch" => {
@@ -2326,6 +2329,11 @@ impl App {
                     u.name = v[0].clone();
                     u.working_dir = path;
                     u.launch_mode = mode
+                }
+                if self.popup == Some(Popup::Inspector)
+                    && self.inspector.unit.route != self.inspector.unit.original
+                {
+                    self.data.units[k].configure_proxy(self.inspector.unit.route);
                 }
             }
             "release" => {

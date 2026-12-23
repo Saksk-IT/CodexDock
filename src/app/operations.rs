@@ -1004,6 +1004,8 @@ impl App {
             // An unrelated task list or another instance's menu can stay open.
             if matches!(self.popup, Some(Popup::Options(j) | Popup::Pick(j) | Popup::PickDetails(j)
                 | Popup::Recover(j) | Popup::CheckSession(j) | Popup::Proxy(Target::Unit(j))) if j == i)
+                || self.popup == Some(Popup::Inspector)
+                    && self.inspector.unit.index(&self.data) == Some(i)
                 || self.popup == Some(Popup::BatchSettings)
                 || self.popup == Some(Popup::Batch(i)) && self.batch_view.lock().unwrap().batch == 0
             {
@@ -1323,6 +1325,16 @@ impl App {
                     } else {
                         "已停止，账号绑定已保留"
                     };
+                    if op.trace().is_none() && op.run && op.title == "启动 Codex 实例" {
+                        self.unit_feedback(
+                            i,
+                            if self.data.units[i].profile.launch_mode == InstanceLaunchMode::Cli {
+                                "cli"
+                            } else {
+                                "start"
+                            },
+                        );
+                    }
                     self.toast(format!("实例 {number:02} {action}"));
                     changed = true;
                     return false;

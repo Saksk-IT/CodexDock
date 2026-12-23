@@ -350,9 +350,9 @@ impl App {
             ("profileSheet", 2),
             ("unitMenu", 0),
             ("pick", 0),
-            ("editUnit", 0),
-            ("unitClient", 0),
-            ("unitFolders", 0),
+            ("unitSheet", 0),
+            ("editClient", 0),
+            ("editFolder", 0),
             ("usageDetail", 2),
         ] {
             self.click_visible(action);

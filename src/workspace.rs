@@ -299,7 +299,7 @@ pub(super) fn chrome(
         c.t(left + 24., 444., 112., "我的实例", 12, SUB, true);
     }
     let plus = Rect(if folded { mid - 15. } else { end - 49. }, 442., 30., 30.);
-    c.tile(plus, "plus", ("new", 0), false);
+    c.tile(plus, "plus", ("createUnit", 0), false);
     if c.over(plus) {
         tip = Some((457., "新建实例"));
     }
@@ -307,10 +307,14 @@ pub(super) fn chrome(
     let first = ui.rail_start.min(m.units.len().saturating_sub(max));
     if m.units.is_empty() {
         if !folded {
-            c.button(row(493.), "＋ 新建实例", ("new", 0), 4);
+            c.button(row(493.), "＋ 新建实例", ("createUnit", 0), 4);
         }
     } else {
-        for (j, (i, u)) in m.units.iter().enumerate().skip(first).take(max).enumerate() {
+        let mut units = m.units.iter().enumerate().collect::<Vec<_>>();
+        if !ui.pins.is_empty() {
+            units.sort_by_key(|(_, u)| !ui.pins.contains(&u.profile.id));
+        }
+        for (j, (i, u)) in units.into_iter().skip(first).take(max).enumerate() {
             let cy = 493. + j as f32 * 38.;
             let rect = row(cy);
             let current = page == DETAIL && scope == Some(i);
@@ -552,6 +556,12 @@ pub(super) fn chrome(
                 )
             };
             c.right(r.0 + r.2 - 402., foot + 10., 376., &label, 12, SUB, false);
+            if let Some(i) = scope.filter(|_| page == DETAIL) {
+                c.hit(
+                    Rect(r.0 + r.2 - 265., foot + 4., 228., 37.),
+                    ("showRate", i),
+                );
+            }
             c.tile(
                 Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
                 "settings",
@@ -875,7 +885,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
             Rect(right - 116., top + 13., 116., 35.),
             "plus",
             "新建实例",
-            ("new", 0),
+            ("createUnit", 0),
             true,
         );
     }
@@ -1388,7 +1398,7 @@ pub(super) fn detail(
     c.button(
         Rect(right - 98., y + 16., 80., 34.),
         "编辑",
-        ("editUnit", i),
+        ("unitSheet", i),
         4,
     );
     let rule = m.rule(i);
@@ -1418,8 +1428,8 @@ pub(super) fn detail(
         .launch_proxy()
         .map_or("默认网络", |id| m.proxy_name(id));
     for (j, (name, label, key)) in [
-        ("客户端", client, "unitClient"),
-        ("工作目录", folder, "unitFolders"),
+        ("客户端", client, "editClient"),
+        ("工作目录", folder, "editFolder"),
         ("代理", proxy, "detailProxy"),
         ("自动恢复", mode, "rule"),
     ]
@@ -1755,7 +1765,7 @@ pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, s
         if p == Popup::TaskKinds && i > 0 {
             c.glyph(
                 [
-                    "check", "lab", "alarm", "refresh", "history", "key", "focus",
+                    "check", "lab", "alarm", "refresh", "history", "key", "focus", "more",
                 ][i],
                 x + 16.,
                 row.1 + 10.,
@@ -2301,7 +2311,9 @@ pub(super) fn records(
         for (i, r) in items.iter().enumerate() {
             let failed = r.state == "失败";
             let replied = r.title == "提前唤醒" && r.state == "已完成";
-            let result = if replied {
+            let result = if r.title == "启动实例" && !r.message.is_empty() {
+                r.message.as_str()
+            } else if replied {
                 "已收到回复"
             } else if failed {
                 "查看失败原因"
@@ -2349,7 +2361,11 @@ pub(super) fn records(
         );
         if ui.task_kind != 0 {
             rows.retain(|r| {
-                TASK_KINDS.iter().position(|t| *t == r.title).unwrap_or(6) == ui.task_kind
+                TASK_KINDS
+                    .iter()
+                    .position(|t| *t == r.title)
+                    .unwrap_or(TASK_KINDS.len() - 1)
+                    == ui.task_kind
             });
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.stamp));
@@ -2633,7 +2649,7 @@ pub(super) fn records(
     y + 6.
 }
 
-fn rate(seconds: i64) -> String {
+pub(super) fn rate(seconds: i64) -> String {
     match seconds {
         0 => "手动刷新".to_owned(),
         n if n % 60 == 0 => format!("每 {} 分钟刷新", n / 60),
@@ -3036,7 +3052,7 @@ pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {
         ("user", "查看账号与额度", "detail"),
         ("reply", "最近会话", "detailRecent"),
         ("terminal", "启动 CLI", "unitCli"),
-        ("pen", "编辑实例", "editUnit"),
+        ("pen", "编辑实例", "unitSheet"),
         ("globe", "设置代理", "detailProxy"),
         ("history", "会话恢复", "rule"),
     ];
@@ -3045,6 +3061,8 @@ pub(super) fn unit_menu(c: &mut Canvas, m: &Model, i: usize, ui: &Workbench) {
             ("refresh", "重启实例", "restart"),
             ("stop", "退出实例", "stop"),
         ]);
+    } else {
+        rows.push(("folder", "归档实例", "archiveUnit"));
     }
     rows.push(("more", "更多操作", "options"));
     c.hit(

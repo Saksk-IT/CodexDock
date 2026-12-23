@@ -318,6 +318,8 @@ mod automation;
 mod inspector;
 #[path = "library.rs"]
 mod library;
+#[path = "unit_editor.rs"]
+mod unit_editor;
 fn box_head(c: &mut Canvas, w: f32, h: f32, title: &str) -> (f32, f32) {
     let x = (WIDTH - w) / 2.;
     let y = (c.height - h) / 2.;
@@ -383,7 +385,7 @@ fn switcher(
         .filter(|&&f| f == Fit::Ready)
         .map(|_| available[0]);
     // Until the user clicks a row, the recommended account is preselected.
-    let selected = selected.or(recommended);
+    let selected = selected.filter(|k| available.contains(k)).or(recommended);
     if matches!(picker, Popup::Pick(_)) && c.height >= 610. {
         let h = (c.height - 24.).min(640.);
         let r = inspector::head(c, 750., h, "切换账号");
@@ -1481,7 +1483,7 @@ impl App {
                     let u = &m.units[i];
                     let mut actions = vec![
                         ("启动 CLI", "unitCli", 0),
-                        ("编辑实例", "editUnit", 0),
+                        ("编辑实例", "unitSheet", 0),
                         ("实例代理", "proxy", 0),
                         ("会话恢复", "rule", 0),
                     ];
@@ -1512,7 +1514,7 @@ impl App {
                     } else {
                         ("找回旧实例数据", "recover", 0)
                     });
-                    actions.push(("删除实例", "removeUnit", 2));
+                    actions.push(("归档实例", "archiveUnit", 2));
                     menu(
                         c,
                         &format!(

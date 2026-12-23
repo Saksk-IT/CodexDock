@@ -594,6 +594,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.page = page;
             a.ui.tab = 0;
             a.scope = (page == DETAIL).then_some(0);
+            a.picked = None;
             a.popup = Some(pop);
             shot(a, key);
             a.dismiss();
@@ -604,10 +605,38 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.act(("draftMode", 4));
         shot(a, "rules");
         a.dismiss();
+        a.page = 0;
+        let press = |a: &mut App, key| {
+            a.draw_theme(false).unwrap();
+            a.click_visible(key);
+        };
+        press(a, ("createUnit", 0));
+        a.inspector.unit.name = "开发沙盒".into();
+        a.inspector.unit.path = "sandbox".into();
+        press(a, ("unitAccount", 0));
+        assert!(!a.inspector.ids.is_empty());
+        press(a, ("unitChoose", 0));
+        shot(a, "newaccount");
+        press(a, ("commitChoice", 0));
+        press(a, ("unitRoute", 0));
+        shot(a, "newproxy");
+        press(a, ("commitChoice", 0));
+        press(a, ("unitOption", 0));
+        shot(a, "create");
+        a.dismiss();
+        a.act(("unitMenu", 2));
+        press(a, ("archiveUnit", 2));
+        shot(a, "archive");
+        a.dismiss();
+        let saved = std::mem::take(&mut a.ui.completed);
+        a.unit_feedback(1, "start");
+        shot(a, "launch");
+        a.dismiss();
+        a.ui.completed = saved;
         for i in 0..3 {
             a.page = 0;
             a.scope = None;
-            a.popup = Some(Popup::Pick(i));
+            a.act(("pick", i));
             shot(a, &format!("switch{i}"));
             a.dismiss();
             if i == 1 {
@@ -618,6 +647,30 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.scope = Some(i);
             a.page = DETAIL;
             a.ui.tab = 0;
+            for (key, label) in [
+                ("unitSheet", "edit"),
+                ("editClient", "client"),
+                ("editFolder", "folder"),
+                ("showRate", "rate"),
+            ] {
+                press(a, (key, i));
+                shot(a, &format!("unit{i}_{label}"));
+                a.dismiss();
+            }
+            if i == 2 {
+                press(a, ("unitMenu", i));
+                press(a, ("archiveUnit", i));
+                shot(a, "unit2_archive");
+                a.dismiss();
+            }
+            for kind in ["cli", if i == 2 { "start" } else { "focus" }] {
+                let saved = std::mem::take(&mut a.ui.completed);
+                a.unit_feedback(i, kind);
+                assert!(a.popup == Some(Popup::Inspector));
+                shot(a, &format!("unit{i}_{kind}"));
+                a.dismiss();
+                a.ui.completed = saved;
+            }
             a.act(("profileSheet", a.data.account(i).unwrap()));
             shot(a, &format!("unit{i}_profile"));
             a.dismiss();
@@ -854,6 +907,35 @@ fn review_workbench() {
                 render(&mut a, &out, w, h, dpi, key);
             }
         }
+        a.go(0);
+        let before = a.data.units.len();
+        a.act(("createUnit", 0));
+        a.inspector.unit.name = "离线草稿".into();
+        a.inspector.unit.path = "relative".into();
+        a.act(("applyUnit", 0));
+        assert!(a.popup == Some(Popup::Inspector) && a.data.units.len() == before);
+        a.inspector.unit.path.clear();
+        a.act(("unitRoute", 0));
+        a.act(("unitChoose", 1));
+        a.act(("commitChoice", 0));
+        a.act(("applyUnit", 0));
+        assert_eq!(a.data.units.len(), before + 1);
+        assert_eq!(
+            db.read().unwrap().units[before].proxy,
+            Some(a.data.proxies[0].id)
+        );
+        a.act(("unitSheet", before));
+        a.act(("unitMode", 0));
+        a.act(("unitOption", 0));
+        a.act(("applyUnit", 0));
+        assert!(a.ui.pins.contains(&a.data.units[before].profile.id));
+        assert!(
+            db.read().unwrap().units[before].profile.launch_mode
+                == crate::upstream::InstanceLaunchMode::Cli
+        );
+        a.act(("archiveUnit", before));
+        a.act(("noticeOK", 0));
+        assert_eq!(db.read().unwrap().units.len(), before);
         drop(a);
         DestroyWindow(hwnd).unwrap();
         CoUninitialize();
@@ -1452,13 +1534,36 @@ fn review_desktop_window() {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
         .unwrap();
+        press(("readResult", 0));
+        capture(hwnd, "window-source0");
+        press(("back", 0));
         press(("readResult", 1));
         capture(hwnd, "window-source");
         press(("back", 0));
         press(("back", 0));
         show_page(0);
-        press(("new", 0));
+        press(("detail", 0));
+        for (key, name) in [
+            ("unitSheet", "Edit"),
+            ("editClient", "Client"),
+            ("editFolder", "Folder"),
+            ("showRate", "Rate"),
+            ("pick", "Switch"),
+            ("usageDetail", "Usage"),
+        ] {
+            press((key, 0));
+            capture(hwnd, &format!("window-detail{name}"));
+            press(("back", 0));
+        }
+        press(("nav", 0));
+        press(("createUnit", 0));
         capture(hwnd, "window-create");
+        press(("unitAccount", 0));
+        capture(hwnd, "window-newaccount");
+        press(("back", 0));
+        press(("unitRoute", 0));
+        capture(hwnd, "window-newproxy");
+        press(("back", 0));
         press(("back", 0));
         SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
         assert!(!IsWindowVisible(hwnd).as_bool());
