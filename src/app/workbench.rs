@@ -7,6 +7,24 @@ pub const TASKS: usize = 7;
 pub const SESSIONS: usize = 8;
 pub const DETAIL: usize = 9;
 pub const SETTINGS: usize = 10;
+pub const TASK_KINDS: [&str; 7] = [
+    "全部类型",
+    "账号测智",
+    "提前唤醒",
+    "刷新额度",
+    "会话恢复",
+    "账号授权",
+    "其他",
+];
+pub fn task_label(title: &str) -> &str {
+    match title {
+        "授权" => "账号授权",
+        "校验" | "刷新" => "刷新额度",
+        "唤醒" => "提前唤醒",
+        "恢复会话" => "会话恢复",
+        _ => title,
+    }
+}
 
 pub struct Recent {
     pub unit: String,
@@ -64,6 +82,7 @@ pub struct Workbench {
     pub rules_open: bool,
     pub recovery_checked: bool,
     pub recent: Vec<Recent>,
+    pub session_unit: Option<String>,
     pub session_query: String,
     pub session_tab: usize,
     pub session_hidden: bool,
@@ -78,6 +97,7 @@ pub struct Workbench {
     pub expanded_test: Option<TestBatch>,
     pub completed: Vec<Record>,
     pub task_filter: usize,
+    pub task_kind: usize,
     pub usage_filter: usize,
     pub task_search: String,
 }
@@ -147,6 +167,14 @@ impl Workbench {
                     return None;
                 }
                 let u = &m.units[i];
+                if scope.is_none()
+                    && self
+                        .session_unit
+                        .as_ref()
+                        .is_some_and(|id| id != &u.profile.id)
+                {
+                    return None;
+                }
                 let mut haystack = format!("{:02} {}", u.number, u.profile.name);
                 if !self.session_hidden {
                     haystack.push_str(&format!("\n{}\n{}", row.thread.title, row.thread.project));
@@ -422,6 +450,27 @@ impl App {
             "overviewFilter" => {
                 self.scroll = 0.;
                 self.ui.filter = k;
+            }
+            "sessionUnit" => {
+                self.ui.session_unit = if k == 0 {
+                    None
+                } else {
+                    Some(
+                        self.data
+                            .units
+                            .get(k - 1)
+                            .context("实例已变化")?
+                            .profile
+                            .id
+                            .clone(),
+                    )
+                };
+                self.ui.marked.clear();
+                self.scroll = 0.;
+            }
+            "taskKind" if k < TASK_KINDS.len() => {
+                self.ui.task_kind = k;
+                self.scroll = 0.;
             }
             "taskFilter" => {
                 self.scroll = 0.;

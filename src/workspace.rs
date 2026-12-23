@@ -1457,6 +1457,104 @@ pub(super) fn session_status(status: codexdock_core::sessions::Status) -> (&'sta
     }
 }
 
+fn filter_box(c: &mut Canvas, x: f32, top: f32, label: &str, action: Action) {
+    let r = Rect(x, top + 74., 130., 35.);
+    c.fill(r, PAPER, 8.);
+    c.outline(r, if c.over(r) { BLUE } else { LINE }, 8.);
+    c.hit(r, action);
+    c.t(x + 11., r.1 + 4., 93., label, 13, INK, false);
+    c.center(Rect(x + 101., r.1 + 2., 22., 26.), "⌄", 15, SUB, false);
+}
+
+pub(super) fn filter_menu(c: &mut Canvas, m: &Model, ui: &Workbench, p: Popup, scroll: f32) {
+    use crate::app::workbench::TASK_KINDS;
+    let Rect(l, _, w, _) = body(c, ui, 0.);
+    let x = l + w - if p == Popup::TaskKinds { 435. } else { 444. };
+    let y = (crate::frame::HEIGHT + 114. - scroll).max(42.);
+    let (key, start, total) = if let Popup::SessionUnits(page) = p {
+        ("sessionUnit", page, m.units.len() + 1)
+    } else {
+        ("taskKind", 0, TASK_KINDS.len())
+    };
+    let range = start..(start + 9).min(total);
+    let pages = total > 9;
+    let h = range.len() as f32 * 36. + 12. + if pages { 38. } else { 0. };
+    let r = Rect(x, y, 192., h);
+    c.hit(
+        Rect(-c.left, 40., WIDTH + 2. * c.left, c.height - 40.),
+        ("back", 0),
+    );
+    for i in (1..6).rev() {
+        let d = i as f32;
+        c.fade_round(
+            Rect(x - d, y + 3. - d, 192. + 2. * d, h + 2. * d),
+            0x09142d,
+            12.,
+            0.024,
+        );
+    }
+    c.panel(r);
+    for (j, i) in range.enumerate() {
+        let (name, chosen) = if p == Popup::TaskKinds {
+            (TASK_KINDS[i].to_owned(), ui.task_kind == i)
+        } else if i == 0 {
+            ("全部实例".into(), ui.session_unit.is_none())
+        } else {
+            let u = &m.units[i - 1];
+            (
+                format!("{:02}  {}", u.number, u.profile.name),
+                ui.session_unit.as_ref() == Some(&u.profile.id),
+            )
+        };
+        let row = Rect(x + 6., y + 6. + 36. * j as f32, 180., 35.);
+        c.hit(row, (key, i));
+        if chosen || c.over(row) {
+            c.fill(row, if chosen { LIGHT } else { BG }, 6.);
+        }
+        if p == Popup::TaskKinds && i > 0 {
+            c.glyph(
+                [
+                    "check", "lab", "alarm", "refresh", "history", "key", "focus",
+                ][i],
+                x + 16.,
+                row.1 + 10.,
+                15.,
+                SUB,
+            );
+        }
+        c.t(
+            x + if p == Popup::TaskKinds { 40. } else { 16. },
+            row.1 + 4.,
+            if p == Popup::TaskKinds { 117. } else { 143. },
+            &name,
+            13,
+            if chosen { BLUE } else { INK },
+            chosen,
+        );
+        if chosen {
+            c.glyph("check", x + 159., row.1 + 10., 15., BLUE);
+        }
+    }
+    if pages {
+        if start > 0 {
+            c.button(
+                Rect(x + 7., y + h - 41., 85., 32.),
+                "上一页",
+                ("sessionUnits", start.saturating_sub(9)),
+                4,
+            );
+        }
+        if start + 9 < total {
+            c.button(
+                Rect(x + 99., y + h - 41., 85., 32.),
+                "下一页",
+                ("sessionUnits", start + 9),
+                4,
+            );
+        }
+    }
+}
+
 pub(super) fn sessions(
     c: &mut Canvas,
     m: &Model,
@@ -1529,6 +1627,19 @@ pub(super) fn sessions(
             ("sessionTab", j),
         );
         left += tw + 20.;
+    }
+    if !local {
+        let selected = ui
+            .session_unit
+            .as_ref()
+            .and_then(|id| m.units.iter().find(|u| &u.profile.id == id));
+        filter_box(
+            c,
+            right - 444.,
+            top,
+            selected.map_or("全部实例", |u| &u.profile.name),
+            ("sessionUnits", 0),
+        );
     }
     search_box(
         c,
@@ -1806,7 +1917,7 @@ pub(super) fn records(
     for (key, items) in [("finishedRecord", &ui.completed), ("record", &ui.records)] {
         for (i, r) in items.iter().enumerate() {
             let failed = r.state == "失败";
-            let replied = r.title == "提前唤醒" && !failed;
+            let replied = r.title == "提前唤醒" && r.state == "已完成";
             let result = if replied {
                 "已收到回复"
             } else if failed {
@@ -1826,6 +1937,13 @@ pub(super) fn records(
             });
         }
     }
+    use crate::app::workbench::{task_label, TASK_KINDS};
+    for row in &mut rows {
+        row.title = task_label(row.title);
+    }
+    if ui.task_kind != 0 {
+        rows.retain(|r| TASK_KINDS.iter().position(|t| *t == r.title).unwrap_or(6) == ui.task_kind);
+    }
     rows.sort_by_key(|r| std::cmp::Reverse(r.stamp));
     c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
     for (j, name) in TASK_FILTERS.iter().enumerate() {
@@ -1838,6 +1956,13 @@ pub(super) fn records(
             ("taskFilter", j),
         );
     }
+    filter_box(
+        c,
+        right - 435.,
+        top,
+        TASK_KINDS[ui.task_kind],
+        ("taskKinds", 0),
+    );
     search_box(
         c,
         Rect(right - 295., top + 73., 295., 35.),
@@ -1919,7 +2044,17 @@ pub(super) fn records(
                 "tasks" => ("clock", "查看队列"),
                 _ if row.failed => ("alert", "查看原因"),
                 _ if row.replied => ("alarm", "查看回复"),
-                _ => ("history", "查看详情"),
+                _ => (
+                    match row.title {
+                        "启动实例" => "focus",
+                        "账号授权" => "key",
+                        "账号测智" => "lab",
+                        "刷新额度" => "refresh",
+                        "提前唤醒" => "alarm",
+                        _ => "history",
+                    },
+                    "查看详情",
+                ),
             };
             if batch && ui.tests[index].prompt.is_some() {
                 let toggle = Rect(x + 4., y + 4., 193., 41.);
@@ -1932,8 +2067,10 @@ pub(super) fn records(
                     false,
                 );
             }
-            let (fill, accent) = if batch {
+            let (fill, accent) = if batch || row.title == "账号测智" {
                 (PALES[1], TONES[1])
+            } else if row.title == "会话恢复" || row.title == "启动实例" {
+                (PALES[0], TONES[0])
             } else if row.title.contains("唤醒") {
                 (PALES[2], AMBER)
             } else {
@@ -1964,7 +2101,26 @@ pub(super) fn records(
                 "已取消" => SUB,
                 _ => GREEN,
             };
-            c.dot(state + 6., y + 24., 3.4, tone);
+            if batch && row.state == "进行中" {
+                let item = &ui.tests[index];
+                if let Some(b) = batches.iter().find(|b| b.id == item.id) {
+                    let value = 1. - b.summary().pending as f32 / item.total.max(1) as f32;
+                    c.fill(Rect(result + 98., y + 23., 59., 4.), LINE, 2.);
+                    c.fill(Rect(result + 98., y + 23., 59. * value, 4.), BLUE, 2.);
+                }
+            }
+            c.glyph(
+                match row.state {
+                    "失败" => "alert",
+                    "进行中" => "refresh",
+                    "已取消" => "close",
+                    _ => "check",
+                },
+                state,
+                y + 17.,
+                15.,
+                tone,
+            );
             c.t(state + 20., y + 11., 92., row.state, 13, tone, false);
             let clock = Local
                 .timestamp_opt(row.stamp, 0)
@@ -2021,9 +2177,26 @@ pub(super) fn records(
                         None => ("正在等待回复", "进行中", BLUE, "查看队列"),
                     };
                     c.t(result, y + 8., 166., label, 13, SUB, false);
-                    c.dot(state + 6., y + 21., 3., col);
+                    c.glyph(
+                        if status == "失败" {
+                            "alert"
+                        } else if status == "进行中" {
+                            "clock"
+                        } else {
+                            "check"
+                        },
+                        state,
+                        y + 14.,
+                        14.,
+                        col,
+                    );
                     c.t(state + 20., y + 8., 88., status, 12, col, false);
-                    c.t(stamp, y + 8., 92., "—", 12, SUB, false);
+                    let time = child
+                        .completed
+                        .filter(|v| *v > 0)
+                        .and_then(|v| Local.timestamp_opt(v, 0).single())
+                        .map_or_else(|| "—".into(), |t| t.format("%H:%M:%S").to_string());
+                    c.t(stamp, y + 8., 92., &time, 12, SUB, false);
                     let hit = Rect(action - 16., y + 3., 86., 36.);
                     c.center(hit, link, 13, BLUE, false);
                     c.hit(hit, ("batchChild", i));

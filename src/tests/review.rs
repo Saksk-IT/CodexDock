@@ -179,7 +179,43 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             .into_iter()
             .skip(1)
             .collect();
+        a.draw().unwrap();
+        a.click_visible(("taskKinds", 0));
+        shot(a, "types");
+        for (i, label) in [
+            (1, "onlytest"),
+            (2, "wakeonly"),
+            (3, "onlyrefresh"),
+            (4, "onlyrecover"),
+            (5, "onlyauth"),
+        ] {
+            if a.popup.is_none() {
+                a.click_visible(("taskKinds", 0));
+                a.draw().unwrap();
+            }
+            a.click_visible(("taskKind", i));
+            shot(a, label);
+            assert_eq!(a.ui.task_kind, i);
+        }
+        a.act(("taskKind", 0));
+        for (i, label) in [(1, "live"), (2, "fails"), (3, "replies")] {
+            a.act(("taskFilter", i));
+            shot(a, label);
+        }
+        a.act(("taskFilter", 0));
+        a.act(("expandTask", 0));
+        shot(a, "collapsed");
+        a.act(("expandTask", 0));
+        a.act(("newTask", 0));
+        shot(a, "moretask");
+        a.dismiss();
         a.page = SESSIONS;
+        a.draw().unwrap();
+        a.click_visible(("sessionUnits", 0));
+        shot(a, "session-filter");
+        a.click_visible(("sessionUnit", 2));
+        assert_eq!(a.ui.session_rows(&a.data, None), [(5, 1)]);
+        a.act(("sessionUnit", 0));
         a.draw().unwrap();
         assert!(!a
             .canvas
@@ -276,6 +312,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
     if suffix.is_empty() {
         for (page, key, pop) in [
             (0, "menu0", Popup::UnitMenu(0)),
+            (0, "switch", Popup::Pick(1)),
+            (2, "log", Popup::RecoveryLog),
+            (2, "check", Popup::CheckSession(0)),
+            (5, "usage-filter", Popup::UsageFilter),
             (0, "menu2", Popup::UnitMenu(2)),
             (DETAIL, "unit0_menu", Popup::UnitMenu(0)),
         ] {
@@ -286,6 +326,13 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, key);
             a.dismiss();
         }
+        a.scope = None;
+        a.page = 2;
+        a.ui.rules_open = true;
+        shot(a, "rules");
+        a.scope = Some(0);
+        shot(a, "unit0_auto");
+        a.ui.rules_open = false;
         a.scope = None;
         a.page = 0;
         for step in 0..6 {

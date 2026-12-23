@@ -1007,7 +1007,10 @@ impl App {
             c.hits.retain(|(_, action)| {
                 crate::frame::is_system(Some(*action)) || action.0 == "caption"
             });
-            if !matches!(self.popup, Some(Popup::UnitMenu(_))) {
+            if !matches!(
+                self.popup,
+                Some(Popup::UnitMenu(_) | Popup::TaskKinds | Popup::SessionUnits(_))
+            ) {
                 c.fade(
                     Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
                     0x182845,
@@ -1032,6 +1035,9 @@ impl App {
         } else if let Some(p) = self.popup {
             match p {
                 Popup::AccountUsage(i, k) => activity::account_usage(c, m, i, k),
+                Popup::TaskKinds | Popup::SessionUnits(_) => {
+                    workspace::filter_menu(c, m, &self.ui, p, self.scroll)
+                }
                 Popup::UsageFilter => {
                     let (x, y) = box_head(c, 380., 240., "统计范围");
                     for (index, label) in codexdock_core::workbench::SCOPES.iter().enumerate() {

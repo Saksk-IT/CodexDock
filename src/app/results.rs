@@ -127,6 +127,7 @@ impl App {
     fn complete_row(&mut self, i: usize, k: usize, outcome: Result<String, String>) {
         let batch = &mut self.test_batches[i];
         let row = &mut batch.rows[k];
+        row.completed = Some(now());
         row.outcome = Some(outcome);
         match self.db.record_test(batch.id, row) {
             Ok(()) => {

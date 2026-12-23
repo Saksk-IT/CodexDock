@@ -52,7 +52,7 @@ impl Store {
     pub fn last_test(&self, account: &str) -> Result<TestBatch> {
         self.0.query_row(
             "SELECT coalesce(b.id,r.id),coalesce(b.started,r.at,0),r.label,coalesce(b.prompt,''),
-                    b.model,b.effort,coalesce(e.account_label,a.email),r.result,e.succeeded
+                    b.model,b.effort,coalesce(e.account_label,a.email),r.result,e.succeeded,r.at
              FROM runs r JOIN accounts a ON a.id=r.account_id
              LEFT JOIN test_entries e ON e.run_id=r.id LEFT JOIN test_batches b ON b.id=e.batch_id
              WHERE r.account_id=? AND r.label <> '提前唤醒' ORDER BY r.id DESC LIMIT 1",
@@ -68,6 +68,7 @@ impl Store {
                     settings: r.get::<_, Option<String>>(4)?.zip(r.get(5)?)
                         .map(|(model, effort)| TestSettings { model, effort }),
                     rows: vec![TestRow {
+                        completed:r.get(9)?,
                         account_id: account.into(),
                         account: r.get(6)?,
                         ticket: None,
@@ -103,6 +104,7 @@ impl Store {
                 params![id, account_id, position, account],
             )?;
             rows.push(TestRow {
+                completed: None,
                 ticket: None,
                 account_id,
                 account,
@@ -135,7 +137,7 @@ impl Store {
             "INSERT INTO runs(account_id,label,at,result)
              SELECT e.account_id,b.label,?,? FROM test_entries e JOIN test_batches b ON b.id=e.batch_id
              WHERE e.batch_id=? AND e.account_id=? AND e.run_id IS NULL",
-            params![now(), text, batch, row.account_id],
+            params![row.completed.unwrap_or_else(now), text, batch, row.account_id],
         )?;
         ensure!(inserted == 1, "找不到待保存的测试记录");
         tx.execute(
@@ -192,14 +194,14 @@ impl Store {
             )?;
             (
                 prompt,
-                "SELECT e.account_id,e.account_label,e.succeeded,r.result
+                "SELECT e.account_id,e.account_label,e.succeeded,r.result,r.at
                       FROM test_entries e LEFT JOIN runs r ON r.id=e.run_id
                       WHERE e.batch_id=? ORDER BY e.position",
             )
         } else {
             (
                 String::new(),
-                "SELECT r.account_id,a.email,r.result NOT LIKE '未完成 · %',r.result
+                "SELECT r.account_id,a.email,r.result NOT LIKE '未完成 · %',r.result,r.at
                  FROM runs r JOIN accounts a ON a.id=r.account_id
                  WHERE r.id=? AND r.label <> '提前唤醒'",
             )
@@ -216,6 +218,7 @@ impl Store {
                     None => Err("测试中断，未保存回复".into()),
                 };
                 Ok(TestRow {
+                    completed: r.get(4)?,
                     ticket: None,
                     account_id: r.get(0)?,
                     account: r.get(1)?,
@@ -280,6 +283,7 @@ mod tests {
         db.0.execute("UPDATE test_batches SET started=123", [])?;
         second.rows[0].outcome = Some(Ok("新回复".into()));
         db.record_test(second.id, &second.rows[0])?;
+        first.rows[0].completed = Some(5678);
         first.rows[0].outcome = Some(Ok(long.clone()));
         db.record_test(first.id, &first.rows[0])?;
         assert!(db.record_test(first.id, &first.rows[0]).is_err());
@@ -297,6 +301,7 @@ mod tests {
         let replay = db.load_test(&items[1])?;
         assert_eq!(replay.settings, Some(settings));
         assert_eq!(replay.prompt, prompt);
+        assert_eq!(replay.rows[0].completed, Some(5678));
         assert_eq!(replay.rows[0].account, first.rows[0].account);
         assert_eq!(replay.rows[0].outcome, Some(Ok(long)));
         assert_eq!(replay.rows[1].outcome, Some(Err("测试失败".into())));

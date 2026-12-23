@@ -35,6 +35,7 @@ pub struct TestBatch {
 }
 
 pub struct TestRow {
+    pub completed: Option<i64>,
     pub ticket: Option<u64>,
     pub account_id: String,
     pub account: String,

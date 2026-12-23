@@ -160,27 +160,31 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
     }
 
     let y = top + 245.;
-    c.t(
-        l,
-        y,
-        92.,
-        ["代理节点", "账号分配", "实例分配"][ui.tab],
-        16,
-        INK,
-        true,
-    );
+    if ui.tab != 1 {
+        c.t(
+            l,
+            y,
+            92.,
+            ["代理节点", "账号分配", "实例分配"][ui.tab],
+            16,
+            INK,
+            true,
+        );
+    }
     let (heads, note) = match ui.tab {
-        1 => (["账号","生效方式","管理器使用的节点"], "授权、刷新、验证、唤醒和测智优先使用账号代理，其次跟随绑定实例，最后使用默认网络。"),
+        1 => (["账号","绑定实例","生效节点"], "授权、刷新、验证、唤醒和测智优先使用账号代理，其次跟随绑定实例，最后使用默认网络。"),
         2 => (["实例","运行状态","当前网络"], "实例代理随实例保留。运行中可预设下次启动的节点，当前窗口继续使用原网络。"),
         _ => (["节点名称","分配与选路","最近检测结果"], "自动选路可避免 Clash TUN 重复代理。点击「检测出口」会通过该节点访问 api.ipify.org，不发送账号资料。"),
     };
-    c.t(l + 82., y + 1., width - 82., note, 12, SUB, false);
-    let y = y + 48.;
+    if ui.tab != 1 {
+        c.t(l + 82., y + 1., width - 82., note, 12, SUB, false);
+    }
+    let y = y + if ui.tab == 1 { 4. } else { 48. };
     let x1 = l + 22.;
-    let x2 = l + width * if ui.tab == 2 { 0.24 } else { 0.34 };
-    let x3 = l + width * if ui.tab == 2 { 0.40 } else { 0.53 };
-    let x4 = l + width * 0.62;
-    let row = if ui.tab == 2 { 78. } else { 61. };
+    let x2 = l + width * [0.34, 0.30, 0.24][ui.tab];
+    let x3 = l + width * [0.53, 0.51, 0.40][ui.tab];
+    let x4 = l + width * if ui.tab == 1 { 0.695 } else { 0.62 };
+    let row = [78., 50., 78.][ui.tab];
     let mut usage = HashMap::new();
     if ui.tab == 0 {
         for id in m.accounts.iter().filter_map(|a| a.proxy) {
@@ -204,7 +208,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
             2 => m.units[k].profile.name.clone(),
             _ => m.proxies[k].name.clone(),
         };
-        text.to_lowercase().contains(&ui.filter)
+        codexdock_core::workbench::matches(0, false, false, &text, &ui.filter)
     };
     let ids = (0..counts[ui.tab])
         .filter(|k| matches(*k))
@@ -212,7 +216,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
     let h = if ids.is_empty() {
         225.
     } else {
-        55. + ids.len() as f32 * row
+        46. + ids.len() as f32 * row
     };
     c.panel(Rect(l, y, width, h));
     if ids.is_empty() {
@@ -237,16 +241,20 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
             1,
         );
     } else {
-        c.fill(Rect(l + 1., y + 1., width - 2., 47.), BG, 11.);
+        c.fill(Rect(l + 1., y + 1., width - 2., 41.), 0xf5f7fb, 11.);
+        c.fill(Rect(l + 1., y + 23., width - 2., 18.), 0xf5f7fb, 0.);
+        if ui.tab == 1 {
+            c.t(x4, y + 8., 96., "来源", 12, SUB, true);
+        }
         if ui.tab == 2 {
-            c.t(x4, y + 12., 144., "下次启动", 13, SUB, true);
+            c.t(x4, y + 8., 144., "下次启动", 12, SUB, true);
         }
         for (x, title) in [x1, x2, x3].into_iter().zip(heads) {
-            c.t(x, y + 12., 165., title, 13, SUB, true);
+            c.t(x, y + 8., 165., title, 12, SUB, true);
         }
-        c.right(end - 162., y + 12., 139., "操作", 13, SUB, true);
+        c.t(end - 132., y + 8., 112., "操作", 12, SUB, true);
         for (index, k) in ids.iter().copied().enumerate() {
-            let yy = y + 49. + index as f32 * row;
+            let yy = y + 42. + index as f32 * row;
             if yy > c.height || yy + row < crate::frame::HEIGHT {
                 continue;
             }
@@ -256,7 +264,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
             if ui.tab == 0 {
                 let node = &m.proxies[k];
                 c.badge(
-                    Rect(x1, yy + 19., 76., 23.),
+                    Rect(x1, yy + 28., 76., 23.),
                     &node.kind.to_uppercase(),
                     BLUE,
                     LIGHT,
@@ -273,21 +281,21 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
                 let (a, u) = usage.get(&node.id).copied().unwrap_or_default();
                 c.t(
                     x2,
-                    yy + 5.,
+                    yy + 13.,
                     x3 - x2 - 10.,
                     &format!("{a} 个账号  ·  {u} 个实例"),
                     13,
                     SUB,
                     false,
                 );
-                let path = Rect(x2 - 3., yy + 30., 90., 25.);
+                let path = Rect(x2 - 3., yy + 39., 90., 25.);
                 if c.over(path) {
                     c.fill(path, LIGHT, 5.);
                 }
                 c.hit(path, ("proxyPath", k));
                 c.t(
                     x2,
-                    yy + 29.,
+                    yy + 38.,
                     82.,
                     if node.follow_system {
                         "跟随系统 ›"
@@ -313,13 +321,13 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
                     false,
                 );
                 c.button(
-                    Rect(end - 193., yy + 14., 103., 33.),
+                    Rect(end - 193., yy + 22., 103., 33.),
                     "检测出口",
                     ("proxyTest", k),
                     0,
                 );
                 c.button(
-                    Rect(end - 81., yy + 14., 62., 33.),
+                    Rect(end - 81., yy + 22., 62., 33.),
                     "删除",
                     ("proxyDelete", k),
                     4,
@@ -371,28 +379,75 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
                         pending,
                     );
                 } else {
-                    c.t(x2, label_y, x3 - x2 - 10., &via, 13, SUB, false);
+                    let owner = m.owner(k);
+                    let name = owner.map_or("未绑定", |i| m.units[i].profile.name.as_str());
+                    c.t(x2, label_y, x3 - x2 - 10., name, 13, INK, false);
+                    let (source, ink, bg) = if m.accounts[k].proxy.is_some() {
+                        ("账号专用", GREEN, PALES[0])
+                    } else if id.is_some() {
+                        ("跟随实例", BLUE, LIGHT)
+                    } else {
+                        ("系统默认", SUB, 0xf3f6fa)
+                    };
+                    c.badge(Rect(x4, yy + 14., 73., 22.), source, ink, bg);
                     c.t(
                         x3,
                         label_y,
-                        end - x3 - 144.,
+                        x4 - x3 - 12.,
                         id.map_or("默认网络", |v| m.proxy_name(v)),
                         14,
                         if id.is_some() { BLUE } else { SUB },
                         true,
                     );
                 }
-                c.action(
-                    Rect(end - 133., yy + (row - 35.) / 2., 112., 35.),
-                    "globe",
-                    "设置代理",
-                    (key, k),
-                    false,
-                );
+                if ui.tab == 1 {
+                    c.button(
+                        Rect(end - 144., yy + 8., 100., 34.),
+                        "设置代理",
+                        (key, k),
+                        4,
+                    );
+                } else {
+                    c.action(
+                        Rect(end - 133., yy + (row - 35.) / 2., 112., 35.),
+                        "globe",
+                        "设置代理",
+                        (key, k),
+                        false,
+                    );
+                }
             }
         }
     }
-    y + h + 24.
+    if !ids.is_empty() && ui.tab != 1 {
+        let yy = y + h + 21.;
+        c.fill(Rect(l, yy, width, 46.), 0xf3f6fa, 10.);
+        c.glyph("alert", l + 16., yy + 15., 16., SUB);
+        c.t(
+            l + 41.,
+            yy + 10.,
+            width - 203.,
+            if ui.tab == 2 {
+                "运行中的实例将在下次启动时使用新节点，当前连接保持不变。"
+            } else {
+                "指定节点连接失败会提示错误，不会静默切换到默认网络。"
+            },
+            13,
+            SUB,
+            false,
+        );
+        if ui.tab == 2 {
+            c.button(
+                Rect(end - 116., yy + 6., 102., 34.),
+                "查看节点",
+                ("proxyTab", 0),
+                4,
+            );
+        }
+        yy + 54.
+    } else {
+        y + h + 12.
+    }
 }
 
 pub(super) fn picker(

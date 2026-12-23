@@ -88,6 +88,8 @@ pub enum Popup {
     Options(usize),
     UnitMenu(usize),
     NewTask,
+    TaskKinds,
+    SessionUnits(usize),
     UsageFilter,
     AccountUsage(usize, usize),
     Proxy(Target),
@@ -1061,6 +1063,7 @@ impl App {
         self.ui.rules_open = false;
         self.ui.recovery_checked = false;
         self.ui.session_tab = 0;
+        self.ui.session_unit = None;
         self.ui.session_query.clear();
         self.ui.reset_sessions();
         if page == workbench::SESSIONS {
@@ -1491,6 +1494,9 @@ impl App {
             "taskTest" => self.go(4),
             "taskWake" => self.go(3),
             "newTask" => self.popup = Some(Popup::NewTask),
+            "taskKinds"=>self.popup=Some(Popup::TaskKinds),
+            "sessionUnits"=>self.popup=Some(Popup::SessionUnits(k)),
+            "taskKind"|"sessionUnit"=>return self.workbench_action(key,k),
             "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"taskFilter"|"searchTasks"|
             "sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
             "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
