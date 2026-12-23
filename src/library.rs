@@ -2,7 +2,6 @@ use super::*;
 use crate::app::{LibraryFilter, ResetOrder};
 use chrono::NaiveDate;
 const TAB: u32 = 0x2853d8;
-const EDGE: u32 = 0xd9dfe9;
 const WARN: u32 = 0xaa5110;
 
 // The effective 5h percentage can be capped by an exhausted week. Each clock
@@ -433,8 +432,11 @@ pub struct Library<'a> {
     pub filter: &'a LibraryFilter,
     pub order: ResetOrder,
     pub cards: bool,
+    pub details: bool,
 }
-pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
+pub fn draw(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>) -> f32 {
+    let Rect(l, top, width, _) = body;
+    let end = l + width;
     // Only reorder the drawing indices. Selection pruning and pending batch
     // confirmations rely on stable account order, even as reset times change.
     let at = now();
@@ -442,19 +444,17 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     let sel = state.selected;
     let n = state.ids.len();
     let latest = state.ids.iter().map(|&k| m.accounts[k].updated).max();
-    let bottom = accounts(c, m, top, state, at);
+    let bottom = accounts(c, m, body, state, at);
     // Keep batch actions reachable after selecting the last row of a long list.
     let scrolled = top < crate::frame::HEIGHT;
     let top = crate::frame::HEIGHT;
-    let bar = Rect(-c.left, top, WIDTH + 2. * c.left, 73.);
+    let bar = Rect(l - 32., top, width + 64., 67.);
     c.fill(bar, BG, 0.);
     if scrolled {
         c.fill(Rect(bar.0, top + bar.3 - 1., bar.2, 1.), LINE, 0.);
     }
     c.hit(bar, ("none", 0));
-    let l = 28. - c.left;
-    let end = WIDTH - l;
-    c.heading(Rect(l, top + 13., 80., 35.), "账号库", 26, INK);
+    c.heading(Rect(l, top + 13., 96., 35.), "账号库", 26, INK);
     let mut subtitle = if !sel.is_empty() {
         format!("已选 {} 个", sel.len())
     } else if n == m.accounts.len() {
@@ -467,9 +467,9 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>) -> f32 {
     }
     let actions = end - 445.;
     c.t(
-        l + 79.,
+        l + 94.,
         top + 17.,
-        actions - l - 310.,
+        actions - l - 325.,
         &subtitle,
         12,
         SUB,
@@ -554,7 +554,7 @@ fn counts(m: &Model, filter: &LibraryFilter) -> Counts {
         .accounts
         .iter()
         .enumerate()
-        .filter(|(_, a)| filter.matches_tag(a))
+        .filter(|(k, a)| filter.matches_tag(a) && filter.matches_query(m, *k))
     {
         if a.low_quality() {
             n.flagged += 1;
@@ -683,63 +683,244 @@ fn account_card(c: &mut Canvas, m: &Model, state: &Library<'_>, k: usize, r: Rec
         return;
     }
     let line = |dy| Rect(x + 16., y + dy, w - 32., 26.);
-    for (weekly, title, dy, tone) in [
-        (false, "5 小时", 92., TONES[0]),
-        (true, "本周", 131., TONES[1]),
-    ] {
+    for (j, (value, text, hint)) in readings(a, owner.is_some(), at).into_iter().enumerate() {
+        card_meter(
+            c,
+            line(92. + 39. * j as f32),
+            ["5 小时", "本周", "Skydive"][j],
+            value,
+            &text,
+            &hint,
+            [TONES[0], TONES[1], TAB][j],
+        );
+    }
+    let plus = skydive::for_plus(plan);
+    let row = line(170.);
+    if plus && at < skydive::ENDS_AT && !state.tasks.busy(&a.id) {
+        c.hit(row, ("refreshOne", k));
+    }
+}
+
+fn readings(a: &Account, bound: bool, at: i64) -> [(Option<f64>, String, String); 3] {
+    let window = |weekly: bool| {
         let value = a.limit(weekly).map(|(p, _)| f64::from(p));
         let text = value.map_or_else(|| "—".into(), |n| format!("{n}%"));
-        let wake = !weekly && owner.is_none() && !a.low_quality() && a.can_wake();
+        let wake = !weekly && !bound && !a.low_quality() && a.can_wake();
         let hint =
             codexdock_core::workbench::account_card_hint(value, reset_at(a, weekly), at, wake);
-        card_meter(c, line(dy), title, value, &text, &hint, tone);
-    }
-    let row = line(170.);
-    let plus = skydive::for_plus(plan);
+        (value, text, hint)
+    };
+    let plus = skydive::for_plus(&a.contact.plan);
     let status = skydive::status(
         a.skydive.is_some(),
         a.skydive.as_ref().and_then(|t| t.reset_at),
         skydive::ENDS_AT,
         at,
     );
-    if let Some(trial) = a.skydive.as_ref().filter(|_| plus && status.is_none()) {
-        let hint = skydive::hints(trial.remaining, trial.exhausted, trial.will_reset);
-        let text = if hint.percent.is_empty() {
-            format!("{}%", (trial.remaining * 100.).round() / 100.)
+    let trial = if let Some(t) = a.skydive.as_ref().filter(|_| plus && status.is_none()) {
+        let h = skydive::hints(t.remaining, t.exhausted, t.will_reset);
+        let text = if h.percent.is_empty() {
+            format!("{}%", (t.remaining * 100.).round() / 100.)
         } else {
-            hint.percent.to_owned()
+            h.percent.to_owned()
         };
-        let estimate = if hint.estimate.is_empty() {
-            format!("约 {} 分钟", trial.minutes)
+        let hint = if h.estimate.is_empty() {
+            format!("约 {} 分钟", t.minutes)
         } else {
-            hint.estimate.to_owned()
+            h.estimate.to_owned()
         };
-        card_meter(
-            c,
-            row,
-            "Skydive",
-            Some(trial.remaining),
-            &text,
-            &estimate,
-            TAB,
-        );
+        (Some(t.remaining), text, hint)
     } else {
-        card_meter(
-            c,
-            row,
-            "Skydive",
+        (
             None,
-            "—",
-            if plus { status.unwrap_or("") } else { "" },
-            TAB,
-        );
-    }
-    if plus && at < skydive::ENDS_AT && !state.tasks.busy(&a.id) {
-        c.hit(row, ("refreshOne", k));
-    }
+            "—".into(),
+            if plus {
+                status.unwrap_or("").into()
+            } else {
+                String::new()
+            },
+        )
+    };
+    [window(false), window(true), trial]
 }
 
-fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) -> f32 {
+fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) -> f32 {
+    let Rect(x, y, w, _) = area;
+    let right = x + w;
+    let extra = w - 1004.;
+    let owner_x = x + 312. + extra * 0.52;
+    let qs = [
+        x + 451. + extra * 0.65,
+        x + 593. + extra * 0.76,
+        x + 731. + extra * 0.87,
+    ];
+    let status_x = right - 159.;
+    let height = 41. + 59. * state.ids.len() as f32;
+    c.panel(Rect(x, y, w, height));
+    c.fill(Rect(x + 1., y + 1., w - 2., 39.), 0xf5f7fb, 10.);
+    c.fill(Rect(x + 1., y + 25., w - 2., 15.), 0xf5f7fb, 0.);
+    check(
+        c,
+        x + 15.,
+        y + 12.,
+        state.ids.iter().all(|k| state.selected.contains(k)),
+        ("all", 0),
+    );
+    for (col, text) in [
+        (x + 46., "账号与套餐"),
+        (owner_x, "绑定实例"),
+        (qs[0], "5 小时剩余"),
+        (qs[1], "本周剩余"),
+        (qs[2], "Skydive"),
+        (status_x, "状态"),
+        (right - 65., "操作"),
+    ] {
+        c.t(col, y + 7., 103., text, 12, SUB, true);
+    }
+    for (j, &k) in state.ids.iter().enumerate() {
+        let y = y + 41. + j as f32 * 59.;
+        if y > c.height || y + 59. < crate::frame::HEIGHT {
+            continue;
+        }
+        let a = &m.accounts[k];
+        let owner = m.identity_owner(k);
+        let row = Rect(x + 1., y, w - 2., 58.);
+        let selected = state.selected.contains(&k);
+        if selected || c.over(row) {
+            c.fill(row, if selected { 0xf2f6ff } else { BG }, 4.)
+        }
+        c.fill(Rect(x + 1., y, w - 2., 1.), LINE, 0.);
+        c.hit(row, ("select", k));
+        check(c, x + 15., y + 21., selected, ("select", k));
+        c.t(
+            x + 46.,
+            y + 7.,
+            owner_x - x - 60.,
+            &m.account_label(k),
+            13,
+            INK,
+            true,
+        );
+        c.hit(Rect(x + 44., y + 6., owner_x - x - 60., 25.), ("edit", k));
+        let plan = &a.contact.plan;
+        let plan = if plan.eq_ignore_ascii_case("plus") {
+            "Plus"
+        } else if plan.is_empty() {
+            "—"
+        } else {
+            plan
+        };
+        let label = if a.contact.tags.is_empty() {
+            plan.to_string()
+        } else {
+            format!("{plan}    {}", a.contact.tags.join(" · "))
+        };
+        c.t(x + 46., y + 28., owner_x - x - 61., &label, 12, SUB, false);
+        c.hit(
+            Rect(x + 44., y + 30., owner_x - x - 59., 24.),
+            ("accountProxy", k),
+        );
+        if let Some(i) = owner {
+            let u = &m.units[i];
+            workspace::number(c, Rect(owner_x, y + 18., 23., 23.), u.number);
+            c.t(
+                owner_x + 29.,
+                y + 16.,
+                qs[0] - owner_x - 36.,
+                &u.profile.name,
+                13,
+                INK,
+                false,
+            );
+            c.hit(
+                Rect(owner_x, y + 9., qs[0] - owner_x - 5., 40.),
+                ("options", i),
+            );
+        } else {
+            c.t(
+                owner_x,
+                y + 16.,
+                112.,
+                if a.active() { "备用" } else { "未绑定" },
+                13,
+                SUB,
+                false,
+            );
+        }
+        if !a.active()
+            || state
+                .authorizations
+                .get(&a.id)
+                .and_then(|r| r.label())
+                .is_some()
+        {
+            quota_pair(
+                c,
+                Rect(qs[0], y + 10., right - qs[0] - 86., 39.),
+                a,
+                k,
+                state,
+                Verification::for_account(m, a, state.tasks),
+                at,
+            );
+        } else {
+            for (n, (value, text, hint)) in readings(a, owner.is_some(), at).into_iter().enumerate()
+            {
+                let left = qs[n];
+                let width = qs.get(n + 1).copied().unwrap_or(status_x) - left - 17.;
+                let tone = [TONES[0], TONES[1], TAB][n];
+                c.t(left, y + 7., 56., &text, 13, INK, true);
+                if let Some(v) = value {
+                    let bar = (width - 51.).clamp(27., 82.);
+                    c.fill(Rect(left + 51., y + 17., bar, 5.), LINE, 2.5);
+                    c.fill(
+                        Rect(
+                            left + 51.,
+                            y + 17.,
+                            bar * v.clamp(0., 100.) as f32 / 100.,
+                            5.,
+                        ),
+                        tone,
+                        2.5,
+                    );
+                }
+                c.t(left, y + 28., width + 10., &hint, 12, SUB, false);
+            }
+            let (text, color) = if state.tasks.busy(&a.id) {
+                ("进行中", BLUE)
+            } else if a.low_quality() {
+                ("已降智", WARN)
+            } else {
+                ("已验证", GREEN)
+            };
+            c.dot(status_x + 4., y + 29., 3.5, color);
+            c.t(status_x + 14., y + 16., 59., text, 12, color, true);
+            if !state.tasks.busy(&a.id) {
+                c.tile(
+                    Rect(right - 78., y + 15., 30., 29.),
+                    "refresh",
+                    ("refreshAccount", k),
+                    false,
+                );
+                if skydive::for_plus(&a.contact.plan) && at < skydive::ENDS_AT {
+                    c.hit(
+                        Rect(qs[2], y + 5., status_x - qs[2] - 5., 49.),
+                        ("refreshOne", k),
+                    );
+                }
+            }
+        }
+        c.tile(
+            Rect(right - 42., y + 15., 30., 29.),
+            "more",
+            ("more", k),
+            false,
+        );
+    }
+    y + height + 3.
+}
+
+fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: Library<'_>, at: i64) -> f32 {
     let Library {
         ref ids,
         tasks,
@@ -749,49 +930,64 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
         cards,
         ..
     } = state;
-    let l = 28. - c.left;
-    let end = WIDTH - l;
-    let width = end - l;
+    let Rect(l, top, width, _) = body;
+    let end = l + width;
     let counts = counts(m, filter);
     let pending = counts.total - counts.verified;
     let errors = pending - counts.waiting - counts.retry;
-    let health = Rect(l, top + 74., width, 56.);
-    let row = Rect(l, top + 142., width, 49.);
-    for r in [health, row] {
-        c.fill(r, PAPER, 11.);
-        c.outline(r, LINE, 11.)
-    }
-    for (dx, label, n, ink) in [
-        (16., "验证通过", counts.verified, GREEN),
-        (139., "需要重新授权", errors, WARN),
-        (283., "待首次授权", counts.waiting, TAB),
-        (416., "待刷新验证", counts.retry, TAB),
+    c.fill(Rect(l, top + 114., width, 1.), LINE, 0.);
+    let mut x = l;
+    for (key, title, n, w) in [
+        (0, "全部", counts.total, 54.),
+        (1, "已绑定", counts.bound, 73.),
+        (2, "备用", counts.reserve, 60.),
+        (3, "待处理", pending, 78.),
+        (5, "即将到期", counts.soon, 94.),
     ] {
-        c.dot(l + dx + 3.5, top + 101.5, 3.5, ink);
-        c.t(
-            l + dx + 13.,
-            top + 88.,
-            111.,
-            &format!("{label}  {n}"),
-            13,
-            ink,
-            false,
+        workspace::tab(
+            c,
+            Rect(x, top + 69., w, 46.),
+            &format!("{title}  {n}"),
+            filter.group == key,
+            ("filter", key),
         );
+        x += w + 19.;
     }
-    if pending > 0 {
-        c.action(
-            Rect(l + 545., top + 86., 125., 32.),
-            "play",
-            &format!("待处理（{pending}）"),
-            ("filter", 3),
-            true,
-        )
-    }
-    c.t(end - 307., top + 89., 65., "账号标记", 13, SUB, false);
+    workspace::search_box(
+        c,
+        Rect(end - 290., top + 74., 290., 35.),
+        &filter.query,
+        "搜索账号、实例、标签或备注",
+        ("searchAccounts", 0),
+        ("clearAccounts", 0),
+    );
+    let y = top + 133.;
+    let all = !ids.is_empty() && ids.iter().all(|k| sel.contains(k));
+    check(c, l + 4., y + 8., all, ("all", 0));
+    c.t(l + 28., y + 3., 38., "全选", 13, INK, false);
+    c.hit(Rect(l + 25., y, 38., 33.), ("all", 0));
+    let tags = Rect(l + 74., y, 113., 33.);
+    c.fill(tags, PAPER, 7.);
+    c.outline(tags, if c.over(tags) { TAB } else { LINE }, 7.);
+    c.hit(tags, ("tags", 0));
+    c.t(
+        tags.0 + 11.,
+        y + 3.,
+        78.,
+        if filter.tag.is_empty() {
+            "全部标签"
+        } else {
+            &filter.tag
+        },
+        13,
+        if filter.tag.is_empty() { INK } else { TAB },
+        false,
+    );
+    c.center(Rect(tags.0 + 86., y + 1., 18., 27.), "⌄", 15, SUB, false);
     selector(
         c,
-        end - 246.,
-        top + 85.,
+        l + 201.,
+        y,
         "quality",
         match filter.low_quality {
             None => 0,
@@ -799,90 +995,74 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
             Some(false) => 2,
         },
         [
-            ("不限", 54.),
-            (&format!("降智  {}", counts.flagged), 76.),
-            (&format!("非降智  {}", counts.unflagged), 94.),
+            ("全部标记", 69.),
+            (&format!("降智 {}", counts.flagged), 67.),
+            (&format!("非降智 {}", counts.unflagged), 83.),
         ],
     );
-    check(
-        c,
-        l + 16.,
-        top + 158.,
-        !ids.is_empty() && ids.iter().all(|k| sel.contains(k)),
-        ("all", 0),
-    );
-    c.t(l + 39., top + 153., 39., "全选", 13, INK, false);
-    c.hit(Rect(l + 37., top + 150., 36., 32.), ("all", 0));
-    c.fill(Rect(l + 77., top + 157., 1., 19.), EDGE, 0.);
-    let mut x = l + 90.;
-    for (key, title, n, w) in [
-        (0, "全部", counts.total, 61.),
-        (1, "已绑定", counts.bound, 89.),
-        (2, "备用", counts.reserve, 61.),
-        (3, "待处理", pending, 74.),
-        (5, "即将到期", counts.soon, 90.),
-    ] {
-        let r = Rect(x, top + 150., w, 33.);
-        c.hit(r, ("filter", key));
-        let active = filter.group == key;
-        if active || c.over(r) {
-            c.fill(r, if active { LIGHT } else { BG }, 7.)
-        }
-        c.center(
-            r,
-            &format!("{title}  {n}"),
-            13,
-            if active { TAB } else { SUB },
-            active,
-        );
-        x += w + 5.;
-    }
-    let tag = &filter.tag;
-    let tags = Rect(end - 509., top + 150., 106., 33.);
-    let tag_ink = if tag.is_empty() { SUB } else { TAB };
-    if !tag.is_empty() || c.over(tags) {
-        c.fill(tags, if tag.is_empty() { BG } else { LIGHT }, 7.);
-    }
-    c.hit(tags, ("tags", 0));
-    c.glyph("tag", tags.0 + 8., top + 159., 15., tag_ink);
-    c.t(
-        tags.0 + 30.,
-        top + 154.,
-        68.,
-        if tag.is_empty() { "全部标签" } else { tag },
-        13,
-        tag_ink,
-        !tag.is_empty(),
-    );
-    c.fill(Rect(end - 395., top + 157., 1., 19.), EDGE, 0.);
-    c.glyph("sort", end - 383., top + 159., 15., SUB);
-    c.t(end - 362., top + 154., 78., "5 小时倒计时", 12, INK, false);
+    c.glyph("sort", l + 446., y + 9., 15., SUB);
+    c.t(l + 468., y + 3., 79., "5 小时倒计时", 12, INK, false);
     selector(
         c,
-        end - 282.,
-        top + 150.,
+        l + 551.,
+        y,
         "resetOrder",
         order as usize,
-        [("默认", 46.), ("最短优先", 68.), ("最长优先", 68.)],
+        [("默认", 49.), ("最短优先", 70.), ("最长优先", 70.)],
     );
-    c.fill(Rect(end - 84., top + 150., 73., 33.), BG, 8.);
-    c.tile(
-        Rect(end - 81., top + 153., 32., 27.),
-        "grid",
-        ("layout", 0),
-        cards,
+    c.button(
+        Rect(end - 191., y, 103., 33.),
+        if state.details {
+            "收起详情"
+        } else {
+            "详细列表"
+        },
+        ("layout", if state.details { 1 } else { 2 }),
+        4,
     );
-    c.tile(
-        Rect(end - 46., top + 153., 32., 27.),
-        "list",
-        ("layout", 1),
-        !cards,
-    );
-    let start = top + 205.;
+    c.fill(Rect(end - 74., y, 74., 34.), LINE, 8.);
+    for (j, icon) in ["grid", "list"].into_iter().enumerate() {
+        c.tile(
+            Rect(end - 71. + j as f32 * 34., y + 3., 34., 28.),
+            icon,
+            ("layout", j),
+            !state.details && cards == (j == 0),
+        );
+    }
+    let mut start = top + 190.;
+    if state.details {
+        c.panel(Rect(l, start, width, 50.));
+        for (dx, label, n, ink) in [
+            (17., "验证通过", counts.verified, GREEN),
+            (156., "需要重新授权", errors, WARN),
+            (317., "待首次授权", counts.waiting, TAB),
+            (474., "待刷新验证", counts.retry, TAB),
+        ] {
+            c.dot(l + dx + 4., start + 25., 3.5, ink);
+            c.t(
+                l + dx + 15.,
+                start + 12.,
+                124.,
+                &format!("{label}  {n}"),
+                13,
+                ink,
+                false,
+            );
+        }
+        if pending > 0 {
+            c.button(
+                Rect(end - 146., start + 8., 130., 34.),
+                &format!("待处理（{pending}）"),
+                ("filter", 3),
+                3,
+            );
+        }
+        start += 62.;
+    }
     if ids.is_empty() {
         let empty = m.accounts.is_empty();
         c.panel(Rect(l, start, width, 259.));
-        c.glyph("users", 546., start + 39., 28., TAB);
+        c.glyph("users", l + width / 2. - 14., start + 39., 28., TAB);
         c.center(
             Rect(l, start + 81., width, 34.),
             if empty {
@@ -906,7 +1086,7 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
             false,
         );
         c.action(
-            Rect(503., start + 172., 114., 35.),
+            Rect(l + width / 2. - 57., start + 172., 114., 35.),
             if empty { "plus" } else { "refresh" },
             if empty {
                 "添加账号"
@@ -928,6 +1108,9 @@ fn accounts(c: &mut Canvas, m: &Model, top: f32, state: Library<'_>, at: i64) ->
             }
         }
         return start + ids.len().div_ceil(3) as f32 * 230. + 2.;
+    }
+    if !state.details {
+        return compact(c, m, &state, Rect(l, start, width, 0.), at);
     }
     let base = 69.;
     let mut height = 0.;
@@ -1043,6 +1226,7 @@ mod tests {
             group: 2,
             low_quality: Some(false),
             tag: "工作".into(),
+            ..Default::default()
         };
         let n = counts(&m, &filter);
         assert_eq!((n.flagged, n.unflagged), (1, 3));
@@ -1051,6 +1235,12 @@ mod tests {
         let n = counts(&m, &filter);
         assert_eq!((n.flagged, n.unflagged), (1, 3));
         assert_eq!((n.total, n.bound, n.reserve, n.waiting), (1, 0, 1, 0));
+        filter.query = " ReMy ".into();
+        assert_eq!(counts(&m, &filter).total, 1);
+        filter.query = m.units[0].profile.name.clone();
+        assert_eq!(counts(&m, &filter).total, 0);
+        filter.low_quality = None;
+        assert_eq!(counts(&m, &filter).bound, 1);
     }
 
     #[test]

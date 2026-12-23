@@ -194,11 +194,11 @@ fn mark(c: &Canvas, x: f32, y: f32, n: i32, sz: f32) {
 pub(crate) fn check(c: &mut Canvas, x: f32, y: f32, yes: bool, act: Action) {
     let r = Rect(x, y, 17., 17.);
     c.hit(Rect(x - 5., y - 5., 28., 28.), act);
-    c.fill(r, if yes { BLUE } else { PAPER }, 4.);
+    c.fill(r, if yes { BLUE | FIXED } else { PAPER }, 4.);
     c.outline(r, if yes { BLUE } else { 0x9baac1 }, 4.);
     if yes {
-        c.line(x + 3., y + 8., x + 7., y + 12., PAPER, 2.);
-        c.line(x + 7., y + 12., x + 14., y + 5., PAPER, 2.)
+        c.line(x + 3., y + 8., x + 7., y + 12., PAPER | FIXED, 2.);
+        c.line(x + 7., y + 12., x + 14., y + 5., PAPER | FIXED, 2.)
     }
 }
 fn skydive_height(a: &Account) -> f32 {
@@ -952,21 +952,22 @@ impl App {
                 automation::board(c, m, top, &self.ui, &self.operations, &self.tasks)
             }
             6 => proxy_view::draw(c, m, top, &self.proxy_ui, workspace::body(c, &self.ui, top)),
+            1 => library::draw(
+                c,
+                m,
+                workspace::body(c, &self.ui, top),
+                library::Library {
+                    ids: &mut visible,
+                    tasks: &self.tasks,
+                    authorizations: &self.authorizations,
+                    selected: &self.selected,
+                    filter: &self.filter,
+                    order: self.reset_order,
+                    cards: self.cards_view,
+                    details: self.library_details,
+                },
+            ),
             _ => c.in_panel(left, width, |c| match self.page {
-                1 => library::draw(
-                    c,
-                    m,
-                    top,
-                    library::Library {
-                        ids: &mut visible,
-                        tasks: &self.tasks,
-                        authorizations: &self.authorizations,
-                        selected: &self.selected,
-                        filter: &self.filter,
-                        order: self.reset_order,
-                        cards: self.cards_view,
-                    },
-                ),
                 2 => automation::draw(c, m, top, self.scope, &self.operations, &self.tasks),
                 3 => activity::wake(c, m, top, &visible, &self.selected),
                 4 => activity::tests(

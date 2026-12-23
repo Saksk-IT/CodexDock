@@ -157,6 +157,33 @@ pub(super) fn number(c: &Canvas, r: Rect, n: i32) {
     );
 }
 
+pub(super) fn search_box(
+    c: &mut Canvas,
+    r: Rect,
+    query: &str,
+    hint: &str,
+    open: Action,
+    clear: Action,
+) {
+    let Rect(x, y, w, _) = r;
+    c.fill(r, PAPER, 8.);
+    c.outline(r, if c.over(r) { BLUE } else { LINE }, 8.);
+    c.hit(r, open);
+    c.glyph("search", x + 10., y + 10., 16., SUB);
+    c.t(
+        x + 34.,
+        y + 4.,
+        w - 68.,
+        if query.is_empty() { hint } else { query },
+        13,
+        if query.is_empty() { SUB } else { INK },
+        false,
+    );
+    if !query.is_empty() {
+        c.tile(Rect(x + w - 31., y + 3., 28., 28.), "close", clear, false);
+    }
+}
+
 pub(super) fn tab(c: &mut Canvas, r: Rect, name: &str, selected: bool, action: Action) {
     c.hit(r, action);
     c.center(
@@ -834,32 +861,14 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
             ("overviewFilter", j),
         );
     }
-    let search = Rect(right - 324., top + 74., 238., 35.);
-    c.fill(search, PAPER, 8.);
-    c.outline(search, LINE, 8.);
-    c.hit(search, ("searchUnits", 0));
-    c.glyph("search", search.0 + 10., search.1 + 10., 16., SUB);
-    c.t(
-        search.0 + 34.,
-        search.1 + 4.,
-        173.,
-        if ui.search.is_empty() {
-            "搜索实例或账号"
-        } else {
-            &ui.search
-        },
-        13,
-        SUB,
-        false,
+    search_box(
+        c,
+        Rect(right - 324., top + 74., 238., 35.),
+        &ui.search,
+        "搜索实例或账号",
+        ("searchUnits", 0),
+        ("clearSearch", 0),
     );
-    if !ui.search.is_empty() {
-        c.tile(
-            Rect(search.0 + 207., search.1 + 3., 28., 28.),
-            "close",
-            ("clearSearch", 0),
-            false,
-        );
-    }
     c.fill(Rect(right - 74., top + 74., 74., 35.), LINE, 8.);
     for j in 0..2 {
         c.tile(
@@ -1668,32 +1677,14 @@ pub(super) fn records(
             ("taskFilter", j),
         );
     }
-    let search = Rect(right - 295., top + 73., 295., 35.);
-    c.fill(search, PAPER, 8.);
-    c.outline(search, LINE, 8.);
-    c.hit(search, ("searchTasks", 0));
-    c.glyph("search", search.0 + 10., search.1 + 10., 16., SUB);
-    c.t(
-        search.0 + 34.,
-        search.1 + 4.,
-        224.,
-        if ui.task_search.is_empty() {
-            "搜索账号、实例或任务"
-        } else {
-            &ui.task_search
-        },
-        13,
-        SUB,
-        false,
+    search_box(
+        c,
+        Rect(right - 295., top + 73., 295., 35.),
+        &ui.task_search,
+        "搜索账号、实例或任务",
+        ("searchTasks", 0),
+        ("clearSearch", 0),
     );
-    if !ui.task_search.is_empty() {
-        c.tile(
-            Rect(right - 31., search.1 + 3., 28., 28.),
-            "close",
-            ("clearSearch", 0),
-            false,
-        );
-    }
     rows.retain(|r| {
         r.matches(ui.task_filter)
             && matches(

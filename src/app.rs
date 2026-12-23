@@ -38,9 +38,32 @@ pub struct LibraryFilter {
     pub group: usize,
     pub low_quality: Option<bool>,
     pub tag: String,
+    pub query: String,
 }
 
 impl LibraryFilter {
+    pub fn matches_query(&self, m: &Model, k: usize) -> bool {
+        if self.query.trim().is_empty() {
+            return true;
+        }
+        let a = &m.accounts[k];
+        let c = &a.contact;
+        let owner = m
+            .identity_owner(k)
+            .map_or("", |i| m.units[i].profile.name.as_str());
+        let content = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            c.email,
+            c.alias,
+            c.note,
+            c.group,
+            c.plan,
+            c.tags.join("\n"),
+            a.workspace_name.as_deref().unwrap_or_default(),
+            owner
+        );
+        codexdock_core::workbench::matches(0, false, false, &content, &self.query)
+    }
     pub fn matches_tag(&self, a: &Account) -> bool {
         self.tag.is_empty() || a.contact.tags.contains(&self.tag)
     }
@@ -120,6 +143,7 @@ pub struct App {
     callbacks: crate::auth::Callbacks,
     pub tested: HashSet<String>,
     pub cards_view: bool,
+    pub library_details: bool,
     pub tasks: Tasks,
     rx: Receiver<Response>,
     tx: Sender<Response>,
@@ -203,6 +227,7 @@ impl App {
             authorizations: HashMap::new(),
             callbacks: Default::default(),
             cards_view: false,
+            library_details: false,
             tasks: Tasks::default(),
             rx,
             tx,
@@ -1006,8 +1031,11 @@ impl App {
             .accounts
             .iter()
             .enumerate()
-            .filter(|(_, a)| {
-                self.page != 1 || (self.filter.matches_tag(a) && self.filter.matches_quality(a))
+            .filter(|(k, a)| {
+                self.page != 1
+                    || (self.filter.matches_tag(a)
+                        && self.filter.matches_quality(a)
+                        && self.filter.matches_query(&self.data, *k))
             })
             .filter(|(k, a)| {
                 // A workspace can be unbound but share an identity with a bound one.
@@ -1693,7 +1721,10 @@ impl App {
                 };
                 self.scroll = 0.
             }
+            "searchAccounts" => self.form((key,0),"搜索账号库","支持账号、别名、备注、标签、分组、套餐、工作区或实例名称。留空显示全部。","搜索",&[("关键词",self.filter.query.clone())])?,
+            "clearAccounts" => { self.filter.query.clear(); self.selected.clear(); self.scroll=0.; }
             "layout" => {
+                self.library_details = k==2;
                 self.cards_view = k == 0;
                 self.scroll = 0.
             }
@@ -1747,7 +1778,7 @@ impl App {
                     self.enqueue(id, Job::Refresh)
                 }
             }
-            "refreshOne" => {
+            "refreshOne" | "refreshAccount" => {
                 ensure!(
                     self.data.accounts[k].access != Access::Pending,
                     "此账号尚未授权"
@@ -2048,6 +2079,12 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "searchAccounts" => {
+                self.filter.query = v[0].trim().to_string();
+                self.selected.clear();
+                self.scroll = 0.;
+                return Ok(());
+            }
             "searchUnits" | "searchTasks" => {
                 if key == "searchUnits" {
                     self.ui.search = v[0].clone()

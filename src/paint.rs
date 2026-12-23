@@ -65,7 +65,7 @@ pub struct Canvas {
     render: ID2D1RenderTarget,
     write: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
-    fonts: RefCell<HashMap<(u32, bool), IDWriteTextFormat>>,
+    fonts: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
     pub hits: Vec<(Rect, Action)>,
     pub mouse: (f32, f32),
     pub height: f32,
@@ -173,7 +173,7 @@ impl Canvas {
             PAPER => 0x1d2736,
             LINE => 0x303b4c,
             0xd9dfe9 | 0xdae1ec => 0x3b465b,
-            0xe3e9f2 => 0x364358,
+            0xe3e9f2 | 0xe9edf4 => 0x364358,
             0x35435d | 0x35425a => 0xd9e2f1,
             INK => 0xeff3fb,
             SUB => 0xa9b6cb,
@@ -191,7 +191,10 @@ impl Canvas {
             0xb56233 | 0xa65312 | 0xaa560e | 0xa36032 => 0xf6b671,
             0xe3f5f3 | 0xddf5f1 => 0x1d4046,
             0xf0ecfd | 0xeeeaff => 0x362e52,
-            0xfff2df | 0xffefd9 | 0xfff1dd => 0x432f21,
+            0xfff2df | 0xffefd9 | 0xfff1dd | 0xfff3e6 => 0x432f21,
+            0xaa5110 | 0x9e490e => 0xffbb80,
+            0x08655e => 0x6ad0c9,
+            0x5746ad => 0xb8a4ff,
             0xffdedf | 0xffeeee | 0xfbd8db => 0x492932,
             RED => 0xff8a8b,
             _ => c,
@@ -362,7 +365,7 @@ impl Canvas {
         }
     }
     fn text_format(&self, size: u32, bold: bool, align: i32) -> IDWriteTextFormat {
-        let key = (size, bold);
+        let key = (size, bold, align == 4);
         let mut fonts = self.fonts.borrow_mut();
         unsafe {
             let format = fonts.entry(key).or_insert_with(|| {
@@ -374,7 +377,8 @@ impl Canvas {
                 } else {
                     DWRITE_FONT_WEIGHT_NORMAL
                 };
-                self.write
+                let f = self
+                    .write
                     .CreateTextFormat(
                         font,
                         None,
@@ -384,7 +388,19 @@ impl Canvas {
                         size as f32,
                         w!("zh-CN"),
                     )
-                    .expect("DirectWrite")
+                    .expect("DirectWrite");
+                if align != 4 {
+                    if let Ok(ellipsis) = self.write.CreateEllipsisTrimmingSign(&f) {
+                        let _ = f.SetTrimming(
+                            &DWRITE_TRIMMING {
+                                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                                ..Default::default()
+                            },
+                            &ellipsis,
+                        );
+                    }
+                }
+                f
             });
             let _ = format.SetTextAlignment(match align {
                 0 | 4 => DWRITE_TEXT_ALIGNMENT_LEADING,

@@ -481,7 +481,24 @@ impl App {
         self.click_visible(("clearFilters", 0));
         assert_eq!(self.visible_accounts().len(), accounts.len());
         self.click_visible(("resetOrder", 0));
+        self.click_visible(("layout", 2));
+        assert!(self.library_details && !self.cards_view);
+        snapshot(self, "detailed-list");
+        self.click_visible(("searchAccounts", 0));
+        assert_eq!(self.form.as_ref().unwrap().key.0, "searchAccounts");
+        self.dismiss();
+        self.selected.insert(1);
+        self.submit(
+            ("searchAccounts", 0),
+            vec![accounts[0].contact.email.clone()],
+        )
+        .unwrap();
+        assert!(self.selected.is_empty());
+        assert_eq!(self.visible_accounts(), [0]);
+        self.draw().unwrap();
+        self.click_visible(("clearAccounts", 0));
         self.click_visible(("layout", 0));
+        assert!(!self.library_details && self.cards_view);
         self.draw().unwrap();
         assert_eq!(first(self), 0);
         self.data.accounts[0]
