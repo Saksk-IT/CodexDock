@@ -241,6 +241,7 @@ impl App {
             ("测试提示词", batch.label.as_str(), batch.prompt.as_str())
         } else {
             let row = batch.rows.get(k - 1).context("找不到测试结果")?;
+            ensure!(row.outcome.is_some(), "正在等待账号回复");
             let title = if matches!(row.outcome, Some(Err(_))) {
                 "失败原因"
             } else {

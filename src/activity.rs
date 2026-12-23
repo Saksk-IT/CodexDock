@@ -715,7 +715,7 @@ fn preview<'a>(c: &Canvas, text: &'a str, lines: u32) -> Preview<'a> {
         .nth(1024)
         .map_or(text, |(end, _)| &text[..end]);
     let (h, clipped) = c
-        .wrapped_height(s, BLOCK_WIDTH - 32., 15, lines)
+        .wrapped_height(s, REPLY_WIDTH - 32., 15, lines)
         .unwrap_or((22. * lines as f32, true));
     Preview {
         text: s,
@@ -783,27 +783,22 @@ pub(super) fn result_flag(
     }
 }
 
-fn comparison(
-    c: &mut Canvas,
-    m: &Model,
-    batch: &TestBatch,
-    views: &crate::preview::Previews,
-    first: usize,
-    notice: &str,
-) {
-    let h = 676f32.min(c.height - 32.);
-    let x = (WIDTH - 996.) / 2.;
+const BATCH_WIDTH: f32 = 996.;
+const REPLY_WIDTH: f32 = BATCH_WIDTH - 56.;
+
+fn batch_head(c: &mut Canvas, batch: &TestBatch, title: &str, h: f32) -> (f32, f32) {
+    let x = (WIDTH - BATCH_WIDTH) / 2.;
     let y = (c.height - h) / 2.;
     let n = batch.rows.len();
-    c.panel(Rect(x, y, 996., h));
-    c.heading(Rect(x + 26., y + 17., 320., 34.), "汇总查看", 20, INK);
+    c.panel(Rect(x, y, BATCH_WIDTH, h));
+    c.heading(Rect(x + 26., y + 17., 320., 34.), title, 20, INK);
     c.tile(
         Rect(x + 945., y + 17., 32., 32.),
         "close",
         ("back", 0),
         false,
     );
-    c.fill(Rect(x, y + 68., 996., 1.), LINE, 0.);
+    c.fill(Rect(x, y + 68., BATCH_WIDTH, 1.), LINE, 0.);
     let settings = batch
         .settings
         .as_ref()
@@ -826,15 +821,12 @@ fn comparison(
         LIGHT,
     );
     let prompt = Rect(x + 30., y + 120., 830., 34.);
-    c.t(
-        prompt.0,
-        prompt.1 + 4.,
-        prompt.2,
-        &history_line(&batch.prompt),
-        13,
-        INK,
-        false,
-    );
+    let text = if batch.prompt.is_empty() {
+        "旧版记录未保存提示词".to_owned()
+    } else {
+        history_line(&batch.prompt)
+    };
+    c.t(prompt.0, prompt.1 + 4., prompt.2, &text, 13, INK, false);
     if !batch.prompt.is_empty() {
         c.hit(prompt, ("readResult", 0));
         c.button(
@@ -844,6 +836,20 @@ fn comparison(
             4,
         );
     }
+    (x, y)
+}
+
+fn comparison(
+    c: &mut Canvas,
+    m: &Model,
+    batch: &TestBatch,
+    views: &crate::preview::Previews,
+    first: usize,
+    notice: &str,
+) {
+    let h = 676f32.min(c.height - 32.);
+    let n = batch.rows.len();
+    let (x, y) = batch_head(c, batch, "汇总查看", h);
     let ch = h - 293.;
     for (j, row) in batch.rows.iter().enumerate().skip(first).take(2) {
         let k = j + 1;
@@ -1021,8 +1027,6 @@ pub(super) fn test_results(
         return 0.;
     }
     let n = batch.rows.len();
-    let prompt = preview(c, &batch.prompt, 2);
-    let ph = prompt.height;
     let selected = pages.current();
     let replies: Vec<_> = batch
         .rows
@@ -1031,40 +1035,24 @@ pub(super) fn test_results(
         .map(|row| preview(c, row.text(), if n == 1 { 10 } else { 4 }))
         .collect();
     let total = replies.iter().map(|p| p.height + 10.).sum::<f32>() - 10.;
-    let fixed = 76. + ph + 14. + 74.;
-    let (width, h) = if selected.is_some() {
-        (976., (c.height - 52.).min(920.))
+    let fixed = 167. + 86.;
+    let width = BATCH_WIDTH;
+    let h = if selected.is_some() {
+        (c.height - 32.).min(920.)
     } else {
-        (RESULT_WIDTH, (fixed + total).min(c.height - 52.))
+        (fixed + total).min(c.height - 52.)
     };
-    let inner = width - 48.;
-    let x = (WIDTH - width) * 0.5;
-    let y = (c.height - h) * 0.5;
-    let left = x + 24.;
+    let inner = REPLY_WIDTH;
+    let title = if selected.is_some() {
+        "网页预览"
+    } else if n > 1 {
+        "全部结果"
+    } else {
+        "测智结果"
+    };
+    let (x, y) = batch_head(c, batch, title, h);
+    let left = x + 28.;
     let right = left + inner;
-    inspector::head(
-        c,
-        width,
-        h,
-        if selected.is_some() {
-            "网页预览"
-        } else {
-            "测试结果"
-        },
-    );
-    c.t(
-        left + 115.,
-        y + 21.,
-        inner - 288.,
-        &format!(
-            "{}  ·  {n} 个账号  ·  {}",
-            batch.label,
-            test_time(batch.started)
-        ),
-        13,
-        SUB,
-        false,
-    );
     if n > 1 {
         c.button(
             Rect(right - 146., y + 20., 105., 34.),
@@ -1073,42 +1061,12 @@ pub(super) fn test_results(
             3,
         );
     }
-    let py = y + 76.;
-    let prompt_box = Rect(left, py, inner, ph);
-    c.fill(prompt_box, LIGHT, 10.);
-    c.glyph("pen", left + 16., py + 15., 15., BLUE);
-    c.t(left + 38., py + 9., 80., "测试提示词", 13, BLUE, true);
-    if let Some(settings) = &batch.settings {
-        c.t(
-            left + 126.,
-            py + 9.,
-            inner - 278.,
-            &settings.summary(),
-            13,
-            SUB,
-            false,
-        );
-    }
-    c.wrap(
-        Rect(left + 16., py + 44., inner - 32., ph - 60.),
-        if batch.prompt.is_empty() {
-            "旧版记录未保存提示词"
-        } else {
-            prompt.text
-        },
-        15,
-        INK,
-    );
-    if !batch.prompt.is_empty() {
-        result_actions(c, right - 140., py + 8., 0, prompt_box, prompt.truncated);
-    }
-
-    let body = Rect(left - 1., py + ph + 13., inner + 2., h - fixed + 2.);
+    let body = Rect(left - 1., y + 166., inner + 2., h - fixed + 2.);
     let end = (fixed + total - h).max(0.);
     *offset = offset.min(end);
     c.clip(body);
     let mut top = body.1 + 1. - *offset;
-    let succeeded = batch.summary().replies;
+    let summary = batch.summary();
     if let Some(k) = selected {
         let row = &batch.rows[k - 1];
         c.outline(Rect(left, top, inner, h - fixed), LINE, 10.);
@@ -1135,16 +1093,15 @@ pub(super) fn test_results(
     }
     for (i, (row, preview)) in batch.rows.iter().zip(replies).enumerate() {
         let height = preview.height;
-        let ok = matches!(row.outcome, Some(Ok(_)));
         if top + height >= body.1 && top < body.1 + body.3 {
-            let r = Rect(left, top, BLOCK_WIDTH, height);
-            c.outline(r, LINE, 10.);
-            let (label, ink, fill) = if ok {
-                ("已回复", GREEN, 0xe5f6ef)
-            } else {
-                ("未完成", RED, 0xffeeee)
+            let r = Rect(left, top, inner, height);
+            c.outline(r, LINE, 12.);
+            let (label, ink, fill, text, color) = match &row.outcome {
+                Some(Ok(_)) => ("已回复", GREEN, 0xe5f6ef, preview.text, INK),
+                Some(Err(_)) => ("失败", RED, 0xffeeee, preview.text, RED),
+                None => ("等待回复", BLUE, LIGHT, "收到回复后自动更新本批次", SUB),
             };
-            c.badge(Rect(left + 16., top + 11., 55., 23.), label, ink, fill);
+            c.badge(Rect(left + 16., top + 11., 72., 23.), label, ink, fill);
             let has_page = pages.has(i + 1);
             if has_page {
                 let r = Rect(right - 320., top + 8., 76., 28.);
@@ -1159,22 +1116,24 @@ pub(super) fn test_results(
                 }
             }
             c.t(
-                left + 82.,
+                left + 100.,
                 top + 9.,
-                BLOCK_WIDTH - if has_page { 416. } else { 338. },
+                inner - if has_page { 430. } else { 352. },
                 &row.account,
                 14,
                 INK,
                 true,
             );
-            result_actions(
-                c,
-                right - 242.,
-                top + 8.,
-                i + 1,
-                body,
-                preview.truncated || has_page,
-            );
+            if row.outcome.is_some() {
+                result_actions(
+                    c,
+                    right - 242.,
+                    top + 8.,
+                    i + 1,
+                    body,
+                    preview.truncated || has_page,
+                );
+            }
             result_flag(
                 c,
                 m,
@@ -1184,10 +1143,10 @@ pub(super) fn test_results(
                 body,
             );
             c.wrap(
-                Rect(left + 16., top + 44., BLOCK_WIDTH - 32., height - 60.),
-                preview.text,
+                Rect(left + 16., top + 44., inner - 32., height - 60.),
+                text,
                 15,
-                if ok { INK } else { RED },
+                color,
             );
         }
         top += height + 10.;
@@ -1196,27 +1155,25 @@ pub(super) fn test_results(
     scrollbar(c, body, *offset, end);
     let foot = y + h - 52.;
     c.line(x + 1., foot - 16., x + width - 1., foot - 16., LINE, 1.);
-    c.dot(left + 5., foot + 18., 4., GREEN);
-    c.t(
-        left + 16.,
-        foot + 5.,
-        106.,
-        &format!("已回复 {succeeded}"),
-        13,
-        INK,
-        true,
-    );
-    if succeeded < n {
-        c.dot(left + 119., foot + 18., 4., RED);
-        c.t(
-            left + 130.,
-            foot + 5.,
-            112.,
-            &format!("未完成 {}", n - succeeded),
-            13,
-            INK,
-            true,
-        );
+    let mut counts = left;
+    for (label, count, color) in [
+        ("已回复", summary.replies, GREEN),
+        ("等待", summary.pending, BLUE),
+        ("失败", summary.failed, RED),
+    ] {
+        if count > 0 {
+            c.dot(counts + 4., foot + 18., 4., color);
+            c.t(
+                counts + 15.,
+                foot + 5.,
+                82.,
+                &format!("{label} {count}"),
+                13,
+                INK,
+                true,
+            );
+            counts += 98.;
+        }
     }
     let mut actions_left = right - 108.;
     if selected.is_some() && n > 1 {
@@ -1251,9 +1208,9 @@ pub(super) fn test_results(
         }
     }
     c.right(
-        left + 238.,
+        counts,
         foot + 5.,
-        actions_left - left - 246.,
+        actions_left - counts - 8.,
         notice,
         12,
         SUB,

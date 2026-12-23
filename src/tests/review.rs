@@ -312,6 +312,25 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.click_visible(("resultList", 0));
         assert!(a.previews.comparison.is_none());
         shot(a, "all-results");
+        let reply = a.test_batches[0].rows[0].outcome.take();
+        let other = a.test_batches[0].rows[1]
+            .outcome
+            .replace(Err("请求超时，可在任务记录中查看原因。".into()));
+        shot(a, "pending-results");
+        assert!(!a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("copyResult", 1)));
+        assert!(a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, key)| *key == ("copyResult", 2)));
+        a.act(("readResult", 1));
+        assert!(a.form.is_none() && a.notice.contains("等待账号回复"));
+        a.test_batches[0].rows[0].outcome = reply;
+        a.test_batches[0].rows[1].outcome = other;
         a.click_visible(("back", 0));
         assert!(a.test_batches.is_empty());
         a.ui.records = Workbench::tutorial(4, false)
