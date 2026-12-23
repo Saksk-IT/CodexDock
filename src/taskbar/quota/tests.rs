@@ -346,7 +346,44 @@ fn headless_tray_boundary_shows_two_native_slots_without_activation() {
         assert_eq!(bounds(bar.hwnd), Some(layout.rect));
         assert_eq!(bar.number_at(0), Some(1));
         assert_eq!(bar.number_at(391), Some(2));
+
+        // The real Explorer is absent here. Losing all space briefly must
+        // not cause the notification area to flicker.
+        let rows = bar.items.clone();
+        bar.position();
+        assert!(bar.layout.is_none() && bar.unavailable_since.is_some());
+        assert_eq!(bar.tray_update(false), None);
+        bar.unavailable_since = Some(Instant::now() - TRAY_DELAY);
+        bar.position();
+        assert_eq!(bar.tray_update(false), Some(rows.as_slice()));
+        assert_eq!(bar.tray_update(false), None);
+        bar.items[0].remaining = [Some(12), None];
+        assert_eq!(
+            bar.tray_update(true).unwrap()[0].remaining,
+            [Some(12), None]
+        );
+        let one = Layout::fit(
+            RECT {
+                left: gap.right - 220,
+                ..gap
+            },
+            192,
+            2,
+        )
+        .unwrap();
+        assert_eq!(one.count, 1);
+        bar.show(shell, one).unwrap();
+        assert_eq!(bar.tray_update(false), Some([].as_slice()));
+        assert_eq!(bar.tray_update(false), None);
+        assert!(bar.unavailable_since.is_none());
+        assert_eq!(bar.number_at(0), Some(1));
+
+        bar.position();
+        bar.unavailable_since = Some(Instant::now() - TRAY_DELAY);
+        assert_eq!(bar.tray_update(false).unwrap().len(), 2);
         bar.sync(Vec::new());
+        assert_eq!(bar.tray_update(false), Some([].as_slice()));
+        assert!(bar.unavailable_since.is_none());
         assert!(!IsWindowVisible(bar.hwnd).as_bool());
         drop(bar);
         DestroyWindow(shell).unwrap();

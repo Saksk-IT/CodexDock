@@ -402,6 +402,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.tray.tick_card(&a.data);
                 if a.data.taskbar_quota {
                     a.quotas.position();
+                    if let Some(icons) = a.quotas.tray_update(false) {
+                        a.tray.sync(icons);
+                    }
                 }
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED => {
@@ -414,9 +417,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             m if m != 0 && m == a.tray.taskbar_created => {
                 if a.data.taskbar_quota {
                     a.quotas.redraw();
-                } else {
-                    a.sync_quotas();
                 }
+                a.sync_quotas();
                 if !a.tray.ensure_manager() && !IsWindowVisible(hwnd).as_bool() {
                     show_window(hwnd);
                     a.toast("系统托盘暂不可用，已恢复主窗口");

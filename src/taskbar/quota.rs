@@ -24,6 +24,8 @@ use windows::{
 pub const QUOTA_EVENT: u32 = WM_APP + 46;
 const CELL: i32 = 98;
 const PAGE_TIME: Duration = Duration::from_secs(6);
+// Explorer may expose a transient empty layout during reflow or DPI changes.
+const TRAY_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Layout {
@@ -187,6 +189,8 @@ pub struct QuotaBar {
     tips: Option<tips::Tips>,
     items: Vec<Entry>,
     layout: Option<Layout>,
+    unavailable_since: Option<Instant>,
+    using_tray: bool,
     first: usize,
     page_since: Option<Instant>,
     hover: Option<usize>,
@@ -246,6 +250,21 @@ impl QuotaBar {
         }
     }
 
+    // Full refreshes also republish updated values and recover from Explorer
+    // restarts. On timer ticks touch Shell_NotifyIcon only on a mode change.
+    pub fn tray_update(&mut self, force: bool) -> Option<&[Entry]> {
+        let fallback = self
+            .unavailable_since
+            .is_some_and(|t| t.elapsed() >= TRAY_DELAY)
+            && self.layout.is_none()
+            && !self.items.is_empty();
+        if !force && self.using_tray == fallback {
+            return None;
+        }
+        self.using_tray = fallback;
+        Some(if fallback { &self.items } else { &[] })
+    }
+
     // Called from the existing UI timer, including while the manager is
     // hidden. Don't allocate a surface or change z-order on idle ticks.
     pub fn position(&mut self) {
@@ -266,6 +285,11 @@ impl QuotaBar {
             self.context.close();
             self.hover = None;
             self.layout = None;
+            if self.items.is_empty() {
+                self.unavailable_since = None;
+            } else {
+                self.unavailable_since.get_or_insert_with(Instant::now);
+            }
         }
     }
 
@@ -334,6 +358,7 @@ impl QuotaBar {
         } else if !IsWindowVisible(self.hwnd).as_bool() {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
+        self.unavailable_since = None;
         if let Some(slot) = self.hover.filter(|_| monitoring && !self.context.visible()) {
             if self
                 .flyout

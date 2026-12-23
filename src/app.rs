@@ -294,9 +294,11 @@ impl App {
         let entries = self.data.running_quotas();
         // Switch surfaces together. The manager icon is independent of both.
         if self.data.taskbar_quota {
-            self.tray.sync(&[]);
             self.update_session_monitor();
             self.quotas.sync(entries);
+            if let Some(icons) = self.quotas.tray_update(true) {
+                self.tray.sync(icons);
+            }
         } else {
             self.quotas = Default::default();
             self.tray.sync(&entries);
