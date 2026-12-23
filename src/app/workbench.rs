@@ -913,12 +913,6 @@ impl App {
                         self.result_action(i, "compareResults", k / 2 * 2)?;
                         self.result_action(i, "readResult", k + 1)?;
                     }
-                } else if self.test_batches[i].rows.len() > 1
-                    || self.test_batches[i].summary().active()
-                {
-                    self.popup = Some(Popup::TestResults(i));
-                    self.previews = crate::preview::Previews::for_batch(&self.test_batches[i]);
-                    self.result_action(i, "compareResults", 0)?;
                 } else {
                     self.open_results(i);
                 }

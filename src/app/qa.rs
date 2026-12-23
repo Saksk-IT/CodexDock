@@ -1388,6 +1388,9 @@ impl App {
         for (k, row) in batch.rows.iter().enumerate() {
             assert_eq!(row.account, self.data.account_label(k));
         }
+        assert_eq!(self.previews.comparison, Some(0));
+        snapshot(self, "test-comparison");
+        self.click_visible(("resultList", 0));
         snapshot(self, "test-results");
         assert_eq!(
             self.canvas
@@ -1619,6 +1622,9 @@ impl App {
         assert!(matches!(replay.rows[1].outcome, Some(Err(_))));
         self.draw().unwrap();
         // The date belongs to the new mark, even when viewing an old reply.
+        assert_eq!(self.previews.comparison, Some(0));
+        self.click_visible(("compareResults", 2));
+        self.draw().unwrap();
         let before = now();
         self.click_visible(("flagResult", 3));
         let saved = self.db.read().unwrap();
@@ -1635,6 +1641,9 @@ impl App {
         self.draw().unwrap();
         self.click_visible(("reopenTest", index));
         snapshot(self, "history-result");
+        assert_eq!(self.previews.comparison, Some(0));
+        self.click_visible(("compareResults", 2));
+        self.draw().unwrap();
         self.click_visible(("flagResult", 3));
         assert!(!self.db.read().unwrap().accounts[2].low_quality());
         assert!(self.data.accounts[2].low_quality_at.is_none());

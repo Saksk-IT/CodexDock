@@ -2,7 +2,7 @@
 # The inactive desktop has its own windows and focus. Never switch desktops
 # or fall back to an interactive run when desktop creation fails.
 param(
-    [ValidateSet('Suite','Screens','Preview','Recovery','Tray')]
+    [ValidateSet('Suite','Screens','Preview','Recovery','Tray','WebViews')]
     [string] $Mode = 'Suite',
     [ValidatePattern('^DockTest[0-9a-f]{32}$')]
     [string] $Desktop
@@ -99,6 +99,11 @@ try {
                     'tests::review::review_workbench'
                     'taskbar::quota::flyout::tests::renders_to_native_strip_and_maps_rows_to_original_thread_even_in_all_view'
                 }
+                'WebViews' {
+                    'preview::renderer::tests::pelican_preview_renders_isolated_html_and_replays_svg'
+                    'auth::browser::tests::isolated_webview_and_callback'
+                    'auth::browser::tests::webview_sends_https_to_login_proxy'
+                }
                 'Preview' { 'tests::review::review_isolated_executable' }
                 'Recovery' { 'app::qa::automatic_switch_resumes_once_with_the_verified_account' }
                 'Tray' { 'app::qa::tray_keeps_quota_timer_until_explicit_exit' }
@@ -110,7 +115,7 @@ try {
     $result = $LASTEXITCODE
     if ($result -eq 0 -and $Mode -ne 'Suite') {
         $passed = (Select-String -LiteralPath $log -Pattern '^test .* \.\.\. ok$').Count
-        $expected = if ($Mode -eq 'Screens') { 3 } else { 1 }
+        $expected = if ($Mode -in 'Screens','WebViews') { 3 } else { 1 }
         if ($passed -ne $expected) { throw "缺少测试结果，预期 $expected，得到 $passed" }
     }
     exit $result

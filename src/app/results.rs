@@ -186,7 +186,10 @@ impl App {
         self.popup = Some(Popup::TestResults(i));
         self.sheet = 0.;
         self.previews = crate::preview::Previews::for_batch(&self.test_batches[i]);
-        if let Some(k) = self.previews.first() {
+        let batch = &self.test_batches[i];
+        if batch.rows.len() > 1 || batch.summary().active() {
+            self.previews.compare(batch, 0, self.hwnd, &self.root);
+        } else if let Some(k) = self.previews.first() {
             self.select_preview(k);
         }
     }
@@ -211,6 +214,9 @@ impl App {
             return Ok(());
         }
         if key == "previewResult" {
+            if self.previews.comparison.is_some() {
+                self.previews.list();
+            }
             self.select_preview(k);
             return Ok(());
         }

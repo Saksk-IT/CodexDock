@@ -186,6 +186,13 @@ fn pelican_preview_renders_isolated_html_and_replays_svg() -> Result<()> {
         app.test_batches.push(batch);
         app.tick();
         assert!(matches!(app.popup, Some(Popup::TestResults(0))));
+        assert_eq!(app.previews.comparison, Some(0));
+        app.draw()?;
+        assert_eq!(app.previews.pair[0].0, 2);
+        expect_view_color(&app.previews.pair[0].1 .0, [23, 156, 101])?;
+        app.click_visible(("resultList", 0));
+        app.draw()?;
+        app.click_visible(("previewResult", 2));
         assert_eq!(app.previews.current(), Some(2));
         app.draw()?;
         expect_color(&app, [23, 156, 101])?;
@@ -221,7 +228,9 @@ fn pelican_preview_renders_isolated_html_and_replays_svg() -> Result<()> {
         app.act(("history", 0));
         app.act(("reopenTest", 0));
         app.draw()?;
-        expect_color(&app, [23, 156, 101])?;
+        assert_eq!(app.previews.comparison, Some(0));
+        assert_eq!(app.previews.pair.len(), 1);
+        expect_view_color(&app.previews.pair[0].1 .0, [23, 156, 101])?;
         app.dismiss();
         assert!(app.previews.renderer.is_none() && app.idle());
         app.dismiss();

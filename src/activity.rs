@@ -13,8 +13,8 @@ pub(super) fn compose(
     if d.confirming {
         let (x, y) = box_head(
             c,
-            600.,
-            258.,
+            594.,
+            260.,
             if wake {
                 "确认提前唤醒？"
             } else {
@@ -46,15 +46,15 @@ pub(super) fn compose(
             SUB,
             false,
         );
-        c.fill(Rect(x + 1., y + 190., 598., 1.), LINE, 0.);
+        c.fill(Rect(x + 1., y + 192., 592., 1.), LINE, 0.);
         c.button(
-            Rect(x + 351., y + 206., 76., 36.),
+            Rect(x + 349., y + 208., 76., 36.),
             "返回",
             ("reviseTask", 0),
             0,
         );
         c.button(
-            Rect(x + 438., y + 206., 134., 36.),
+            Rect(x + 435., y + 208., 132., 36.),
             "确认发送",
             ("dispatchTask", 0),
             1,
@@ -567,31 +567,22 @@ pub(super) fn test_history(
 ) -> f32 {
     const PITCH: f32 = 101.;
     let total = PITCH * items.len() as f32;
-    let h = (total + 136.).max(282.).min(c.height - 52.);
+    let h = (total + 158.).max(282.).min(c.height - 52.);
     let x = (WIDTH - RESULT_WIDTH) * 0.5;
     let y = (c.height - h) * 0.5;
     let left = x + 24.;
     let right = left + BLOCK_WIDTH;
-    c.panel(Rect(x, y, RESULT_WIDTH, h));
-    c.fill(Rect(left, y + 19., 38., 38.), LIGHT, 11.);
-    c.glyph("history", left + 8., y + 27., 22., BLUE);
-    c.t(left + 51., y + 24., 94., "测试记录", 20, INK, true);
+    let panel = inspector::head(c, RESULT_WIDTH, h, "测试记录");
     c.t(
-        left + 150.,
-        y + 26.,
+        left + 112.,
+        y + 22.,
         320.,
-        &format!("共 {} 条", items.len()),
+        &format!("{} 条记录", items.len()),
         13,
         SUB,
         false,
     );
-    c.tile(
-        Rect(right - 28., y + 22., 32., 32.),
-        "close",
-        ("back", 0),
-        false,
-    );
-    let body = Rect(left - 1., y + 74., BLOCK_WIDTH + 2., h - 136.);
+    let body = Rect(left - 1., y + 82., BLOCK_WIDTH + 2., h - 158.);
     let end = (total - body.3).max(0.);
     *offset = offset.min(end);
     if items.is_empty() {
@@ -698,12 +689,7 @@ pub(super) fn test_history(
             false,
         );
     }
-    c.button(
-        Rect(right - 96., y + h - 52., 96., 36.),
-        "关闭",
-        ("back", 0),
-        0,
-    );
+    inspector::footer(c, panel, "", "关闭", ("back", 0), false);
     end
 }
 
@@ -879,7 +865,20 @@ fn comparison(
             Some(Err(_)) => ("失败", RED),
             None => ("等待回复", BLUE),
         };
-        c.right(l + 356., t + 15., 86., state, 12, ink, false);
+        let duration = row
+            .completed
+            .and_then(|at| at.checked_sub(batch.started))
+            .filter(|v| (1..=86400).contains(v) && row.outcome.as_ref().is_some_and(|v| v.is_ok()))
+            .map(|seconds| format!("{seconds} 秒"));
+        c.right(
+            l + 356.,
+            t + 15.,
+            86.,
+            duration.as_deref().unwrap_or(state),
+            12,
+            if duration.is_some() { SUB } else { ink },
+            false,
+        );
         let content = Rect(l + 16., t + 53., 426., ch - 181.);
         c.fill(content, 0xf6f8fb, 9.);
         if views.place_pair(k, content, c) {
@@ -900,6 +899,14 @@ fn comparison(
             );
         }
         if row.outcome.is_some() {
+            if views.has(k) {
+                c.button(
+                    Rect(l + 178., b - 121., 108., 33.),
+                    "放大预览",
+                    ("previewResult", k),
+                    4,
+                );
+            }
             c.button(
                 Rect(l + 14., b - 121., 111., 33.),
                 if state == "失败" {
@@ -1035,14 +1042,20 @@ pub(super) fn test_results(
     let y = (c.height - h) * 0.5;
     let left = x + 24.;
     let right = left + inner;
-    c.panel(Rect(x, y, width, h));
-    c.fill(Rect(left, y + 19., 38., 38.), LIGHT, 11.);
-    c.glyph("lab", left + 8., y + 27., 22., BLUE);
-    c.t(left + 51., y + 24., 94., "测试结果", 20, INK, true);
+    inspector::head(
+        c,
+        width,
+        h,
+        if selected.is_some() {
+            "网页预览"
+        } else {
+            "测试结果"
+        },
+    );
     c.t(
-        left + 151.,
-        y + 26.,
-        400.,
+        left + 115.,
+        y + 21.,
+        inner - 288.,
         &format!(
             "{}  ·  {n} 个账号  ·  {}",
             batch.label,
@@ -1052,13 +1065,6 @@ pub(super) fn test_results(
         SUB,
         false,
     );
-    c.tile(
-        Rect(right - 28., y + 22., 32., 32.),
-        "close",
-        ("back", 0),
-        false,
-    );
-
     if n > 1 {
         c.button(
             Rect(right - 146., y + 20., 105., 34.),
@@ -1188,7 +1194,8 @@ pub(super) fn test_results(
     }
     c.pop();
     scrollbar(c, body, *offset, end);
-    let foot = y + h - 55.;
+    let foot = y + h - 52.;
+    c.line(x + 1., foot - 16., x + width - 1., foot - 16., LINE, 1.);
     c.dot(left + 5., foot + 18., 4., GREEN);
     c.t(
         left + 16.,
