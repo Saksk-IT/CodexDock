@@ -46,6 +46,7 @@ pub(super) struct TerminalLaunch {
     pub account: String,
     pub name: String,
     pub result: Receiver<Result<()>>,
+    pub count: usize,
 }
 
 #[derive(Default)]
@@ -63,6 +64,12 @@ pub struct Workbench {
     pub rules_open: bool,
     pub recovery_checked: bool,
     pub recent: Vec<Recent>,
+    pub session_query: String,
+    pub session_tab: usize,
+    pub session_hidden: bool,
+    pub session_oldest: bool,
+    pub marked: HashSet<usize>,
+    pub folded_units: HashSet<String>,
     pub loading: bool,
     pub unreadable: usize,
     read: Option<Receiver<(Vec<Recent>, usize)>>,
@@ -122,13 +129,40 @@ impl Workbench {
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(_) => (vec![], 1),
         };
+        self.marked.clear();
         self.recent = rows;
         self.unreadable = failed;
         self.loading = false;
         self.read = None;
         true
     }
+    pub fn session_rows(&self, m: &Model, scope: Option<usize>) -> Vec<(usize, usize)> {
+        let mut rows: Vec<_> = self
+            .recent
+            .iter()
+            .enumerate()
+            .filter_map(|(j, row)| {
+                let i = row.owner(m)?;
+                if scope.is_some_and(|idx| idx != i) {
+                    return None;
+                }
+                let u = &m.units[i];
+                let mut haystack = format!("{:02} {}", u.number, u.profile.name);
+                if !self.session_hidden {
+                    haystack.push_str(&format!("\n{}\n{}", row.thread.title, row.thread.project));
+                }
+                codexdock_core::workbench::matches(0, false, false, &haystack, &self.session_query)
+                    .then_some((j, i))
+            })
+            .collect();
+        if self.session_oldest {
+            rows.reverse();
+        }
+        rows
+    }
+
     pub fn reset_sessions(&mut self) {
+        self.marked.clear();
         self.recent.clear();
         self.read = None;
         self.loading = false;
@@ -159,6 +193,12 @@ impl App {
             Err(_) => Err(anyhow::anyhow!("启动 CLI 的操作已中止")),
         };
         let name = task.name.clone();
+        let count = task.count;
+        let action = if count == 0 {
+            "启动 CLI"
+        } else {
+            "恢复会话"
+        };
         self.ui.terminal = None;
         let state = if result.is_ok() {
             "已完成"
@@ -166,14 +206,15 @@ impl App {
             "失败"
         };
         let message = match result {
+            Ok(()) if count > 0 => format!("{name} · 已在原项目打开 {count} 个会话终端"),
             Ok(()) => format!("{name} · 已在当前工作目录启动 CLI"),
-            Err(error) => format!("{name} · 无法启动 CLI，{error}"),
+            Err(error) => format!("{name} · {action}失败，{error}"),
         };
         self.ui.completed.insert(
             0,
             Record {
                 stamp: now(),
-                title: "启动 CLI".into(),
+                title: action.into(),
                 who: name,
                 state,
                 message: message.clone(),
@@ -183,6 +224,83 @@ impl App {
         self.toast(message);
         true
     }
+    pub(super) fn restore_sessions(&mut self, submit: bool) -> Result<()> {
+        ensure!(
+            !self.ui.session_hidden && !self.ui.loading && !self.ui.marked.is_empty(),
+            "请勾选已结束的会话"
+        );
+        let selected: Vec<_> = self
+            .ui
+            .session_rows(&self.data, self.scope)
+            .into_iter()
+            .filter(|(j, _)| self.ui.marked.contains(j))
+            .collect();
+        ensure!(
+            selected.len() == self.ui.marked.len()
+                && selected.len() <= codexdock_core::sessions::MANUAL_LIMIT,
+            "会话或绑定已变化，请刷新"
+        );
+        let i = selected[0].1;
+        self.check_unit(i)?;
+        let mut items = vec![];
+        for (j, owner) in selected {
+            let t = &self.ui.recent[j].thread;
+            ensure!(
+                i == owner
+                    && t.status.in_tab(self.ui.session_tab)
+                    && t.status.can_resume()
+                    && t.turn.is_some(),
+                "会话状态已变化，请重新选择"
+            );
+            items.push(t.clone());
+        }
+        let u = &self.data.units[i];
+        let a = &self.data.accounts[self.data.account(i).context("未绑定账号")?];
+        ensure!(
+            u.profile.last_pid.is_some() && a.active(),
+            "请启动并验证原实例"
+        );
+        ensure!(
+            !self.tasks.busy(&a.id) && !self.reserved(&a.id) && self.ui.terminal.is_none(),
+            "请等待账号操作完成"
+        );
+        if !submit {
+            let lines = items
+                .iter()
+                .map(|t| format!("{}  ·  {}", t.project, t.title))
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            let info=format!("{}  ·  {} 条会话。将核对原项目并打开 CLI 终端，不会自动发送消息。继续对话会消耗额度。",u.profile.name,items.len());
+            return self.form(
+                ("resumeSelected", 0),
+                "恢复所选会话？",
+                &info,
+                "仅恢复会话",
+                &[("*项目和会话", lines)],
+            );
+        }
+        let cli = codex::cli()?;
+        let route = self.data.route(u.proxy)?;
+        let (tx, rx) = channel();
+        let (u, a, root) = (u.clone(), a.clone(), self.root.clone());
+        self.ui.terminal = Some(TerminalLaunch {
+            unit: u.profile.id.clone(),
+            account: a.id.clone(),
+            name: u.profile.name.clone(),
+            result: rx,
+            count: items.len(),
+        });
+        self.ui.marked.clear();
+        self.runtime.spawn_blocking(move || {
+            let _ = tx.send(
+                tokio::runtime::Handle::current()
+                    .block_on(threads::resume_terminals(&u, &a, &root, &cli, route, items)),
+            );
+        });
+        self.toast("正在核对原实例、会话和项目目录");
+        Ok(())
+    }
+
     pub(super) fn read_sessions(&mut self) {
         let scope = self.scope;
         let sources: Vec<_> = self
@@ -341,7 +459,98 @@ impl App {
             "detailRecent" => self.detail(k, 1)?,
             "detailProxy" => self.detail(k, 3)?,
             "unitMenu" => self.popup = Some(Popup::UnitMenu(k)),
-            "readSessions" => self.read_sessions(),
+            "readSessions" => {
+                self.scroll = 0.;
+                self.read_sessions();
+            }
+            "sessionTab" | "sessionPrivacy" | "clearSession" => {
+                match key {
+                    "sessionTab" => self.ui.session_tab = k,
+                    "sessionPrivacy" => {
+                        self.ui.session_hidden = !self.ui.session_hidden;
+                        self.ui.session_query.clear();
+                    }
+                    _ => self.ui.session_query.clear(),
+                }
+                self.ui.marked.clear();
+                self.scroll = 0.;
+            }
+            "sessionSort" => {
+                self.ui.session_oldest = !self.ui.session_oldest;
+                self.scroll = 0.;
+            }
+            "sessionSearch" => self.form(
+                (key, 0),
+                "搜索会话",
+                "留空显示全部结果。",
+                "搜索",
+                &[("关键词", self.ui.session_query.clone())],
+            )?,
+            "markSession" | "markSessions" => {
+                ensure!(
+                    !self.ui.loading && !self.ui.session_hidden,
+                    "请先显示会话标题"
+                );
+                if key == "markSessions" && !self.ui.marked.is_empty() {
+                    self.ui.marked.clear();
+                    return Ok(());
+                }
+                if key == "markSession" && self.ui.marked.remove(&k) {
+                    return Ok(());
+                }
+                let mut owner = self
+                    .ui
+                    .marked
+                    .iter()
+                    .next()
+                    .and_then(|&j| self.ui.recent.get(j)?.owner(&self.data));
+                for (j, i) in self.ui.session_rows(&self.data, self.scope) {
+                    if key == "markSession" && j != k {
+                        continue;
+                    }
+                    let row = &self.ui.recent[j];
+                    if !row.thread.status.in_tab(self.ui.session_tab)
+                        || !row.thread.status.can_resume()
+                        || row.thread.turn.is_none()
+                        || self.data.units[i].profile.last_pid.is_none()
+                    {
+                        continue;
+                    }
+                    let conflict =
+                        owner.is_some_and(|n| n != i)
+                            || self.ui.marked.iter().any(|&n| {
+                                self.ui.recent[n].thread.directory == row.thread.directory
+                            });
+                    if conflict || self.ui.marked.len() >= codexdock_core::sessions::MANUAL_LIMIT {
+                        ensure!(
+                            key == "markSessions",
+                            "限同一实例，每个项目选一条，最多 12 条"
+                        );
+                        continue;
+                    }
+                    self.ui.marked.insert(j);
+                    owner = Some(i);
+                }
+                ensure!(
+                    !self.ui.marked.is_empty(),
+                    "没有可恢复的会话，请启动并连接原实例"
+                );
+            }
+            "confirmSessions" => self.restore_sessions(false)?,
+            "foldUnit" => {
+                let id = self
+                    .data
+                    .units
+                    .get(k)
+                    .context("实例已变化")?
+                    .profile
+                    .id
+                    .clone();
+                if !self.ui.folded_units.remove(&id) {
+                    self.ui.folded_units.insert(id);
+                }
+            }
+
             "viewThread" => {
                 let row = self.ui.recent.get(k).context("会话已更新")?;
                 let i = row
@@ -489,6 +698,7 @@ impl App {
                     account: a.id.clone(),
                     name: u.profile.name.clone(),
                     result: rx,
+                    count: 0,
                 });
                 self.runtime.spawn_blocking(move || {
                     let _ = tx.send(

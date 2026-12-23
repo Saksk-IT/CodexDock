@@ -257,8 +257,10 @@ impl Form {
                 _ => (26., 532.),
             };
             let multi = label.starts_with('*');
-            let read = key.0 == "view";
-            let h = if read {
+            let read = matches!(key.0, "view" | "resumeSelected");
+            let h = if key.0 == "resumeSelected" {
+                (value.lines().count() as f32 * 23. + 12.).min(256.)
+            } else if read {
                 320.
             } else if multi {
                 134.

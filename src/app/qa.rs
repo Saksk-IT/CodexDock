@@ -761,6 +761,7 @@ impl App {
                 id: row.id,
                 turn: Some(uuid::Uuid::new_v4()),
                 title: row.title.clone(),
+                directory: Default::default(),
                 project: row.project_name(),
                 updated: now(),
                 status: Status::Running,

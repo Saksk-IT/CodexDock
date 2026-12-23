@@ -968,7 +968,8 @@ pub(super) fn board(
     }
     for (i, indices) in recent.iter().enumerate() {
         let unit = &m.units[i];
-        let rows = indices.len().min(5);
+        let folded = ui.folded_units.contains(&unit.profile.id);
+        let rows = if folded { 0 } else { indices.len().min(5) };
         let h = 64.
             + if rows > 0 {
                 36. + 42. * rows as f32
@@ -987,11 +988,21 @@ pub(super) fn board(
         };
         let (status, ink) = readiness(m, i, available, op, tasks);
         c.panel(Rect(x, y, w, h));
+        if !indices.is_empty() {
+            c.hit(Rect(x + 8., y + 9., w * 0.23 - 14., 46.), ("foldUnit", i));
+            c.center(
+                Rect(x + w * 0.23 - 29., y + 14., 23., 34.),
+                if folded { "›" } else { "⌄" },
+                17,
+                SUB,
+                true,
+            );
+        }
         workspace::number(c, Rect(x + 18., y + 18., 28., 28.), unit.number);
         c.t(
             x + 57.,
             y + 19.,
-            w * 0.23 - 62.,
+            w * 0.23 - 88.,
             &unit.profile.name,
             14,
             INK,
@@ -1064,12 +1075,36 @@ pub(super) fn board(
                 let t = &ui.recent[j].thread;
                 let yy = yy + 35. + n as f32 * 42.;
                 c.fill(Rect(x + 16., yy, w - 32., 1.), LINE, 0.);
-                c.t(x + 18., yy + 8., w * 0.23 - 32., &t.project, 13, SUB, false);
+                let linked = n > 0
+                    && !t.directory.as_os_str().is_empty()
+                    && ui.recent[indices[n - 1]].thread.directory == t.directory;
+                if !ui.session_hidden {
+                    if linked {
+                        c.fill(Rect(x + 26., yy - 10., 1., 31.), LINE, 0.);
+                        c.fill(Rect(x + 26., yy + 21., 15., 1.), LINE, 0.);
+                    } else {
+                        c.glyph("folder", x + 18., yy + 13., 16., SUB);
+                        c.t(x + 42., yy + 8., w * 0.23 - 63., &t.project, 13, SUB, false);
+                    }
+                }
+                c.right(
+                    x + w * 0.23 - 36.,
+                    yy + 8.,
+                    29.,
+                    &format!("#{}", n + 1),
+                    12,
+                    SUB,
+                    false,
+                );
                 c.t(
                     x + w * 0.23,
                     yy + 8.,
                     w * 0.30 - 16.,
-                    &t.title,
+                    if ui.session_hidden {
+                        "标题已隐藏"
+                    } else {
+                        &t.title
+                    },
                     13,
                     INK,
                     true,

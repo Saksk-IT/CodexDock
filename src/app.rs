@@ -1060,6 +1060,8 @@ impl App {
         self.page = page;
         self.ui.rules_open = false;
         self.ui.recovery_checked = false;
+        self.ui.session_tab = 0;
+        self.ui.session_query.clear();
         self.ui.reset_sessions();
         if page == workbench::SESSIONS {
             self.scope = None;
@@ -1490,6 +1492,7 @@ impl App {
             "taskWake" => self.go(3),
             "newTask" => self.popup = Some(Popup::NewTask),
             "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"taskFilter"|"searchTasks"|
+            "sessionTab"|"sessionPrivacy"|"sessionSort"|"sessionSearch"|"clearSession"|"markSession"|"markSessions"|"confirmSessions"|"foldUnit"|
             "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
             "expandTask"|"batchChild"|"batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
             "showAuth" => {
@@ -2079,6 +2082,13 @@ impl App {
     }
     fn submit(&mut self, (key, k): Action, v: Vec<String>) -> Result<()> {
         match key {
+            "sessionSearch" => {
+                self.ui.session_query = v[0].trim().to_owned();
+                self.ui.marked.clear();
+                self.scroll = 0.;
+                return Ok(());
+            }
+            "resumeSelected" => return self.restore_sessions(true),
             "searchAccounts" => {
                 self.filter.query = v[0].trim().to_string();
                 self.selected.clear();

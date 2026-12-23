@@ -118,6 +118,62 @@ fn observes_live_and_recent_local_threads_without_recovery_or_messages() {
 }
 
 #[test]
+fn terminal_recheck_uses_original_index_and_never_sends_a_message() {
+    let tmp = crate::tests::Sandbox::new();
+    std::fs::create_dir_all(&tmp.0).unwrap();
+    let mut t = current("completed");
+    t.cwd = tmp.0.clone();
+    let db = fixture();
+    db.execute_batch("ALTER TABLE threads ADD COLUMN cwd TEXT")
+        .unwrap();
+    index(&db, &t, 88);
+    db.execute("UPDATE threads SET cwd=?", [tmp.0.to_str().unwrap()])
+        .unwrap();
+    let mut api = Desktop {
+        rows: vec![t.clone()],
+        ..Default::default()
+    };
+    let a = account(0);
+    let item = collect(&api, &a, &db, 0).unwrap().pop().unwrap();
+    assert_eq!(
+        checked_directory(&api, &a, &db, &item).unwrap(),
+        tmp.0.canonicalize().unwrap()
+    );
+    for bad in [
+        Current {
+            active: true,
+            ..t.clone()
+        },
+        Current {
+            waiting: true,
+            ..t.clone()
+        },
+        Current {
+            local: false,
+            ..t.clone()
+        },
+        Current {
+            turn: Some(Uuid::new_v4()),
+            ..t.clone()
+        },
+        Current {
+            cwd: PathBuf::new(),
+            ..t.clone()
+        },
+    ] {
+        api.rows = vec![bad];
+        assert!(checked_directory(&api, &a, &db, &item).is_err());
+    }
+    api.rows = vec![t];
+    api.mismatch = true;
+    assert!(checked_directory(&api, &a, &db, &item).is_err());
+    api.mismatch = false;
+    db.execute("UPDATE threads SET archived=1", []).unwrap();
+    assert!(checked_directory(&api, &a, &db, &item).is_err());
+    assert!(api.requests.borrow().iter().all(|r| r["op"] == "scan"));
+}
+
+#[test]
 fn no_false_idle_on_incomplete_or_mismatched_snapshot() {
     let a = account(1);
     let db = fixture();

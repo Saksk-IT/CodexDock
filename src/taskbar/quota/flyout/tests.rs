@@ -246,6 +246,7 @@ fn sample() -> (Monitor, Vec<Entry>) {
                 id: Uuid::new_v4(),
                 turn: Some(Uuid::new_v4()),
                 title: title.into(),
+                directory: Default::default(),
                 project: ["order-api", "auth-service", "api-docs"][j].into(),
                 status,
                 updated: timestamp() - 120,

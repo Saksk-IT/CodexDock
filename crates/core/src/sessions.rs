@@ -35,6 +35,23 @@ impl Status {
         matches!(self, Self::Running | Self::Waiting)
     }
 
+    /// Manual resume is an interactive terminal. Unknown index rows are never
+    /// treated as idle, and waiting for approval still counts as active.
+    pub fn can_resume(self) -> bool {
+        matches!(self, Self::Done | Self::Stopped | Self::Failed)
+    }
+
+    pub fn in_tab(self, tab: usize) -> bool {
+        match tab {
+            0 => true,
+            1 => self == Self::Running,
+            2 => self == Self::Waiting,
+            3 => self == Self::Done,
+            4 => matches!(self, Self::Stopped | Self::Failed | Self::Unknown),
+            _ => false,
+        }
+    }
+
     pub fn unobserved(self) -> Self {
         if self.active() {
             Self::Unknown
@@ -99,6 +116,24 @@ impl Snapshot {
 mod tests {
     use super::*;
 
+    #[test]
+    fn overview_tabs_are_disjoint_and_unobserved_turns_cannot_resume() {
+        for status in [
+            Status::Waiting,
+            Status::Running,
+            Status::Unknown,
+            Status::Done,
+            Status::Failed,
+            Status::Stopped,
+        ] {
+            assert!(status.in_tab(0));
+            assert_eq!((1..=4).filter(|&i| status.in_tab(i)).count(), 1);
+            assert_eq!(
+                status.can_resume(),
+                !status.active() && status != Status::Unknown
+            );
+        }
+    }
     #[test]
     fn missing_observation_never_undoes_a_later_turn() {
         assert_eq!(Status::from(Turn::Running).unobserved(), Status::Unknown);

@@ -936,7 +936,7 @@ impl App {
                 &self.operations,
                 &self.tasks,
             ),
-            SESSIONS => workspace::sessions(c, m, &self.ui, top, false),
+            SESSIONS => workspace::sessions(c, m, &self.ui, top, None),
             TASKS => workspace::records(
                 c,
                 m,

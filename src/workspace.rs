@@ -381,69 +381,101 @@ pub(super) fn chrome(
     let r = body(c, ui, foot);
     c.fill(Rect(end, foot, r.2 + 64., 56.), BG, 0.);
     c.hit(Rect(end, foot, r.2 + 64., 56.), ("none", 0));
-    let stamp = if page == DETAIL {
-        scope
-            .and_then(|i| m.account(i))
-            .map(|k| m.accounts[k].updated)
-    } else {
-        m.accounts.iter().map(|a| a.updated).max()
-    };
-    c.glyph("clock", r.0, foot + 15., 15., SUB);
-    let when = stamp
-        .filter(|t| *t > 0)
-        .and_then(|t| Local.timestamp_opt(t, 0).single())
-        .map_or("尚未刷新".into(), |t| {
-            format!("上次刷新  {}", t.format("%H:%M:%S"))
-        });
-    c.t(r.0 + 23., foot + 10., 222., &when, 12, SUB, false);
-    if jobs > 0 && ui.tour.is_none() {
-        // Keep each live queue and the independent browser sign-in window reachable
-        // even while a different page is open. Seven kinds fit at minimum width.
-        let count = tasks.counts().count();
-        let cell = ((r.2 - 562.) / count.max(1) as f32).min(98.);
-        for (j, (kind, running, queued)) in tasks.counts().enumerate() {
-            let action = if kind == Kind::Login {
-                ("showAuth", 0)
-            } else {
-                ("tasks", kind as usize)
-            };
-            let rect = Rect(r.0 + 159. + j as f32 * cell, foot + 6., cell - 4., 33.);
-            c.hit(rect, action);
-            c.fill(rect, if c.over(rect) { LINE } else { LIGHT }, 7.);
-            c.center(
-                rect,
-                &format!("{} {}", kind.title(), running + queued),
-                12,
-                BLUE,
-                true,
-            );
-        }
-    }
-    let label = if page == DETAIL {
-        format!(
-            "当前账号{}",
-            rate(
-                if scope.is_some_and(|i| m.units[i].profile.last_pid.is_some()) {
-                    m.running_interval()
-                } else {
-                    m.refresh
-                }
+    if page == SESSIONS && jobs == 0 {
+        let count = ui.marked.len();
+        c.t(
+            r.0,
+            foot + 11.,
+            110.,
+            &format!("已选 {count} 条"),
+            13,
+            BLUE,
+            true,
+        );
+        let caption = if ui.loading {
+            "正在读取本机会话…".to_owned()
+        } else if ui.unreadable > 0 {
+            format!(
+                "{} 个实例未能读取。请核对登录、客户端和会话索引。",
+                ui.unreadable
             )
-        )
+        } else if ui.session_hidden {
+            "已隐藏标题和项目。显示后可选择会话。".to_owned()
+        } else {
+            "在原项目中恢复会话，保留原有上下文。每个项目可选一条。".to_owned()
+        };
+        c.t(r.0 + 100., foot + 11., r.2 - 274., &caption, 13, SUB, false);
+        c.button(
+            Rect(r.0 + r.2 - 138., foot + 7., 138., 34.),
+            "打开会话恢复  ›",
+            ("nav", 2),
+            4,
+        );
     } else {
-        format!(
-            "运行中{}   ·   其他账号{}",
-            rate(m.running_interval()),
-            rate(m.refresh)
-        )
-    };
-    c.right(r.0 + r.2 - 402., foot + 10., 376., &label, 12, SUB, false);
-    c.tile(
-        Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
-        "settings",
-        ("interval", 0),
-        false,
-    );
+        let stamp = if page == DETAIL {
+            scope
+                .and_then(|i| m.account(i))
+                .map(|k| m.accounts[k].updated)
+        } else {
+            m.accounts.iter().map(|a| a.updated).max()
+        };
+        c.glyph("clock", r.0, foot + 15., 15., SUB);
+        let when = stamp
+            .filter(|t| *t > 0)
+            .and_then(|t| Local.timestamp_opt(t, 0).single())
+            .map_or("尚未刷新".into(), |t| {
+                format!("上次刷新  {}", t.format("%H:%M:%S"))
+            });
+        c.t(r.0 + 23., foot + 10., 222., &when, 12, SUB, false);
+        if jobs > 0 && ui.tour.is_none() {
+            // Keep each live queue and the independent browser sign-in window reachable
+            // even while a different page is open. Seven kinds fit at minimum width.
+            let count = tasks.counts().count();
+            let cell = ((r.2 - 562.) / count.max(1) as f32).min(98.);
+            for (j, (kind, running, queued)) in tasks.counts().enumerate() {
+                let action = if kind == Kind::Login {
+                    ("showAuth", 0)
+                } else {
+                    ("tasks", kind as usize)
+                };
+                let rect = Rect(r.0 + 159. + j as f32 * cell, foot + 6., cell - 4., 33.);
+                c.hit(rect, action);
+                c.fill(rect, if c.over(rect) { LINE } else { LIGHT }, 7.);
+                c.center(
+                    rect,
+                    &format!("{} {}", kind.title(), running + queued),
+                    12,
+                    BLUE,
+                    true,
+                );
+            }
+        }
+        let label = if page == DETAIL {
+            format!(
+                "当前账号{}",
+                rate(
+                    if scope.is_some_and(|i| m.units[i].profile.last_pid.is_some()) {
+                        m.running_interval()
+                    } else {
+                        m.refresh
+                    }
+                )
+            )
+        } else {
+            format!(
+                "运行中{}   ·   其他账号{}",
+                rate(m.running_interval()),
+                rate(m.refresh)
+            )
+        };
+        c.right(r.0 + r.2 - 402., foot + 10., 376., &label, 12, SUB, false);
+        c.tile(
+            Rect(r.0 + r.2 - 21., foot + 8., 28., 30.),
+            "settings",
+            ("interval", 0),
+            false,
+        );
+    }
     if let Some((cy, name)) = tip.filter(|_| folded) {
         let r = Rect(
             end + 4.,
@@ -1074,7 +1106,7 @@ pub(super) fn detail(
     }
     let y = top + 136.;
     match ui.tab {
-        1 => return sessions(c, m, ui, y, true),
+        1 => return sessions(c, m, ui, y, Some(i)),
         2 if ui.rules_open => {
             return c.in_panel(x - 26., w + 52., |c| {
                 automation::local(c, m, y, i, ops, tasks)
@@ -1425,106 +1457,235 @@ pub(super) fn session_status(status: codexdock_core::sessions::Status) -> (&'sta
     }
 }
 
-pub(super) fn sessions(c: &mut Canvas, m: &Model, ui: &Workbench, top: f32, local: bool) -> f32 {
+pub(super) fn sessions(
+    c: &mut Canvas,
+    m: &Model,
+    ui: &Workbench,
+    top: f32,
+    scope: Option<usize>,
+) -> f32 {
     let Rect(x, _, w, _) = body(c, ui, top);
-    let mut y = top + if local { 0. } else { 13. };
+    let right = x + w;
+    let mut rows = ui.session_rows(m, scope);
+    let local = scope.is_some();
+    let top = if local { top - 13. } else { top };
+    let y = top + 13.;
     if local {
-        c.t(x, y + 5., 300., "最近会话", 16, INK, true);
+        c.t(x, y + 5., 190., "最近会话", 16, INK, true);
+        c.button(
+            Rect(right - 436., y, 96., 35.),
+            "会话恢复",
+            ("detailTab", 2),
+            3,
+        );
     } else {
-        title(c, x, top, w - 300., "会话总览");
+        title(c, x, top, w - 485., "会话总览");
     }
-    c.action(
-        Rect(x + w - 115., y, 115., 35.),
-        "refresh",
-        "刷新会话",
-        ("readSessions", 0),
+    let hidden = ui.session_hidden;
+    c.button(
+        Rect(right - 332., y, 87., 35.),
+        if hidden {
+            "显示标题"
+        } else {
+            "隐藏标题"
+        },
+        ("sessionPrivacy", 0),
+        4,
+    );
+    if ui.loading {
+        c.center(Rect(right - 237., y, 93., 35.), "读取中…", 13, SUB, false);
+    } else {
+        c.action(
+            Rect(right - 237., y, 93., 35.),
+            "refresh",
+            "刷新",
+            ("readSessions", 0),
+            false,
+        );
+    }
+    let btn = Rect(right - 135., y, 135., 35.);
+    if hidden || ui.marked.is_empty() || ui.loading {
+        c.fill(btn, LIGHT, 8.);
+        c.center(btn, "恢复所选", 13, SUB, true);
+    } else {
+        c.action(btn, "history", "恢复所选", ("confirmSessions", 0), true);
+    }
+    c.fill(Rect(x, top + 114., w, 1.), LINE, 0.);
+    let mut left = x;
+    for (j, label) in ["全部", "执行中", "等待交互", "已完成", "其他"]
+        .iter()
+        .enumerate()
+    {
+        let n = rows
+            .iter()
+            .filter(|(k, _)| ui.recent[*k].thread.status.in_tab(j))
+            .count();
+        let tw = [56., 73., 88., 73., 66.][j];
+        tab(
+            c,
+            Rect(left, top + 69., tw, 46.),
+            &format!("{label}  {n}"),
+            ui.session_tab == j,
+            ("sessionTab", j),
+        );
+        left += tw + 20.;
+    }
+    search_box(
+        c,
+        Rect(right - 303., top + 74., 303., 35.),
+        &ui.session_query,
+        if hidden {
+            "搜索实例"
+        } else {
+            "搜索会话标题、项目或实例"
+        },
+        ("sessionSearch", 0),
+        ("clearSession", 0),
+    );
+    rows.retain(|(j, _)| ui.recent[*j].thread.status.in_tab(ui.session_tab));
+    let info = if local && ui.unreadable > 0 {
+        "无法读取会话，请核对登录和客户端".to_owned()
+    } else {
+        format!("{} 条会话", rows.len())
+    };
+    c.t(
+        x + if local { 83. } else { 118. },
+        y + 5.,
+        340.,
+        &info,
+        13,
+        SUB,
         false,
     );
-    c.button(
-        Rect(x + w - 251., y, 126., 35.),
-        "会话恢复",
-        if local { ("detailTab", 2) } else { ("nav", 2) },
-        3,
-    );
-    y += 56.;
-    let caption = if ui.loading {
-        "正在读取本机会话…".into()
-    } else if ui.unreadable > 0 {
-        format!(
-            "{} 个实例未能读取。请核对登录、客户端和会话索引。",
-            ui.unreadable
-        )
-    } else {
-        format!(
-            "共 {} 条会话   ·   未连接桌面版时仅显示本地索引",
-            ui.recent.len()
-        )
-    };
-    c.t(x, y, w, &caption, 13, SUB, false);
-    y += 44.;
-    let count = ui.recent.iter().filter(|r| r.owner(m).is_some()).count();
-    c.panel(Rect(x, y, w, 46. + count.max(1) as f32 * 59.));
-    for (dx, name) in [
-        (20., "会话标题"),
-        (314., "项目"),
-        (501., "所属实例"),
-        (656., "状态"),
-        (770., "最近更新"),
+    let mut y = top + if local { 124. } else { 139. };
+    let project = x + w * if local { 0.357 } else { 0.325 };
+    let owner = x + w * 0.537;
+    let state = x + w * if local { 0.566 } else { 0.704 };
+    let stamp = x + w * if local { 0.745 } else { 0.83 };
+    let ops = right - 78.;
+    c.panel(Rect(x, y, w, 43. + rows.len().max(1) as f32 * 59.));
+    c.fill(Rect(x + 1., y + 1., w - 2., 41.), 0xf5f7fb, 10.);
+    c.fill(Rect(x + 1., y + 26., w - 2., 16.), 0xf5f7fb, 0.);
+    if !hidden && !rows.is_empty() {
+        check(c, x + 17., y + 13., false, ("markSessions", 0));
+        if !ui.marked.is_empty() {
+            c.fill(Rect(x + 17., y + 13., 17., 17.), BLUE | FIXED, 4.);
+            c.fill(Rect(x + 21., y + 21., 9., 2.), PAPER | FIXED, 1.);
+        }
+    }
+    for (dx, label) in [
+        (x + 53., "会话标题"),
+        (project, "项目"),
+        (owner, if local { "" } else { "所属实例" }),
+        (state, "状态"),
+        (
+            stamp,
+            if ui.session_oldest {
+                "最近更新  ↑"
+            } else {
+                "最近更新  ↓"
+            },
+        ),
+        (ops + 15., "操作"),
     ] {
-        c.t(x + dx, y + 10., 140., name, 12, SUB, true);
+        c.t(dx, y + 8., 98., label, 12, SUB, true);
     }
-    y += 46.;
-    for (j, row) in ui.recent.iter().enumerate() {
-        let Some(i) = row.owner(m) else { continue };
+    c.hit(Rect(stamp - 6., y + 3., 89., 35.), ("sessionSort", 0));
+    y += 43.;
+    if rows.is_empty() {
+        let label = if ui.loading {
+            "正在读取…"
+        } else if ui.unreadable > 0 {
+            "无法读取会话，请核对登录和客户端后刷新"
+        } else {
+            "没有可显示的会话"
+        };
+        c.center(Rect(x, y, w, 59.), label, 13, SUB, false);
+        return y + 70.;
+    }
+    for (j, i) in rows {
         let u = &m.units[i];
-        let t = &row.thread;
-        c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
-        c.glyph("reply", x + 18., y + 22., 16., SUB);
-        c.t(x + 47., y + 16., 258., &t.title, 13, INK, true);
-        c.t(x + 314., y + 16., 177., &t.project, 13, SUB, false);
-        c.t(x + 501., y + 16., 140., &u.profile.name, 13, INK, false);
-        let (tag, ink) = session_status(t.status);
-        c.t(x + 656., y + 16., 104., tag, 13, ink, true);
-        c.t(
-            x + 770.,
-            y + 16.,
-            120.,
-            &date(Some(t.updated)),
-            12,
-            SUB,
-            false,
-        );
-        c.button(
-            Rect(x + w - 113., y + 12., 94., 35.),
-            if u.profile.last_pid.is_some() {
-                "定位窗口"
+        let t = &ui.recent[j].thread;
+        let r = Rect(x + 1., y, w - 2., 59.);
+        if y + 59. >= crate::frame::HEIGHT && y < c.height {
+            let selected = ui.marked.contains(&j);
+            if selected || c.over(r) {
+                c.fill(r, if selected { 0xf2f6ff } else { BG }, 4.);
+            }
+            c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
+            let running = u.profile.last_pid.is_some();
+            if !hidden && running && t.status.can_resume() && t.turn.is_some() {
+                c.hit(r, ("markSession", j));
+                check(c, x + 17., y + 21., selected, ("markSession", j));
             } else {
-                "启动实例"
-            },
-            if u.profile.last_pid.is_some() {
-                ("viewThread", j)
+                c.outline(Rect(x + 17., y + 21., 17., 17.), LINE, 4.);
+            }
+            c.glyph("msg", x + 54., y + 22., 15., SUB);
+            let label = if hidden {
+                format!("会话 {:02}", j + 1)
             } else {
-                ("run", i)
-            },
-            4,
-        );
+                t.title.clone()
+            };
+            c.t(x + 80., y + 16., project - x - 94., &label, 13, INK, true);
+            if !hidden {
+                c.glyph("folder", project, y + 21., 16., SUB);
+                c.t(
+                    project + 24.,
+                    y + 16.,
+                    (if local { state } else { owner }) - project - 36.,
+                    &t.project,
+                    13,
+                    INK,
+                    false,
+                );
+            }
+            if !local {
+                number(c, Rect(owner, y + 18., 23., 23.), u.number);
+                c.t(
+                    owner + 29.,
+                    y + 16.,
+                    state - owner - 38.,
+                    &u.profile.name,
+                    13,
+                    INK,
+                    false,
+                );
+            }
+            let (tag, ink) = session_status(t.status);
+            c.dot(state + 4., y + 29., 3.5, ink);
+            c.t(
+                state + 15.,
+                y + 16.,
+                stamp - state - 22.,
+                tag,
+                13,
+                ink,
+                true,
+            );
+            let time = date(Some(t.updated));
+            c.t(
+                stamp,
+                y + 16.,
+                ops - stamp - 3.,
+                time.strip_prefix("今天 ").unwrap_or(&time),
+                12,
+                SUB,
+                false,
+            );
+            c.button(
+                Rect(ops, y + 12., 70., 35.),
+                if running { "查看" } else { "启动实例" },
+                if running {
+                    ("viewThread", j)
+                } else {
+                    ("run", i)
+                },
+                4,
+            );
+        }
         y += 59.;
     }
-    if count == 0 {
-        c.center(
-            Rect(x, y, w, 59.),
-            if ui.loading {
-                "正在读取…"
-            } else {
-                "没有可显示的会话"
-            },
-            13,
-            SUB,
-            false,
-        );
-        y += 59.;
-    }
-    y + 16.
+    y + 8.
 }
 
 pub(super) fn records(

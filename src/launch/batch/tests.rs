@@ -227,6 +227,7 @@ fn later_turns_change_visible_counts_without_acquiring_control() {
     let mut latest = Thread {
         id: row.id,
         title: String::new(),
+        directory: Default::default(),
         project: String::new(),
         updated: now(),
         status: Status::Running,

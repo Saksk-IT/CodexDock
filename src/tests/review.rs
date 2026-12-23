@@ -30,6 +30,9 @@ fn scene(a: &mut App) {
         }
         m.accounts.push(user);
     }
+    m.proxies=crate::proxy::Catalog::parse("proxies:\n  - {name: 日本东京 01, type: http, server: 127.0.0.1, port: 9001}\n  - {name: 新加坡 02, type: socks5, server: 127.0.0.1, port: 9002}\n  - {name: 美国西部 03, type: http, server: proxy.invalid, port: 9003}".as_bytes()).unwrap().nodes;
+    m.units[0].proxy = Some(m.proxies[0].id);
+    m.accounts[2].proxy = Some(m.proxies[1].id);
     a.data = m;
     for (i, (title, project, status)) in [
         ("修复购物车数量更新", "web-client", Status::Running),
@@ -54,8 +57,9 @@ fn scene(a: &mut App) {
             owner,
             Thread {
                 id: Uuid::new_v4(),
-                turn: None,
+                turn: Some(Uuid::new_v4()),
                 title: title.into(),
+                directory: PathBuf::from("sample").join(project),
                 project: project.into(),
                 updated: now() - i as i64 * 89,
                 status,
@@ -170,6 +174,66 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         shot(a, "compare-page2");
         a.click_visible(("back", 0));
         assert!(a.test_batches.is_empty());
+        a.ui.records = Workbench::tutorial(4, false)
+            .records
+            .into_iter()
+            .skip(1)
+            .collect();
+        a.page = SESSIONS;
+        a.draw().unwrap();
+        assert!(!a
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, k)| *k == ("markSession", 0) || *k == ("markSession", 2)));
+        a.click_visible(("markSession", 1));
+        a.act(("markSession", 7));
+        assert_eq!(a.ui.marked.len(), 1, "same directory");
+        a.act(("markSession", 5));
+        assert_eq!(a.ui.marked.len(), 1, "other instance");
+        a.act(("sessionSort", 0));
+        assert_eq!(a.ui.session_rows(&a.data, None)[0].0, 7);
+        a.act(("sessionSort", 0));
+        shot(a, "sessions-selected");
+        a.click_visible(("confirmSessions", 0));
+        assert_eq!(a.form.as_ref().unwrap().key.0, "resumeSelected");
+        a.dismiss();
+        assert!(a.idle());
+        a.act(("sessionPrivacy", 0));
+        assert!(a.ui.marked.is_empty());
+        a.ui.session_query = "web-client".into();
+        assert!(a.ui.session_rows(&a.data, None).is_empty());
+        a.ui.session_query.clear();
+        shot(a, "sessions-private");
+        a.act(("sessionPrivacy", 0));
+        a.act(("sessionTab", 3));
+        shot(a, "ended");
+        a.act(("sessionTab", 0));
+        assert_eq!(a.ui.session_rows(&a.data, Some(0)).len(), 6);
+        a.page = 2;
+        a.act(("foldUnit", 1));
+        a.act(("foldUnit", 2));
+        shot(a, "recovery-folded");
+        a.ui.folded_units.clear();
+        a.page = 1;
+        a.act(("more", 0));
+        shot(a, "accountmenu");
+        a.dismiss();
+        for (group, name) in [(1, "bound"), (2, "spare"), (3, "expa")] {
+            a.act(("filter", group));
+            shot(a, name);
+        }
+        a.act(("clearFilters", 0));
+        a.page = 6;
+        a.act(("proxy", 0));
+        shot(a, "nodepick");
+        a.dismiss();
+        a.page = 0;
+        for (filter, name) in [(1, "running"), (2, "stopped"), (3, "low")] {
+            a.act(("overviewFilter", filter));
+            shot(a, name);
+        }
+        a.act(("overviewFilter", 0));
     }
     for folded in [false, true] {
         a.ui.collapsed = folded;
@@ -313,7 +377,8 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
     GetWindowRect(hwnd, &mut r).unwrap();
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    let main = label.starts_with("window-");
+    let desktop = label == "window-svg";
+    let main = label.starts_with("window-") && !desktop;
     let pad = if main && IsZoomed(hwnd).as_bool() {
         (GetDpiForWindow(hwnd) as i32 / 96) * 9
     } else if main {
@@ -325,19 +390,25 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
     };
     let (w, h) = (w - pad * 2, h - pad * 2);
     assert!(w > 0 && h > 0);
-    for y in (0..h).step_by(18) {
-        for x in (0..w).step_by(18) {
-            assert_eq!(
-                WindowFromPoint(POINT {
-                    x: r.left + x + pad,
-                    y: r.top + y + pad
-                }),
-                hwnd,
-                "test area occluded"
-            );
+    eprintln!("Capturing {label}");
+    if !main {
+        for y in (0..h).step_by(18) {
+            for x in (0..w).step_by(18) {
+                assert_eq!(
+                    GetAncestor(
+                        WindowFromPoint(POINT {
+                            x: r.left + x + pad,
+                            y: r.top + y + pad
+                        }),
+                        GA_ROOT
+                    ),
+                    hwnd,
+                    "test area occluded"
+                );
+            }
         }
     }
-    let screen = GetDC(None);
+    let screen = if main { GetWindowDC(hwnd) } else { GetDC(None) };
     let dc = CreateCompatibleDC(screen);
     let mut data = std::ptr::null_mut();
     let bitmap = CreateDIBSection(
@@ -367,17 +438,37 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
         w,
         h,
         screen,
-        r.left + pad,
-        r.top + pad,
-        SRCCOPY | CAPTUREBLT,
+        if main { pad } else { r.left + pad },
+        if main { pad } else { r.top + pad },
+        if main { SRCCOPY } else { SRCCOPY | CAPTUREBLT },
     )
     .unwrap();
     let _ = GdiFlush();
     let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
-    if main {
+    if desktop {
+        for color in [[207, 233, 255], [244, 241, 218]] {
+            let n = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[..3] == color)
+                .count();
+            eprintln!("Rendered sky {color:?}: {n} pixels");
+            assert!(n > 2000, "missing rendered SVG panel");
+        }
+    } else if label == "window-tray" {
+        let colors = pixels.as_chunks::<4>().0;
+        let bright = colors.iter().filter(|p| p[1] > 175).count();
+        assert!(
+            bright > 100 && bright + 100 < colors.len(),
+            "menu pixels missing"
+        );
+    } else if main {
         assert!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0].abs_diff(p[2]) > 80)
                 .count()
                 > 500,
@@ -385,7 +476,9 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
         );
     } else if !label.starts_with("strip") {
         let covered = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| {
                 matches!(
                     &p[..3],
@@ -406,7 +499,7 @@ pub(crate) unsafe fn capture(hwnd: HWND, label: &str) {
     let _ = SelectObject(dc, previous);
     let _ = DeleteObject(bitmap);
     let _ = DeleteDC(dc);
-    let _ = ReleaseDC(None, screen);
+    let _ = ReleaseDC(if main { hwnd } else { HWND::default() }, screen);
 }
 
 #[test]
@@ -505,6 +598,61 @@ fn review_desktop_window() {
         capture(hwnd, "window-cards");
         press(("layout", 1));
         capture(hwnd, "window-accounts");
+        press(("searchAccounts", 0));
+        capture(hwnd, "window-search");
+        press(("back", 0));
+        let show_page = |page| {
+            APP.with(|cell| cell.borrow_mut().as_mut().unwrap().page = page);
+            let _ = InvalidateRect(hwnd, None, false);
+            pump();
+        };
+        APP.with(|cell| {
+            let mut a = cell.borrow_mut();
+            let a = a.as_mut().unwrap();
+            a.ui.recent.clear();
+            scene(a);
+        });
+        show_page(SESSIONS);
+        press(("markSession", 1));
+        press(("confirmSessions", 0));
+        capture(hwnd, "window-manual");
+        press(("back", 0));
+        APP.with(|cell|{
+            let mut state=cell.borrow_mut();let a=state.as_mut().unwrap();
+            let mut db=Store::open(&tmp.0).unwrap();
+            db.save(&a.data).unwrap();
+            let mut batch=db.start_test(&a.data,&[0,1],"自定义测智","用 SVG 绘制海边的灯塔。".into(),&TestSettings::new("test","medium").unwrap()).unwrap();
+            for (i,row) in batch.rows.iter_mut().enumerate(){
+                let (sky,sea,red,sun)=if i==0{("#ffe9cf","#284e6b","#d4523d",313)}else{("#daf1f4","#226582","#007c74",122)};
+                let body=format!(r#"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 200' width='100%' height='100%' preserveAspectRatio='xMidYMid slice'><path fill='{sky}' d='M0 0H420V200H0Z'/><circle cx='{sun}' cy='110' r='44' fill='#f5af51'/><path fill='#94c6ca' d='M0 100L76 124 190 90 284 115 420 90V200H0Z'/><path fill='{sea}' d='M0 141Q75 128 190 147T420 140V200H0Z'/><path stroke='#b9dddf' fill='none' stroke-width='2' d='M0 179L182 163 308 179 420 165M211 185L324 190 392 184'/><g transform='translate({} 0)'><path fill='#243a50' d='M-101 153L-39 129 -7 127 73 143 125 150Z M-20 40L0 27 20 40ZM-15 42H15V60H-15Z'/><path fill='#f6a848' d='M-10 45H10V55H-10Z'/><path fill='white' d='M-12 60H12L21 135H-21Z'/><path fill='{red}' d='M-14 75L13 67 15 82 -16 91ZM-18 106L17 96 19 112 -20 122Z'/></g></svg>"#,if i==0{135}else{292});
+                row.outcome=Some(Ok(body));db.record_test(batch.id,row).unwrap();
+            }
+            a.ui.tests=db.test_history().unwrap();
+        });
+        show_page(TASKS);
+        press(("batchRecord", 0));
+        for _ in 0..80 {
+            pump();
+            if APP.with(|c| c.borrow().as_ref().unwrap().previews.pair_presented()) {
+                break;
+            }
+        }
+        pump();
+        pump();
+        APP.with(|cell| {
+            let state = cell.borrow();
+            let a = state.as_ref().unwrap();
+            assert!(a.previews.comparison == Some(0) && a.previews.pair_presented());
+        });
+        capture(hwnd, "window-svg");
+        press(("readResult", 1));
+        capture(hwnd, "window-source");
+        press(("back", 0));
+        press(("back", 0));
+        show_page(0);
+        press(("new", 0));
+        capture(hwnd, "window-create");
+        press(("back", 0));
         SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
         assert!(!IsWindowVisible(hwnd).as_bool());
         SendMessageW(
@@ -514,6 +662,30 @@ fn review_desktop_window() {
             LPARAM(WM_LBUTTONUP as _),
         );
         assert!(IsWindowVisible(hwnd).as_bool());
+        unsafe extern "system" fn snapshot_menu(owner: HWND, _: u32, id: usize, _: u32) {
+            let _ = KillTimer(owner, id);
+            let _ = std::panic::catch_unwind(|| {
+                let mut menu = HWND::default();
+                while let Ok(next) = FindWindowExW(None, menu, w!("#32768"), None) {
+                    menu = next;
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(menu, Some(&mut pid));
+                    if pid == std::process::id() && IsWindowVisible(menu).as_bool() {
+                        capture(menu, "window-tray");
+                        break;
+                    }
+                }
+            });
+            let _ = EndMenu();
+        }
+        assert_ne!(SetTimer(hwnd, 9, 550, Some(snapshot_menu)), 0);
+        SendMessageW(
+            hwnd,
+            tray::TRAY_EVENT,
+            WPARAM(tray::MANAGER_ID as _),
+            LPARAM(WM_RBUTTONUP as _),
+        );
+        let _ = KillTimer(hwnd, 9);
         SendMessageW(hwnd, WM_COMMAND, WPARAM(tray::SETTINGS), LPARAM(0));
         pump();
         assert_eq!(

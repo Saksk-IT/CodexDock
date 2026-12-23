@@ -111,6 +111,14 @@ impl Renderer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn presented(&self) -> bool {
+        self.0.controller.get().is_some()
+            && self.0.loading.get().is_none()
+            && self.0.bounds.get().is_some()
+            && !self.failed()
+    }
+
     pub fn failed(&self) -> bool {
         self.0.failed.get()
             || self

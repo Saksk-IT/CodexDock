@@ -123,6 +123,11 @@ impl Previews {
         }
     }
 
+    #[cfg(test)]
+    pub fn pair_presented(&self) -> bool {
+        self.pair.len() == 2 && self.pair.iter().all(|(_, view)| view.presented())
+    }
+
     pub fn failed(&self) -> bool {
         self.renderer.as_ref().is_some_and(Renderer::failed)
             || self.pair.iter().any(|(_, view)| view.failed())
