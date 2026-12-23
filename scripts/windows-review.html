@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:; script-src 'unsafe-inline'">
+<title>CodexDock · Windows 原生界面核对</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fa;color:#192337;font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif}
+header,nav,.tools,footer,.modes,figure>div{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header{background:#14233b;color:white;padding:14px 24px;gap:20px}
+strong{font-size:17px}header span{color:#c7d6ee}header b{font-size:12px;background:#25426a;padding:3px 10px;border-radius:8px}
+header button{margin-left:auto;color:white;background:#25426a;border-color:#52678b}
+nav{padding:12px 24px;background:white;border-bottom:1px solid #dce3ed}
+button,input,select{min-height:34px;font:inherit;color:inherit;border-radius:7px;border:1px solid #cdd7e4;padding:4px 10px;background:white;max-width:100%}
+button,select{cursor:pointer}
+input[type=range]{accent-color:#2d56d9;width:120px;padding:0}
+button:hover,select:hover{border-color:#537aef}
+button.on{background:#274fd2;border-color:#274fd2;color:white}
+button:disabled{opacity:.5;cursor:default}
+#filter{width:190px}
+#toc{flex:1;min-width:210px}
+main{padding:20px 24px;max-width:2600px;margin:auto}
+h1{font-size:22px;margin:0 0 2px;letter-spacing:.01em}
+small,.sub,footer,summary{color:#5b6c85;font-size:13px}
+.tools{justify-content:space-between;margin-bottom:16px}
+#note{padding:12px 16px;background:#edf3ff;border-left:3px solid #4065d3;margin:16px 0;line-height:1.85}
+#note.warn{background:#fff4df;border-left-color:#d68029}
+#stage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+figure{margin:0;border-radius:10px;border:1px solid #d7dfeb;background:white;overflow:hidden}
+figure>div{justify-content:space-between;padding:8px 14px}
+figure section{overflow:auto;max-height:76vh;background:#e6edf6;scrollbar-color:#97a7be #dce5f1}
+figure article{display:grid;place-items:center;isolation:isolate;margin:auto;min-height:120px}
+figure img{display:block;grid-area:1/1;max-width:100%;min-width:0}
+figure a{color:#2d56d9;text-decoration:none;font-size:13px}
+#stage.single{grid-template-columns:1fr}
+#stage.zoom article{width:max-content;min-width:100%}
+#stage.zoom img{max-width:none;width:auto!important}
+#stage.blend img{width:100%}
+#stage.diff img+img{mix-blend-mode:difference}
+#metrics{margin:14px 0;display:flex;gap:10px;flex-wrap:wrap}
+#metrics span{display:inline-block;background:white;border:1px solid #d7dfeb;border-radius:7px;padding:5px 10px;font-variant-numeric:tabular-nums}
+footer{gap:12px;margin-top:16px}
+summary{cursor:pointer}
+details{margin-top:18px;padding-top:12px;border-top:1px solid #d7dfeb;max-width:1020px}
+details p{margin:10px 0 0}
+[hidden]{display:none!important}
+@media(max-width:850px){#stage{grid-template-columns:1fr}header,nav,main{padding:12px}.tools{gap:12px}}
+</style>
+<header><strong>CodexDock</strong><span>Windows 原生界面核对</span><b>隔离样本 · 待复核</b><button id="jump">查看改动与测试</button></header>
+<nav>
+<input type="search" id="filter" placeholder="搜索名称或画板编号" aria-label="搜索画板">
+<select id="group" aria-label="模块"><option value="">所有模块</option></select>
+<select id="type" aria-label="类型"><option value="">全部类型</option></select>
+<select id="theme" aria-label="主题"><option value="">浅色</option><option value="dark">深色</option></select>
+<select id="scale" aria-label="尺寸"><option value="">基准尺寸</option><option value="-125">125%</option><option value="-150">150%</option><option value="-small">窄窗口</option><option value="-wide">宽窗口</option></select>
+<select id="order" aria-label="排序"><option value="">画布顺序</option><option value="layout">布局差异优先</option><option value="drift">弹窗偏移优先</option><option value="focus">局部像素差优先</option></select>
+<select id="toc" aria-label="画板"></select>
+</nav>
+<main>
+<div class="tools">
+<div><h1 id="heading"></h1><div id="sub" class="sub"></div></div>
+<div class="modes"><button id="prev" title="左方向键">← 上一张</button><button id="next" title="右方向键">下一张 →</button>
+<button id="pair" class="on">并排</button><button id="blend">叠图</button>
+<input type="range" min="0" max="100" value="50" id="alpha" aria-label="实拍图不透明度" hidden>
+<button id="diff">差异图</button><button id="zoom">原尺寸</button></div>
+</div>
+<div id="stage"></div>
+<div id="note"></div>
+<div id="metrics"></div>
+<footer>快速查看 <span id="shortcuts"></span></footer>
+<details id="review"><summary>主要改动、保留的差异和无头测试结果</summary>
+<p>账号库已合并为卡片和列表两种视图，整理了筛选、批量操作、账号菜单及导入导出。切换账号使用紧凑候选框。设置分栏内可直接改刷新间隔、验证和更新选项。敏感字段导出仍要求明确勾选。</p>
+<p>批量测智共用任务草稿和发送范围确认。多账号结果从历史、任务记录或完成弹窗打开时都先进入双栏。列表保留所有结果、失败原因、复制、原文和单条预览。会话记录可打开所属实例恢复日志。代理、恢复授权和例外操作继续使用原有校验。</p>
+<p>任务栏查找连续空位，并处理通知区按钮越过边界一个像素的情况。单格每六秒轮换，悬停暂停。连续两秒没有可用布局时用托盘图标显示，空位恢复后退出该模式。托盘编号改用实际图标尺寸栅格化，纠正了字形和上下两段额度方向。独立桌面用替代任务栏窗口验证位置和点击，实际 Explorer 行为仍待复核。</p>
+<p>部分画板对同一菜单的顺序和位置有不同定义。账号菜单依照各行的“更多”画板。测智标记沿用已标记和未标记两种业务状态，任务菜单额外保留历史入口。独立样本的开关值、版本和数据与画布示例有差异。扩展操作只关联最接近的画板。</p>
+<ul id="checks">__CHECKS__</ul>
+</details>
+<details><summary>对比方法、复现范围和限制</summary>
+<p>左侧来自同一版 Windows 设计画布。右侧来自独立桌面上的 Win32 控件和 Direct2D 渲染，回复图形由应用内的 WebView2 预览输出。操作系统的原生文件选择器、真实账号授权、外部客户端和正在运行的 Explorer 未纳入。任务栏仅比对独立控件，系统背景、实际摆放及多屏显隐仍需实机复核。</p>
+<p>原尺寸保留原始像素，并排可同步滚动。125% 和 150% 样本在计算时按画布尺寸缩回。宽窄窗口按实际尺寸显示。任务栏尺寸不等时仅测居中的重合区域。叠图的滑杆改变右图透明度，差异图中黑色表示对应像素相同。尺寸不同的图片请使用并排模式。</p>
+<p>像素差取每个 RGB 通道绝对差的平均值，数值范围为 0 至 255。局部对比使用画布定义的弹层边界，布局差先对约 8 × 8 像素分块取平均。弹窗外框通过表面颜色估计，会受边缘及遮挡影响。差异区域按九宫格划分。样本时间、数据、字体渲染和辅助操作都会产生差异。这些数值用于定位，无法判定功能或还原度合格。</p>
+<p>扩展操作使用关联画板作为背景参考，缺少同状态设计时不计入像素比较。设计说明只供查阅。深色、缩放和业务数据差异需独立复核。所有图片保存在本地，报告无网络请求。</p>
+</details>
+</main>
+<script type="application/json" id="rows">__ROWS__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), all=JSON.parse($('rows').textContent);
+let visible=[],mode='pair',zoom=false,current;
+function pick(id,key){for (const name of new Set(all.map(x=>x[key]))) $(id).add(new Option(name,name))}
+pick('group','group');pick('type','kind');
+function selectKey(key){
+  const row=all.find(r=>r.name===key)||all.find(r=>r.key==='gridacct');
+  for(const id of ['filter','type','group','order'])$(id).value='';
+  $('scale').value=row.scale;$('theme').value=row.dark?'dark':'';
+  filter(row.name)
+}
+function filter(wanted){
+  const q=$('filter').value.toLowerCase().trim(), order=$('order').value;
+  visible=all.filter(r=>r.dark===!!$('theme').value&&r.scale===$('scale').value&&
+    (!$('group').value||r.group===$('group').value)&&(!$('type').value||r.kind===$('type').value)&&
+    (r.name+' '+r.group+' '+r.title).toLowerCase().includes(q))
+  if(order)visible.sort((a,b)=>(b[order]??-1)-(a[order]??-1))
+  $('toc').replaceChildren(...visible.map(r=>new Option(r.title+'  ·  '+r.key,r.name)))
+  const i=visible.findIndex(r=>r.name===wanted)
+  show(i>=0?i:Math.max(0,visible.findIndex(r=>r.key===current?.key)))
+}
+function fig(label,url,detail,other){
+  const f=document.createElement('figure'),top=document.createElement('div'),section=document.createElement('section'),box=document.createElement('article')
+  top.textContent=label
+  if(url){
+    const link=document.createElement('a'); link.target='_blank';link.rel='noopener';link.href=url
+    link.textContent=detail+' ↗';top.append(link)
+    for(const src of [url,other].filter(Boolean)){const img=new Image();img.alt=src;img.src=src;box.append(img)}
+  }else box.textContent='无对应图像'
+  section.append(box);f.append(top,section);$('stage').append(f)
+}
+function comparison(){
+  const r=current, stage=$('stage')
+  stage.replaceChildren()
+  const paired=r?.ref&&r?.img&&!r?.context&&r.dw===r.wh
+  if(!paired)mode='pair'
+  $('blend').disabled=$('diff').disabled=!paired
+  $('alpha').hidden=mode!=='blend'
+  for(const id of ['pair','blend','diff'])$(id).classList.toggle('on',id===mode)
+  $('zoom').classList.toggle('on',zoom)
+  if(!r)return
+  stage.className=(zoom?'zoom ':'')+(mode!=='pair'||r.kind==='规范'?'single ':'')+(mode==='diff'?'blend diff':mode)
+  if(mode==='pair'){
+    fig(r.context?'关联画板 · '+r.context:'画布 · Windows',r.ref,r.dw)
+    if(r.kind!=='规范')fig('原生 · '+(r.dark?'深色':'浅色'),r.img,r.wh)
+    const [a,b]=stage.querySelectorAll('section')
+    if(a&&b&&zoom&&r.dw===r.wh)for(const [el,twin] of [[a,b],[b,a]])el.onscroll=()=>{twin.scrollLeft=el.scrollLeft;twin.scrollTop=el.scrollTop}
+  }else{
+    fig(mode==='blend'?'设计稿与原生图叠加':'逐像素差异',r.ref,r.dw,r.img)
+    if(mode==='blend')opacity()
+  }
+}
+function opacity(){const el=$('stage').querySelector('img+img');if(el)el.style.opacity=Number($('alpha').value)/100}
+function notes(r){
+  if(r.context){
+    const extra={
+      'all-results':'列表与双栏预览共用标题区。可从列表返回汇总查看，保留逐行复制、阅读和标记。',
+      'pending-results':'等待行显示蓝色状态，不能复制空回复。失败、等待、已回复分开计数。',
+      'dialogue-log':'从会话进入当前实例日志。只有当前批次包含该会话时才细分到批次，返回时重新核对实例绑定。',
+      'library-edit':'原生可编辑模型框有独立的下拉按钮。提示词、模型和思考强度按同一份草稿保存。',
+      'library-confirm':'发送前复核仍可用的选中账号，样本不会发送真实测智请求。',
+      'rate-input':'自定义刷新间隔保留手动模式及时间范围校验，变更仍需保存设置。'
+    }
+    return (extra[r.key]||'保留业务操作的扩展状态。')+' 画布未提供同状态参考，左图只显示关联入口。'
+  }
+  if(r.kind==='规范')return '这张画板用于说明设计和交互规则，未将其作为运行界面。'
+  if(!r.ref||!r.img)return '当前缺少对应的设计图或原生图，需要补充核对。'
+  const k=r.key
+  if(k==='accountmenu'||/^acct\d+_more$/.test(k))return '画布的通用菜单与各行“更多”菜单顺序不同。原生使用各行的顺序，代理位于资料之后。靠下的菜单会向上展开。'
+  if(k==='moretask')return '原生额外保留恢复日志和测智记录，菜单比画布示例长。'
+  if(k==='dialogue'||/_record\d+$/.test(k))return '调整了标题栏、实例信息、状态和操作位置。日志入口按当前会话定位。消息内容、时间和可查看范围取决于本机记录。'
+  if(['compose','wake','confirmtest','confirmwake'].includes(k))return '任务面板和确认框共用同一份选中范围。真实提示词、模型和账号数会影响显示，完整选项在扩展操作中。'
+  if(k==='import'||k==='importcheck'||k==='export'||k==='exportcheck')return '文件、粘贴和本地导入共用核对步骤。覆盖已有资料和导出敏感字段仍需明确选择，因此保留了额外提示。'
+  if(k==='barsMini')return '托盘编号按系统图标大小绘制。图中为 20 像素样本，外沿保留上下两段额度指示，画布示例是纯色底。'
+  if(r.kind==='任务栏')return '在独立桌面上调用实际绘制逻辑。缩小状态条与托盘贴合方式取决于系统可用区域。实机还需核对通知区、任务栏图标挤占和 Explorer 重启后的显示。'
+  if(['accounts','gridacct','selected','spare','bound','expa','rail_accounts'].includes(k))return '核对三栏卡片、列表列宽、勾选状态和批量操作。用量详情、复杂筛选和历史记录保留在菜单中。检查长邮箱、失效授权和不同刷新状态。'
+  if(['pref','settings','retention','about'].includes(k))return '刷新间隔、验证和任务栏开关在对应设置分栏中操作。升级与记录保留为独立分栏。可在扩展操作中查看自定义间隔。'
+  if(/switch/.test(k))return '比较候选项、当前账号、额度和确认区。可用顺序遵从实际筛选逻辑。刷新、排序和查看暂不可用账号仍可操作。'
+  if(/source/.test(k))return '原生只读文本框保留选取、滚动与复制。行号跟随显示行，真实 SVG 样本、换行与画布示例不同。'
+  if(k==='compare')return '两个独立预览使用隔离的示例 SVG。请核对图片容器、账号和操作区，图形内容与画布样例不同。'
+  if(/_pick|nodepick/.test(k))return '网络选项保留查找、导入及预设撤销。示例代理类型、当前网络和选中项可能与画布不同。'
+  if(/rule|_auto/.test(k))return '检查继承、单独设置和确认状态。授权提示、例外项目和原有恢复条件均需保留。'
+  if(/^(rail_)?(usage|week)$|_usage$/.test(k))return '对照日、周切换、柱状图和账号明细。总量、排名和曲线按隔离样本计算，没有历史数据时保留空状态。'
+  if(/^(rail_)?(recover|sessions)$|_(recent|recovery)$/.test(k))return '核对实例分组、表头、状态列和行操作。会话数、可恢复状态和滚动范围随记录变化，筛选与多选另列在扩展操作中。'
+  if(/^(rail_)?(home|list|running|stopped|low)$/.test(k))return '核对三列卡片、插画、实例编号、三组额度以及列表操作。可用按钮和标记由启动状态、绑定与额度决定。'
+  if(/^tour/.test(k))return '教程在隔离样本上定位真实控件。侧栏折叠、高亮范围、遮罩和步骤按钮按窗口几何计算。'
+  if(r.kind==='菜单')return '核对触发点、菜单边界、图标和行间距。为保留既有操作，部分菜单含额外选项，靠近底部时向上展开。'
+  if(r.kind==='弹窗')return '重点检查标题、正文、底部操作和遮罩。请放大查看长文本、原生输入和键盘操作位置。'
+  return '检查内容起点、栏宽、行距和操作入口。动态数据、记录时间、字体和版本号会影响差异图。'
+}
+function show(i){
+  current=visible[i]
+  const r=current
+  $('prev').disabled=i<=0;$('next').disabled=i>=visible.length-1
+  $('heading').textContent=r?.title||'没有匹配的画板'
+  $('sub').textContent=r?[r.group,r.kind,r.name,r.wh].filter(Boolean).join('  ·  '):'请调整搜索词、主题或窗口尺寸'
+  $('metrics').replaceChildren();$('note').hidden=!r;comparison()
+  if(!r)return
+  $('toc').value=r.name
+  if(location.hash!=='#'+r.name)history.replaceState(null,'','#'+r.name)
+  $('note').textContent=[notes(r),r.sizeNote].filter(Boolean).join('  ')
+  $('note').classList.toggle('warn',!!(r.context||r.sizeNote||r.drift>5||!r.img||!r.ref))
+  function metric(text){const s=document.createElement('span');s.textContent=text;$('metrics').append(s)}
+  if(r.layout!=null){
+    metric('全图像素差 '+r.mae)
+    if(r.target)metric('弹层像素差 '+r.focus)
+    metric('布局差 '+r.layout)
+    metric('优先查看 '+Object.entries(r.cells).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([k,v])=>k+' '+v).join('  ·  '))
+    if(r.panel&&r.target){metric('画布外框 '+r.target.join(' / '));metric('实测估计 '+r.panel.join(' / '))}
+  }
+}
+for(const id of ['filter','group','type','theme','scale','order'])$(id).oninput=()=>filter()
+$('jump').onclick=()=>{$('review').open=true;$('review').scrollIntoView({block:'start'})}
+$('toc').onchange=()=>show($('toc').selectedIndex)
+$('prev').onclick=()=>show($('toc').selectedIndex-1)
+$('next').onclick=()=>show($('toc').selectedIndex+1)
+$('alpha').oninput=opacity
+$('zoom').onclick=()=>{zoom=!zoom;comparison()}
+for(const id of ['pair','blend','diff'])$(id).onclick=()=>{mode=id;comparison()}
+document.onkeydown=e=>{
+  if(['SELECT','INPUT'].includes(e.target.tagName))return
+  if(e.key==='ArrowRight')$('next').click()
+  if(e.key==='ArrowLeft')$('prev').click()
+}
+for(const [key,title] of Object.entries({gridacct:'账号卡片',accounts:'列表',pref:'额度与提醒',switch:'换号',menu2:'实例菜单',acct0_more:'账号菜单',barsIdle:'任务栏状态',bars:'会话浮窗',source1:'回复原文','rate-input':'自定义间隔'})){
+  const b=document.createElement('button');b.textContent=title;b.onclick=()=>selectKey(key)
+  $('shortcuts').append(b,' ')
+}
+window.onhashchange=()=>selectKey(location.hash.slice(1))
+selectKey(location.hash.slice(1))
+</script>
+</html>
