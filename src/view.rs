@@ -1097,6 +1097,7 @@ impl App {
                         ("lab", "测智记录", ("history", 0)),
                     ],
                 ),
+                Popup::QuotaUpdated(k) => workspace::quota_updated(c, m, k),
                 Popup::Dialogue => {
                     self.sheet_end = workspace::dialogue(c, m, &self.ui, &mut self.sheet)
                 }

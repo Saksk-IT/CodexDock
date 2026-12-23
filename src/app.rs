@@ -99,6 +99,7 @@ pub enum Popup {
     TaskMenu,
     SessionScan,
     Dialogue,
+    QuotaUpdated(usize),
     LibraryFilters,
     RuleEditor,
     TaskKinds,
@@ -404,6 +405,17 @@ impl App {
         self.tasks.push(id, job);
         self.pump()
     }
+    fn queue_single_refresh(&mut self, k: usize) -> Result<u64> {
+        let acct = self.data.accounts.get(k).context("账号已变更，请刷新")?;
+        ensure!(acct.access != Access::Pending, "此账号尚未授权");
+        ensure!(!self.refresh_blocked(&acct.id), "实例操作中，请稍后刷新");
+        let ticket = self
+            .tasks
+            .push(acct.id.clone(), Job::Refresh)
+            .context("此账号已有待完成任务")?;
+        self.ui.quota_result = Some((ticket, self.page, self.scope));
+        Ok(ticket)
+    }
     fn pump(&mut self) {
         while let Some(task) = self.tasks.start() {
             let Task {
@@ -662,6 +674,9 @@ impl App {
         }
         let id = task.id.clone();
         let result = self.apply_result(task, reply);
+        if self.ui.quota_result.is_some_and(|(n, _, _)| n == ticket) {
+            self.ui.quota_result = None;
+        }
         if matches!(kind, Kind::Wake | Kind::Test) {
             if self.page == workbench::TASKS {
                 self.load_records();
@@ -778,6 +793,20 @@ impl App {
                     if let Some(i) = self.data.owner(k) {
                         self.check_recovery_quota(i, k, ticket, matches!(job, Job::Refresh));
                     }
+                }
+                if matches!(job, Job::Refresh)
+                    && self.ui.quota_result == Some((ticket, self.page, self.scope))
+                    && (self.page == 1
+                        || (self.page == workbench::DETAIL
+                            && self.scope.is_some_and(|i| self.data.account(i) == Some(k))))
+                    && self.popup.is_none()
+                    && self.form.is_none()
+                    && self.ui.tour.is_none()
+                {
+                    self.popup = Some(Popup::QuotaUpdated(k));
+                    self.sheet = 0.;
+                    self.notice.clear();
+                    return Ok(());
                 }
                 if matches!(job, Job::Login) {
                     self.tasks.push(id, Job::Refresh);
@@ -1079,6 +1108,7 @@ impl App {
     }
     fn navigate(&mut self, page: usize, retain_scan: bool) {
         self.page = page;
+        self.ui.quota_result = None;
         self.ui.rules_open = false;
         self.ui.recovery_checked = false;
         self.ui.session_tab = 0;
@@ -1874,15 +1904,13 @@ impl App {
                 }
             }
             "refreshOne" | "refreshAccount" => {
-                ensure!(
-                    self.data.accounts[k].access != Access::Pending,
-                    "此账号尚未授权"
-                );
-                self.enqueue(k, Job::Refresh)
+                self.queue_single_refresh(k)?;
+                self.pump()
             }
             "refreshUnit" => {
                 if let Some(id) = self.data.account(k) {
-                    self.enqueue(id, Job::Refresh)
+                    self.queue_single_refresh(id)?;
+                    self.pump()
                 }
             }
             "local" => {

@@ -433,6 +433,11 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.data.accounts[1].contact.group = old_group;
         a.data.accounts[1].contact.tags = old_tags;
         for i in 0..8 {
+            if i < 7 {
+                a.complete_fixture_refresh(i, false);
+                shot(a, &format!("acct{i}_refresh"));
+                a.dismiss();
+            }
             a.act(("more", i));
             shot(a, &format!("acct{i}_more"));
             a.dismiss();
@@ -440,6 +445,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, &format!("acct{i}_proxy"));
             a.dismiss();
         }
+        let recent = std::mem::take(&mut a.ui.recent);
+        a.complete_fixture_refresh(0, true);
+        a.ui.recent = recent;
+        a.notice.clear();
         a.page = 6;
         a.act(("proxy", 0));
         shot(a, "nodepick");
@@ -566,6 +575,9 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
                 a.dismiss();
             }
             a.ui.tab = 0;
+            a.complete_fixture_refresh(i, false);
+            shot(a, &format!("unit{i}_refresh"));
+            a.dismiss();
             a.popup = Some(Popup::AccountUsage(i, i));
             shot(a, &format!("unit{i}_usage"));
             a.dismiss();

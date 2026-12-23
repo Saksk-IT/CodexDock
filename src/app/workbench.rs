@@ -140,6 +140,7 @@ impl Dialogue {
 
 #[derive(Default)]
 pub struct Workbench {
+    pub(super) quota_result: Option<(u64, usize, Option<usize>)>,
     pub dialogue: Option<Dialogue>,
     pub composer: Option<super::composer::TaskDraft>,
     pub rule_edit: Option<super::rules::RuleDraft>,

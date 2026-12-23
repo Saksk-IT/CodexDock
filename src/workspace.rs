@@ -1875,6 +1875,53 @@ pub(super) fn sessions(
     y + 8.
 }
 
+pub(super) fn quota_updated(c: &mut Canvas, m: &Model, k: usize) {
+    let Some(a) = m.accounts.get(k) else {
+        return;
+    };
+    let (x, y) = box_head(c, 610., 372., "额度已刷新");
+    let l = x + 28.;
+    c.outline(Rect(l, y + 96., 22., 22.), GREEN, 11.);
+    c.glyph("check", l + 3., y + 99., 16., GREEN);
+    c.t(l + 35., y + 93., 345., &m.account_label(k), 15, INK, true);
+    let owner = m
+        .owner(k)
+        .map_or("备用账号", |i| m.units[i].profile.name.as_str());
+    let width = (owner.chars().count() as f32 * 12. + 16.).min(165.);
+    c.badge(Rect(l + 554. - width, y + 95., width, 24.), owner, SUB, BG);
+    c.fill(Rect(l, y + 140., 554., 1.), LINE, 0.);
+    for (i, (value, _, n)) in balances(Some(a)).into_iter().enumerate() {
+        let x = l + i as f32 * 190.;
+        let color = if n.is_some_and(|v| v <= 19) {
+            RED
+        } else {
+            [GREEN, 0x7659dd, BLUE][i]
+        };
+        c.t(
+            x,
+            y + 157.,
+            158.,
+            if i == 2 { "Skydive 剩余" } else { METRICS[i] },
+            13,
+            SUB,
+            false,
+        );
+        c.t(x, y + 189., 166., &value, 25, INK, true);
+        meter(c, Rect(x, y + 233., 149., 6.), n, color);
+    }
+    c.t(
+        l,
+        y + 262.,
+        535.,
+        &format!("本次仅刷新该账号   ·   {}", date(Some(a.updated))),
+        13,
+        SUB,
+        false,
+    );
+    c.fill(Rect(x + 1., y + 304., 608., 1.), LINE, 0.);
+    c.button(Rect(x + 490., y + 320., 96., 36.), "完成", ("back", 0), 1);
+}
+
 pub(super) fn dialogue(c: &mut Canvas, m: &Model, ui: &Workbench, offset: &mut f32) -> f32 {
     let h = (c.height - 60.).min(604.);
     let (x, y) = box_head(c, 776., h, "会话记录");

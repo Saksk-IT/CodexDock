@@ -37,6 +37,34 @@ fn wait_until(a: &mut App, seconds: u64, done: impl Fn(&App) -> bool) {
 }
 
 impl App {
+    /// Inject the reply at the existing worker boundary. Never start a process,
+    /// use a network client or bypass the checks in apply_result.
+    pub(crate) fn complete_fixture_refresh(&mut self, k: usize, leave: bool) {
+        assert!(self.idle() && self.root.starts_with(std::env::temp_dir()));
+        let ticket = self.queue_single_refresh(k).unwrap();
+        assert_eq!(self.tasks.start().unwrap().ticket, ticket);
+        if leave {
+            self.go(0);
+        }
+        let mut account = self.data.accounts[k].clone();
+        account.updated = now();
+        self.response((
+            ticket,
+            None,
+            Ok(Update {
+                account,
+                login_file: None,
+                note: "额度已更新".into(),
+                reply: None,
+            }),
+        ));
+        assert!(self.idle() && self.ui.quota_result.is_none());
+        if leave {
+            assert!(self.popup.is_none());
+        } else {
+            assert!(self.popup == Some(Popup::QuotaUpdated(k)));
+        }
+    }
     pub(crate) fn verify_proxies(&mut self, snapshot: impl Fn(&mut Self, &str)) {
         use crate::proxy::Catalog;
         let yaml = "proxies:\n  - {name: 日本东京 01, type: http, server: 127.0.0.1, port: 9001}\n  - {name: 新加坡 02, type: socks5, server: 127.0.0.1, port: 9002}\n  - {name: 美国西部 03, type: vmess, server: proxy.invalid, port: 9003}";
