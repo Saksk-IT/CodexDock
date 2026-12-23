@@ -169,6 +169,7 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
         "跟随绑定实例".into()
     };
     match d.page {
+        LiveLog => live_log(c, m, d),
         UnitEdit | UnitNetwork | UnitAccount | UnitRate | UnitClient | UnitFolder => {
             unit_editor::draw(c, m, d)
         }
@@ -642,4 +643,126 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
         }
     }
     0.
+}
+
+fn live_log(c: &mut Canvas, m: &Model, d: &Inspector) {
+    use crate::launch::batch::Stage;
+    let Some(b) = &d.review else { return };
+    let Some(unit) = m.units.iter().find(|u| u.profile.id == b.unit) else {
+        return;
+    };
+    let v = b.live.lock().unwrap();
+    let r = head(c, 820., 638., &format!("本批日志 · {}", unit.profile.name));
+    let (l, y) = (r.0 + 28., r.1);
+    let projects = v
+        .rows
+        .iter()
+        .map(|r| r.project_no)
+        .max()
+        .unwrap_or_default();
+    c.t(
+        l,
+        y + 90.,
+        451.,
+        &format!(
+            "{}     批次 {:03}     {projects} 个项目 · {} 条会话",
+            unit.profile.name,
+            v.batch,
+            v.rows.len()
+        ),
+        14,
+        INK,
+        true,
+    );
+    c.button(
+        Rect(l + 498., y + 85., 126., 36.),
+        &if b.project == 0 {
+            "全部项目".into()
+        } else {
+            format!("项目 {:02}", b.project)
+        },
+        ("projectFilter", 0),
+        0,
+    );
+    c.button(
+        Rect(l + 636., y + 85., 128., 36.),
+        if b.pending {
+            "仅待核对"
+        } else {
+            "全部状态"
+        },
+        ("pendingFilter", 0),
+        0,
+    );
+    let mut rows = vec![];
+    for row in &v.rows {
+        let stage = v.display_stage(row);
+        if b.project != 0 && b.project != row.project_no || b.pending && stage != Stage::Unknown {
+            continue;
+        }
+        rows.push((
+            "当前".to_string(),
+            format!("项目 {:02} · #{}", row.project_no, row.number),
+            stage.label().to_string(),
+            (stage == Stage::Unknown && v.active).then_some(row.number),
+        ));
+    }
+    if !b.pending {
+        for event in &b.events {
+            if b.project == 0 || event.message.contains(&format!("项目 {} · ", b.project)) {
+                rows.push((
+                    event.time.clone(),
+                    "批次日志".into(),
+                    event.message.clone(),
+                    None,
+                ));
+            }
+        }
+    }
+    if rows.is_empty() {
+        c.center(
+            Rect(l, y + 171., 760., 270.),
+            "没有匹配的记录",
+            14,
+            SUB,
+            false,
+        );
+    }
+    for (n, (stamp, project, msg, check)) in rows.iter().skip(d.start).take(8).enumerate() {
+        let yy = y + 145. + n as f32 * 49.;
+        c.fill(Rect(l, yy, 764., 1.), LINE, 0.);
+        c.t(l, yy + 11., 112., stamp, 13, SUB, false);
+        c.t(l + 118., yy + 11., 140., project, 13, INK, true);
+        c.t(
+            l + 259.,
+            yy + 11.,
+            if check.is_some() { 380. } else { 500. },
+            msg,
+            13,
+            if check.is_some() { AMBER } else { INK },
+            false,
+        );
+        if let Some(number) = check {
+            c.button(
+                Rect(l + 665., yy + 7., 92., 34.),
+                "核对",
+                ("liveCheck", *number),
+                4,
+            );
+        }
+    }
+    pager(c, l + 280., y + 535., d.start, rows.len(), 8);
+    c.button(
+        Rect(l, y + 586., 114., 36.),
+        "恢复日志",
+        ("allHistory", 0),
+        4,
+    );
+    c.button(
+        Rect(l + 127., y + 586., 114., 36.),
+        "导出诊断",
+        ("liveExport", 0),
+        0,
+    );
+    footer(c, r, "", "完成", ("back", 0), false);
 }

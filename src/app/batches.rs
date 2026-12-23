@@ -121,8 +121,12 @@ impl App {
         let mut v = view.lock().unwrap();
         let batch = v.batch;
         match key {
-            "pauseBatch" if v.active && v.dispatching => {
-                v.paused = !v.paused;
+            "pauseBatch" | "pauseLive" | "resumeLive" if v.active && v.dispatching && !v.cancel => {
+                v.paused = match key {
+                    "pauseLive" => true,
+                    "resumeLive" => false,
+                    _ => !v.paused,
+                };
                 recovery!(
                     trace,
                     "batch",

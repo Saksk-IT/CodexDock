@@ -40,6 +40,11 @@ pub fn file_dialog(owner: HWND, save: bool) -> Result<Vec<PathBuf>> {
     files(owner, save.then_some("codex_accounts_codexdock.json"), None)
 }
 
+pub fn batch_destination(owner: HWND) -> Result<Option<PathBuf>> {
+    let filter = (w!("CodexDock 批次诊断\0*.log\0\0"), w!("log"));
+    Ok(files(owner, Some("CodexDock-batch.log"), Some(filter))?.pop())
+}
+
 pub fn export_log(owner: HWND, root: &Path) {
     let export = || -> Result<bool> {
         let suggested = chrono::Local::now()

@@ -22,6 +22,7 @@ use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 mod batches;
 pub(crate) mod composer;
 pub(crate) mod inspector;
+pub(crate) mod live_controls;
 mod operations;
 mod panels;
 pub(crate) mod unit_editor;
@@ -1671,6 +1672,8 @@ impl App {
                 }
             }
             "progress" => self.show_progress(k)?,
+            "livePause"|"liveStop"|"liveLog"|"liveExport"=>return self.open_batch_control(key,k,0),
+            "liveCheck"=>return self.open_batch_control(key,k%100,k/100),
             "recoveryLog" | "unfilterLog" | "logMode" | "logRun" => {
                 match key {
                     "unfilterLog" => {

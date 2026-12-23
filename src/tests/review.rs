@@ -585,8 +585,8 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         for (page, key, pop) in [
             (0, "menu0", Popup::UnitMenu(0)),
             (0, "switch", Popup::Pick(1)),
-            (2, "log", Popup::RecoveryLog),
-            (2, "check", Popup::CheckSession(0)),
+            (2, "history-summary", Popup::RecoveryLog),
+            (2, "session-preview", Popup::CheckSession(0)),
             (5, "usage-filter", Popup::UsageFilter),
             (0, "menu2", Popup::UnitMenu(2)),
             (DETAIL, "unit0_menu", Popup::UnitMenu(0)),
@@ -802,6 +802,52 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.draw_theme(false).unwrap();
             a.click_visible(key);
         };
+        a.scope = None;
+        let live = a.sample_batch(0);
+        for detail in [false, true] {
+            a.scope = detail.then_some(0);
+            a.page = if detail { DETAIL } else { 2 };
+            a.ui.tab = 2;
+            let prefix = if detail { "unit0_" } else { "" };
+            tap(a, ("liveLog", 0));
+            shot(a, &format!("{prefix}log"));
+            tap(a, ("pendingFilter", 0));
+            tap(a, ("liveCheck", 5));
+            shot(a, &format!("{prefix}check"));
+            a.dismiss();
+            if detail {
+                tap(a, ("liveLog", 0));
+                tap(a, ("liveExport", 0));
+                shot(a, "unit0_diagnosis");
+                a.dismiss();
+            }
+            tap(a, ("livePause", 0));
+            shot(a, &format!("{prefix}pause"));
+            assert!(!live.lock().unwrap().paused);
+            tap(a, ("noticeOK", 0));
+            assert!(live.lock().unwrap().paused);
+            shot(a, &format!("{prefix}paused"));
+            tap(a, ("livePause", 0));
+            assert!(!live.lock().unwrap().paused);
+            tap(a, ("liveStop", 0));
+            shot(a, if detail { "unit0_stop" } else { "stopbatch" });
+            if !detail {
+                a.dismiss();
+                assert!(!live.lock().unwrap().cancel);
+            } else {
+                tap(a, ("noticeOK", 0));
+                assert!(live.lock().unwrap().cancel);
+            }
+        }
+        let id = a.data.units[0].profile.id.clone();
+        a.operations.remove(&id);
+        live.lock().unwrap().active = false;
+        a.ui.ended.insert(id.clone(), live);
+        shot(a, "unit0_ended");
+        tap(a, ("liveLog", 0));
+        a.dismiss();
+        a.ui.ended.remove(&id);
+        a.ui.tab = 0;
         a.scope = None;
         a.page = TASKS;
         tap(a, ("exportLog", 0));
@@ -1510,30 +1556,33 @@ fn review_desktop_window() {
             let a = state.as_ref().unwrap();
             assert!(a.previews.comparison == Some(0) && a.previews.pair_presented());
         });
-        // Only raise the test's own window. Do not activate other apps or
-        // take a screenshot until capture() has verified the visible area.
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        .unwrap();
-        pump();
-        capture(hwnd, "window-svg");
-        SetWindowPos(
-            hwnd,
-            HWND_NOTOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        .unwrap();
+        let panels_only = std::env::var_os("CODEXDOCK_REVIEW_PANELS_ONLY").is_some();
+        if !panels_only {
+            // Only raise the test's own window. Do not activate other apps or
+            // take a screenshot until capture() has verified the visible area.
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .unwrap();
+            pump();
+            capture(hwnd, "window-svg");
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        }
         press(("readResult", 0));
         capture(hwnd, "window-source0");
         press(("back", 0));
@@ -1590,14 +1639,16 @@ fn review_desktop_window() {
             });
             let _ = EndMenu();
         }
-        assert_ne!(SetTimer(hwnd, 9, 550, Some(snapshot_menu)), 0);
-        SendMessageW(
-            hwnd,
-            tray::TRAY_EVENT,
-            WPARAM(tray::MANAGER_ID as _),
-            LPARAM(WM_RBUTTONUP as _),
-        );
-        let _ = KillTimer(hwnd, 9);
+        if !panels_only {
+            assert_ne!(SetTimer(hwnd, 9, 550, Some(snapshot_menu)), 0);
+            SendMessageW(
+                hwnd,
+                tray::TRAY_EVENT,
+                WPARAM(tray::MANAGER_ID as _),
+                LPARAM(WM_RBUTTONUP as _),
+            );
+            let _ = KillTimer(hwnd, 9);
+        }
         SendMessageW(hwnd, WM_COMMAND, WPARAM(tray::SETTINGS), LPARAM(0));
         pump();
         assert_eq!(

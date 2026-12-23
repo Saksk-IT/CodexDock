@@ -972,7 +972,17 @@ pub(super) fn board(
     for (i, indices) in recent.iter().enumerate() {
         let unit = &m.units[i];
         let folded = ui.folded_units.contains(&unit.profile.id);
-        let rows = if folded { 0 } else { indices.len().min(5) };
+        let live = ops
+            .get(&unit.profile.id)
+            .and_then(|op| op.live.as_ref())
+            .and_then(|v| v.try_lock().ok())
+            .filter(|v| !v.rows.is_empty() && v.batch != 0);
+        let rows = if folded {
+            0
+        } else {
+            live.as_ref()
+                .map_or_else(|| indices.len().min(5), |v| v.rows.len())
+        };
         let h = 64.
             + if rows > 0 {
                 36. + 42. * rows as f32
@@ -984,6 +994,24 @@ pub(super) fn board(
             continue;
         }
         let op = ops.get(&unit.profile.id);
+        if let Some(v) = live.as_deref().filter(|_| !folded) {
+            c.panel(Rect(x, y, w, 65.));
+            workspace::number(c, Rect(x + 18., y + 18., 28., 28.), unit.number);
+            c.t(x + 57., y + 19., 150., &unit.profile.name, 14, INK, true);
+            c.hit(Rect(x + 12., y + 10., 191., 44.), ("foldUnit", i));
+            c.t(
+                x + 210.,
+                y + 19.,
+                125.,
+                &format!("批次 {:03}", v.batch),
+                13,
+                SUB,
+                false,
+            );
+            batch_toolbar(c, end, y + 14., i, v);
+            y = local_rows(c, Rect(x, y + 64., w, 0.), i, v, ui.session_hidden, true) + 11.;
+            continue;
+        }
         let available = if unit.custom.is_some() {
             spare_count(m, m.rule(i), ops, tasks)
         } else {
@@ -1276,6 +1304,7 @@ pub(super) fn local_progress(
     i: usize,
     ops: &Operations,
     tasks: &Tasks,
+    ui: &crate::app::workbench::Workbench,
 ) -> f32 {
     let unit = &m.units[i];
     let rule = m.rule(i);
@@ -1367,15 +1396,34 @@ pub(super) fn local_progress(
             v.batch,
             v.rows.len()
         );
-        c.t(x + 86., y + 146., w - 252., &caption, 12, SUB, false);
-        c.action(
-            Rect(end - 131., y + 138., 131., 35.),
-            "history",
-            "查看进度",
-            ("progress", i),
+        c.t(
+            x + 86.,
+            y + 146.,
+            (w - 545.).max(80.),
+            &caption,
+            12,
+            SUB,
             false,
         );
-        local_rows(c, Rect(x, top, w, 0.), i, v)
+        batch_toolbar(c, end, y + 138., i, v);
+        local_rows(c, Rect(x, top, w, 0.), i, v, ui.session_hidden, false)
+    } else if op.is_none() && ui.ended.contains_key(&unit.profile.id) {
+        c.panel(Rect(x, top, w, 302.));
+        c.center(Rect(x, top + 111., w, 40.), "本批已停止", 18, INK, true);
+        c.center(
+            Rect(x, top + 157., w, 32.),
+            "原会话和本批日志已保留。",
+            14,
+            SUB,
+            false,
+        );
+        c.button(
+            Rect(x + w * 0.5 - 55., top + 208., 110., 36.),
+            "本批日志",
+            ("liveLog", i),
+            0,
+        );
+        top + 302.
     } else {
         let stopped = unit.profile.last_pid.is_none();
         let (state, tone) = readiness(m, i, spare_count(m, rule, ops, tasks), op, tasks);
@@ -1472,8 +1520,17 @@ pub(super) fn local_progress(
     footer + 32.
 }
 
-fn local_rows(c: &mut Canvas, Rect(x, y, w, _): Rect, i: usize, v: &View) -> f32 {
-    let h = 44. + v.rows.len() as f32 * 59.;
+fn local_rows(
+    c: &mut Canvas,
+    Rect(x, y, w, _): Rect,
+    i: usize,
+    v: &View,
+    hidden: bool,
+    compact: bool,
+) -> f32 {
+    let step = if compact { 44. } else { 59. };
+    let dy = (step - 59.) / 2.;
+    let h = 44. + v.rows.len() as f32 * step;
     let left = x + 20.;
     let width = w - 40.;
     let thread = left + width * 0.196;
@@ -1491,18 +1548,23 @@ fn local_rows(c: &mut Canvas, Rect(x, y, w, _): Rect, i: usize, v: &View) -> f32
         c.t(dx, y + 9., 108., label, 12, SUB, true);
     }
     for (index, row) in v.rows.iter().enumerate() {
-        let top = y + 44. + 59. * index as f32;
+        let top = y + 44. + step * index as f32;
         if top + 59. < crate::frame::HEIGHT || top > c.height {
             continue;
         }
         c.fill(Rect(left, top, width, 1.), LINE, 0.);
+        let top = top + dy;
         if index == 0 || v.rows[index - 1].project_no != row.project_no {
             c.glyph("folder", left, top + 20., 17., SUB);
             c.t(
                 left + 26.,
                 top + 16.,
                 thread - left - 36.,
-                &row.project_name(),
+                &if hidden {
+                    format!("项目 {}", row.project_no)
+                } else {
+                    row.project_name()
+                },
                 13,
                 INK,
                 true,
@@ -1524,7 +1586,9 @@ fn local_rows(c: &mut Canvas, Rect(x, y, w, _): Rect, i: usize, v: &View) -> f32
             thread + 33.,
             top + 16.,
             state - thread - 44.,
-            if row.title.is_empty() {
+            if hidden {
+                "原会话"
+            } else if row.title.is_empty() {
                 "未命名会话"
             } else {
                 &row.title
@@ -1539,7 +1603,13 @@ fn local_rows(c: &mut Canvas, Rect(x, y, w, _): Rect, i: usize, v: &View) -> f32
             state + 16.,
             top + 16.,
             reason - state - 27.,
-            v.display_stage(row).label(),
+            match v.display_stage(row) {
+                Stage::Queued => "排队中",
+                Stage::Running => "执行中",
+                Stage::Waiting => "等待交互",
+                Stage::Unknown => "待核对",
+                s => s.label(),
+            },
             13,
             ink,
             true,
@@ -1554,11 +1624,56 @@ fn local_rows(c: &mut Canvas, Rect(x, y, w, _): Rect, i: usize, v: &View) -> f32
             false,
         );
         c.button(
-            Rect(x + w - 144., top + 12., 72., 34.),
-            "查看",
-            ("progress", i),
+            Rect(x + w - 144., top + 12., 110., 34.),
+            if v.display_stage(row) == Stage::Unknown {
+                "核对原会话"
+            } else {
+                "查看"
+            },
+            (
+                if v.display_stage(row) == Stage::Unknown {
+                    "liveCheck"
+                } else {
+                    "progress"
+                },
+                if v.display_stage(row) == Stage::Unknown {
+                    row.number * 100 + i
+                } else {
+                    i
+                },
+            ),
             4,
         );
     }
     y + h
+}
+
+fn batch_toolbar(c: &mut Canvas, end: f32, y: f32, i: usize, v: &View) {
+    if v.active && !v.cancel {
+        if v.dispatching && v.progress().queued > 0 {
+            c.button(
+                Rect(end - 433., y, 99., 34.),
+                if v.paused {
+                    "继续派发"
+                } else {
+                    "暂停派发"
+                },
+                ("livePause", i),
+                0,
+            );
+        }
+        c.button(
+            Rect(end - 325., y, 92., 34.),
+            "停止本批",
+            ("liveStop", i),
+            2,
+        );
+    }
+    c.button(Rect(end - 226., y, 98., 34.), "本批日志", ("liveLog", i), 0);
+    c.button(
+        Rect(end - 120., y, 108., 34.),
+        "查看进度",
+        ("progress", i),
+        4,
+    );
 }

@@ -25,6 +25,7 @@ pub enum Page {
     UnitFolder,
     UnitClient,
     UnitRate,
+    LiveLog,
 }
 
 #[derive(Default)]
@@ -43,6 +44,7 @@ pub struct Inspector {
     pub page: Page,
     pub previous: Vec<Page>,
     pub notice: Notice,
+    pub review: Option<super::live_controls::Review>,
     pub unit: super::unit_editor::Draft,
     pub ids: Vec<(String, Workspace)>,
     pub contact: Contact,
@@ -407,6 +409,44 @@ impl App {
             (UnitEdit | UnitAccount | UnitNetwork | UnitFolder | UnitClient | UnitRate, _) => {
                 return self.unit_control(key, k)
             }
+            (LiveLog, "sheetPage") => d.start = k,
+            (LiveLog, "projectFilter" | "pendingFilter") => {
+                let panel = d.review.as_mut().context("批次已变化")?;
+                if key == "projectFilter" {
+                    let max = panel
+                        .live
+                        .lock()
+                        .unwrap()
+                        .rows
+                        .iter()
+                        .map(|r| r.project_no)
+                        .max()
+                        .unwrap_or_default();
+                    panel.project = if panel.project >= max {
+                        0
+                    } else {
+                        panel.project + 1
+                    };
+                } else {
+                    panel.pending = !panel.pending;
+                }
+                d.start = 0;
+            }
+            (LiveLog, "liveCheck" | "liveExport" | "allHistory") => {
+                let id = &d.review.as_ref().context("请重新打开")?.unit;
+                let i = self
+                    .data
+                    .units
+                    .iter()
+                    .position(|u| &u.profile.id == id)
+                    .context("实例已变化")?;
+                self.dismiss();
+                if key == "allHistory" {
+                    return self.load_logs();
+                }
+                return self.open_batch_control(key, i, k);
+            }
+            (Notice, "noticeOK") if d.review.is_some() => return self.confirm_batch_control(),
             (Notice, "noticeOK") if d.notice.action.0 == "applyArchive" => {
                 let i = d.unit.index(&self.data).context("实例已变化")?;
                 self.submit(("removeUnit", i), vec![])?;

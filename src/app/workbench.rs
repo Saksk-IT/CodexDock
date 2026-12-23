@@ -155,6 +155,7 @@ pub struct Workbench {
     pub tab: usize,
     pub rail_start: usize,
     pub pins: HashSet<String>,
+    pub ended: HashMap<String, launch::batch::Live>,
     pub tour: Option<usize>,
     before_tour: Option<bool>,
     pub settings_tab: usize,

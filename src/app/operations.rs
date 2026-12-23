@@ -916,6 +916,7 @@ impl App {
             previous_client = u.profile.last_pid.unwrap_or_default()
         );
         self.progress.remove(&u.profile.id);
+        self.ui.ended.remove(&u.profile.id);
         self.operations.insert(
             u.profile.id.clone(),
             Operation {
@@ -1286,6 +1287,11 @@ impl App {
                     self.progress.remove(id);
                     if let Some(live) = &op.live {
                         let mut v = live.lock().unwrap();
+                        if v.cancel && v.batch != 0 {
+                            self.ui.ended.insert(id.clone(), live.clone());
+                        } else {
+                            self.ui.ended.remove(id);
+                        }
                         v.active = false;
                         v.done = true;
                         v.countdown = 0;
@@ -1487,5 +1493,68 @@ mod tests {
                 step == 2 && err.is::<crate::proxy::ConnectionFailure>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn sample_batch(&mut self, i: usize) -> batch::Live {
+        use batch::{Row, Stage::*};
+        let live = batch::live();
+        let mut v = live.lock().unwrap();
+        v.batch = 24;
+        v.dispatching = true;
+        v.active = true;
+        for (n, (project, title, stage)) in [
+            ("web-client", "修复购物车数量更新", Running),
+            ("web-client", "补充下单流程测试", Queued),
+            ("order-service", "检查接口兼容性", Waiting),
+            ("order-service", "核对退款逻辑", Done),
+            ("daily-report", "修正日报汇总", Unknown),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut r = Row::default();
+            r.id = uuid::Uuid::new_v4();
+            r.number = n + 1;
+            r.project_no = n / 2 + 1;
+            r.dir = PathBuf::from(project);
+            r.title = title.into();
+            r.stage = stage;
+            if stage == Queued {
+                v.waits.insert(r.id, batch::QueueWait::SameDirectory(1));
+            }
+            v.rows.push(r);
+        }
+        let summary = super::live_controls::snapshot(&v);
+        assert!(
+            summary.contains("项目 03")
+                && !summary.contains("修正日报")
+                && !summary.contains("daily-report")
+        );
+        let progress = v.progress();
+        drop(v);
+        self.operations.insert(
+            self.data.units[i].profile.id.clone(),
+            Operation {
+                title: "自动恢复会话",
+                target: None,
+                release: false,
+                force: false,
+                binding_retries: 0,
+                retry_after: None,
+                previous: None,
+                restore: None,
+                automatic: None,
+                session: None,
+                plan: None,
+                live: Some(live.clone()),
+                run: false,
+                requested_close: false,
+                phase: Phase::Dispatch(channel().1, progress),
+            },
+        );
+        live
     }
 }

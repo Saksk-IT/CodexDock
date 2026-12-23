@@ -1205,7 +1205,7 @@ pub(super) fn detail(
                 automation::local(c, m, y, i, ops, tasks)
             })
         }
-        2 => return automation::local_progress(c, m, Rect(x, y, w, 0.), i, ops, tasks),
+        2 => return automation::local_progress(c, m, Rect(x, y, w, 0.), i, ops, tasks, ui),
         3 => return proxy(c, m, ui, y, i, network),
         _ => {}
     }
