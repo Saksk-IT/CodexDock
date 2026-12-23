@@ -451,6 +451,173 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
     }
 }
 
+fn unit_picker(
+    c: &mut Canvas,
+    m: &Model,
+    i: usize,
+    ui: &ProxyPanel,
+    picked: Option<usize>,
+    offset: &mut f32,
+) -> f32 {
+    let u = &m.units[i];
+    let running = u.profile.last_pid.is_some();
+    let r = inspector::head(c, 600., 574., &format!("设置实例代理 · {}", u.profile.name));
+    let (l, y) = (r.0 + 28., r.1);
+    workspace::number(c, Rect(l, y + 94., 29., 29.), u.number);
+    c.t(l + 41., y + 94., 355., &u.profile.name, 15, INK, true);
+    c.badge(
+        Rect(l + 480., y + 97., 62., 23.),
+        if running { "运行中" } else { "已停止" },
+        if running { GREEN } else { SUB },
+        if running { 0xe5f6ef } else { BG },
+    );
+    c.t(l, y + 145., 110., "当前网络", 14, SUB, false);
+    c.t(
+        l + 111.,
+        y + 145.,
+        427.,
+        u.proxy.map_or("默认网络", |id| m.proxy_name(id)),
+        14,
+        INK,
+        true,
+    );
+    c.fill(Rect(l, y + 187., 544., 1.), LINE, 0.);
+    c.t(
+        l,
+        y + 207.,
+        237.,
+        if running {
+            "下次启动时使用"
+        } else {
+            "选择实例网络"
+        },
+        15,
+        INK,
+        true,
+    );
+    if ui.node_filter.is_empty() {
+        c.tile(
+            Rect(l + 460., y + 202., 32., 32.),
+            "search",
+            ("proxyFind", 0),
+            false,
+        );
+    } else {
+        c.button(
+            Rect(l + 329., y + 202., 159., 32.),
+            "清除筛选",
+            ("proxyShowAll", 0),
+            0,
+        );
+    }
+    c.tile(
+        Rect(l + 508., y + 202., 32., 32.),
+        "folder",
+        ("proxyFile", 0),
+        false,
+    );
+    let rows = std::iter::once(None)
+        .chain(
+            m.proxies
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| {
+                    ui.node_filter.is_empty() || node.name.to_lowercase().contains(&ui.node_filter)
+                })
+                .map(|(k, _)| Some(k)),
+        )
+        .collect::<Vec<_>>();
+    let limit = (rows.len() as f32 * 47. - 188.).max(0.);
+    *offset = offset.clamp(0., limit);
+    let top = y + 242.;
+    c.clip(Rect(l - 1., top, 546., 188.));
+    for (idx, &k) in rows.iter().enumerate() {
+        let yy = top + idx as f32 * 47. - *offset;
+        let a = yy.max(top);
+        let b = (yy + 47.).min(top + 188.);
+        if a >= b {
+            continue;
+        }
+        let row = Rect(l, yy + 1., 544., 44.);
+        let on = picked == k;
+        if on || c.over(row) {
+            c.fill(row, if on { LIGHT } else { BG }, 8.);
+            if on {
+                c.outline(row, 0xb5c8ff, 8.);
+            }
+        }
+        choice_dot(c, l + 20., yy + 23., on);
+        c.t(
+            l + 39.,
+            yy + 10.,
+            356.,
+            k.map_or("默认网络", |j| m.proxies[j].name.as_str()),
+            14,
+            INK,
+            on,
+        );
+        c.right(
+            l + 406.,
+            yy + 10.,
+            120.,
+            &k.map_or_else(|| "自动选路".into(), |j| m.proxies[j].kind.to_uppercase()),
+            13,
+            SUB,
+            false,
+        );
+        c.hit(
+            Rect(l, a, 544., b - a),
+            k.map_or(("proxyDefault", 0), |j| ("proxyPick", j)),
+        );
+    }
+    c.pop();
+    if limit > 0. {
+        let h = (188. * 188. / (limit + 188.)).max(20.);
+        c.fill(
+            Rect(l + 549., top + *offset / limit * (188. - h), 4., h),
+            LINE,
+            2.,
+        );
+    }
+    let note = if u.pending_proxy.is_some() {
+        format!(
+            "已预设 {}，当前连接保持不变。",
+            u.launch_proxy().map_or("默认网络", |id| m.proxy_name(id))
+        )
+    } else if running {
+        format!("只更改「{}」的网络。当前连接保持不变。", u.profile.name)
+    } else {
+        "仅适用于遵循代理设置的程序，指定节点不可用时不自动直连。".into()
+    };
+    c.fill(Rect(l, y + 441., 544., 46.), BG, 8.);
+    c.glyph("info", l + 13., y + 456., 16., SUB);
+    c.t(l + 40., y + 451., 495., &note, 13, SUB, false);
+    if u.pending_proxy.is_some() {
+        c.button(
+            Rect(l, y + 522., 104., 36.),
+            "撤销预设",
+            ("proxyRevert", 0),
+            0,
+        );
+    }
+    inspector::footer(
+        c,
+        r,
+        "取消",
+        if running {
+            "下次启动使用"
+        } else {
+            "保存设置"
+        },
+        if picked.is_some() {
+            ("proxySave", 0)
+        } else {
+            ("proxyClear", 0)
+        },
+        false,
+    );
+    limit
+}
 pub(super) fn picker(
     c: &mut Canvas,
     m: &Model,
@@ -459,6 +626,11 @@ pub(super) fn picker(
     picked: Option<usize>,
     offset: &mut f32,
 ) -> f32 {
+    if let Target::Unit(i) = target {
+        if c.height >= 598. {
+            return unit_picker(c, m, i, ui, picked, offset);
+        }
+    }
     let h = (c.height - 40.).min(568.);
     let title = match target {
         Target::Unit(i) => format!(

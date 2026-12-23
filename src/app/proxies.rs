@@ -116,7 +116,12 @@ impl App {
         self.proxy_ui.node_filter.clear();
         let id = self.proxy_ui.selection(&self.data, target);
         self.picked = self.data.proxies.iter().position(|r| Some(r.id) == id);
-        self.sheet = self.picked.unwrap_or_default().saturating_sub(2) as f32 * 41.;
+        self.sheet = self.picked.unwrap_or_default().saturating_sub(2) as f32
+            * if matches!(target, Target::Unit(_)) {
+                47.
+            } else {
+                41.
+            };
     }
 
     pub(super) fn proxy_action(&mut self, target: Target, key: &str, k: usize) -> Result<()> {
@@ -138,6 +143,7 @@ impl App {
                 self.sheet = 0.;
                 self.picked = None;
             }
+            "proxyDefault" if matches!(target, Target::Unit(_)) => self.picked = None,
             "proxyPick" => {
                 ensure!(k < self.data.proxies.len(), "请选择代理节点");
                 self.picked = Some(k);

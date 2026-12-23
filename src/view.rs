@@ -332,15 +332,22 @@ fn box_head(c: &mut Canvas, w: f32, h: f32, title: &str) -> (f32, f32) {
     c.line(x + 1., y + 65., x + w - 1., y + 65., LINE, 1.);
     (x, y)
 }
+fn choice_dot(c: &Canvas, x: f32, y: f32, on: bool) {
+    c.dot(x, y, 7.5, if on { BLUE } else { 0x9eabc4 });
+    c.dot(x, y, if on { 3. } else { 6. }, PAPER);
+}
 fn switcher(
     c: &mut Canvas,
     m: &Model,
-    i: usize,
+    picker: Popup,
     offset: f32,
     selected: Option<usize>,
     operations: &std::collections::HashMap<String, Operation>,
     tasks: &Tasks,
 ) -> f32 {
+    let (Popup::Pick(i) | Popup::PickDetails(i)) = picker else {
+        unreachable!()
+    };
     let reserved = |k: usize| operations.values().any(|op| op.reserves(&m.accounts[k].id));
     let current = m.account(i);
     let owner = m.identity_owners();
@@ -377,6 +384,187 @@ fn switcher(
         .map(|_| available[0]);
     // Until the user clicks a row, the recommended account is preselected.
     let selected = selected.or(recommended);
+    if matches!(picker, Popup::Pick(_)) && c.height >= 610. {
+        let h = (c.height - 24.).min(640.);
+        let r = inspector::head(c, 750., h, "切换账号");
+        let (l, y) = (r.0 + 26., r.1);
+        let u = &m.units[i];
+        workspace::number(c, Rect(l, y + 92., 29., 29.), u.number);
+        c.t(l + 39., y + 92., 112., &u.profile.name, 14, INK, true);
+        c.t(
+            l + 155.,
+            y + 92.,
+            350.,
+            &current
+                .map(|j| m.account_label(j))
+                .unwrap_or_else(|| "未绑定".into()),
+            14,
+            SUB,
+            false,
+        );
+        let (pct, _, _) = quota(current.map(|j| &m.accounts[j]), false);
+        c.badge(
+            Rect(l + 560., y + 94., 138., 25.),
+            &format!("5 小时剩余 {pct}"),
+            BLUE,
+            LIGHT,
+        );
+        c.fill(Rect(r.0 + 1., y + 144., 748., 1.), LINE, 0.);
+        c.t(l, y + 160., 78., "备用账号", 16, INK, true);
+        c.t(
+            l + 80.,
+            y + 161.,
+            150.,
+            &format!("{} 个", available.len()),
+            13,
+            SUB,
+            false,
+        );
+        c.tile(
+            Rect(l + 436., y + 157., 34., 34.),
+            "refresh",
+            ("pickRefresh", 0),
+            false,
+        );
+        c.button(
+            Rect(l + 482., y + 155., 216., 36.),
+            "推荐顺序  ·  查看详细额度",
+            ("pickDetails", 0),
+            0,
+        );
+        for (x, t) in [
+            (34., "账号"),
+            (305., "5 小时剩余"),
+            (436., "本周剩余"),
+            (568., "可用状态"),
+        ] {
+            c.t(l + x, y + 207., 118., t, 13, SUB, true);
+        }
+        let top = y + 238.;
+        let height = h - 409.;
+        let step = (height / available.len().clamp(4, 6) as f32).min(57.);
+        let content = available.len() as f32 * step;
+        let max = (content - height).max(0.);
+        let offset = offset.clamp(0., max);
+        let area = Rect(l - 2., top, 702., height);
+        if available.is_empty() {
+            c.center(
+                area,
+                "暂无可切换的账号，可在详细列表查看占用原因",
+                14,
+                SUB,
+                false,
+            );
+        }
+        c.clip(area);
+        for (n, (&k, &f)) in available.iter().zip(&fits).enumerate() {
+            let yy = top + n as f32 * step - offset;
+            let start = yy.max(top);
+            let end = (yy + step).min(top + height);
+            if end <= start {
+                continue;
+            }
+            let row = Rect(l, yy + 1., 698., step - 3.);
+            let on = Some(k) == selected;
+            let mid = yy + step / 2.;
+            if on || c.over(row) {
+                c.fill(row, if on { LIGHT } else { BG }, 8.);
+                if on {
+                    c.outline(row, 0xb5c8ff, 8.);
+                }
+            } else {
+                c.fill(Rect(l + 10., yy + step - 1., 677., 1.), LINE, 0.);
+            }
+            choice_dot(c, l + 18., mid, on);
+            c.hit(Rect(l, start, 698., end - start), ("candidate", k));
+            let a = &m.accounts[k];
+            c.t(l + 35., mid - 14., 263., &m.account_label(k), 14, INK, on);
+            for (x, week) in [(305., false), (436., true)] {
+                let (s, _, v) = quota(Some(a), week);
+                c.t(l + x, mid - 14., 52., &s, 14, INK, true);
+                c.fill(Rect(l + x + 47., mid - 2., 60., 4.), LINE, 2.);
+                if let Some(q) = v.filter(|v| *v > 0) {
+                    c.fill(
+                        Rect(l + x + 47., mid - 2., 0.6 * q.min(100) as f32, 4.),
+                        if week { 0x6547de } else { 0x00877e },
+                        2.,
+                    );
+                }
+            }
+            let (text, fg, bg) = match f {
+                Fit::Ready if recommended == Some(k) => ("推荐", GREEN, 0xe5f6ef),
+                Fit::Ready => ("可用", SUB, BG),
+                Fit::Verify => ("切换时验证", AMBER, 0xfff3e6),
+                Fit::Manual => manual_reason(a, rule),
+                Fit::LowQuality => ("降智 · 仅手动", AMBER, 0xfff3e6),
+                Fit::Spent => ("额度已用完", RED, 0xffeeee),
+            };
+            c.badge(
+                Rect(
+                    l + 568.,
+                    mid - 11.,
+                    (22. + 12. * text.chars().count() as f32).min(127.),
+                    22.,
+                ),
+                text,
+                fg,
+                bg,
+            );
+        }
+        c.pop();
+        if max > 0. {
+            let thumb = (height * height / content).max(18.);
+            c.fill(
+                Rect(l + 704., top + (height - thumb) * offset / max, 4., thumb),
+                LINE,
+                2.,
+            );
+        }
+        c.t(
+            l,
+            y + h - 157.,
+            690.,
+            if u.profile.last_pid.is_some() {
+                "请先保存工作。切换会关闭当前窗口并重新启动，继续保留本地会话。"
+            } else {
+                "切换前会重新核对账号身份和可用额度，保留本地会话。"
+            },
+            14,
+            INK,
+            false,
+        );
+        c.t(
+            l,
+            y + h - 126.,
+            690.,
+            &format!(
+                "另有 {} 个账号不可选。核验未通过时不更改原绑定。",
+                unavailable.len()
+            ),
+            13,
+            AMBER,
+            false,
+        );
+        if available.is_empty() {
+            inspector::footer(c, r, "取消", "添加账号", ("add", 0), false);
+        } else if let Some(k) = selected.filter(|k| available.contains(k)) {
+            inspector::footer(
+                c,
+                r,
+                "取消",
+                if u.profile.last_pid.is_some() {
+                    "切换并重启"
+                } else {
+                    "确认选择"
+                },
+                ("choose", i * 100000 + k),
+                false,
+            );
+        } else {
+            inspector::footer(c, r, "", "取消", ("back", 0), false);
+        }
+        return max;
+    }
     let spent = fits.iter().filter(|&&f| f == Fit::Spent).count();
     let usable = fits.iter().filter(|&&f| f == Fit::Ready).count();
     // Exhausted accounts sit under their own heading at the end of the list.
@@ -1414,11 +1602,11 @@ impl App {
                         ],
                     )
                 }
-                Popup::Pick(i) => {
+                picker @ (Popup::Pick(_) | Popup::PickDetails(_)) => {
                     self.sheet_end = switcher(
                         c,
                         m,
-                        i,
+                        picker,
                         self.sheet,
                         self.picked,
                         &self.operations,

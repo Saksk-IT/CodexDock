@@ -1002,7 +1002,7 @@ impl App {
             }
             // Keep the instance stable during manual selection or inspection.
             // An unrelated task list or another instance's menu can stay open.
-            if matches!(self.popup, Some(Popup::Options(j) | Popup::Pick(j)
+            if matches!(self.popup, Some(Popup::Options(j) | Popup::Pick(j) | Popup::PickDetails(j)
                 | Popup::Recover(j) | Popup::CheckSession(j) | Popup::Proxy(Target::Unit(j))) if j == i)
                 || self.popup == Some(Popup::BatchSettings)
                 || self.popup == Some(Popup::Batch(i)) && self.batch_view.lock().unwrap().batch == 0

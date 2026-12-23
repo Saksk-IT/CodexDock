@@ -294,7 +294,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         click_task(a, ("reviseTask", 0));
         click_task(a, ("composeMode", 1));
         assert_eq!(a.ui.composer.as_ref().unwrap().selected.len(), 3);
-        shot(a, "compose-pelican");
+        shot(a, "pelican");
         let old = a.data.accounts[3..5].to_vec();
         for acct in &mut a.data.accounts[3..5] {
             acct.quota=Some(quota_from_protocol(&json!({"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":now()-60},"secondary":{"usedPercent":34,"windowDurationMins":10080,"resetsAt":now()+195000}})).unwrap());
@@ -665,11 +665,18 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.complete_fixture_refresh(i, false);
             shot(a, &format!("unit{i}_refresh"));
             a.dismiss();
-            a.popup = Some(Popup::AccountUsage(i, i));
+            a.draw_theme(false).unwrap();
+            a.click_visible(("usageDetail", i));
+            assert!(a.popup == Some(Popup::AccountUsage(i, i)));
             shot(a, &format!("unit{i}_usage"));
             a.dismiss();
-            a.popup = Some(Popup::Pick(i));
+            a.act(("pick", i));
             shot(a, &format!("unit{i}_switch"));
+            a.click_visible(("pickDetails", 0));
+            assert!(a.popup == Some(Popup::PickDetails(i)));
+            a.draw_theme(false).unwrap();
+            a.dismiss();
+            a.act(("pick", i));
             for j in 3..7 {
                 a.picked = Some(j);
                 shot(a, &format!("unit{i}_switch{j}"));
@@ -726,7 +733,12 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.act(("proxy", i));
             shot(a, &format!("unit{i}_pick"));
             for j in 0usize..4 {
-                a.picked = j.checked_sub(1);
+                a.draw_theme(false).unwrap();
+                a.click_visible(
+                    j.checked_sub(1)
+                        .map_or(("proxyDefault", 0), |n| ("proxyPick", n)),
+                );
+                assert_eq!(a.picked, j.checked_sub(1));
                 shot(a, &format!("unit{i}_pick{j}"));
             }
             a.dismiss();

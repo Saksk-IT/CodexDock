@@ -114,6 +114,7 @@ pub enum Popup {
     CheckSession(usize),
     RecoveryLog,
     Pick(usize),
+    PickDetails(usize),
     More(usize),
     Tasks(Kind),
     TestHistory,
@@ -1580,6 +1581,11 @@ impl App {
             } else {
                 Ok(())
             };
+        }
+        if let ("pickDetails", Some(Popup::Pick(i))) = (key, self.popup) {
+            self.sheet = 0.;
+            self.popup = Some(Popup::PickDetails(i));
+            return Ok(());
         }
         if key == "candidate" {
             self.picked = Some(k);
