@@ -106,6 +106,11 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
     a.ui.collapsed = false;
     a.page = 0;
     a.scope = None;
+    if suffix.is_empty() {
+        let model = std::mem::replace(&mut a.data, crate::view::workspace::tutorial_sample(0));
+        shot(a, "first");
+        a.data = model;
+    }
     a.ui.list = false;
     a.week = false;
     a.ui.tab = 0;
@@ -153,6 +158,19 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.selected.clear();
     }
     a.cards_view = false;
+    if suffix.is_empty() {
+        a.page = TASKS;
+        a.act(("expandTask", 0));
+        assert!(a.ui.expanded_test.is_some());
+        a.draw().unwrap();
+        a.click_visible(("batchRecord", 0));
+        shot(a, "compare");
+        assert_eq!(a.previews.comparison, Some(0));
+        a.click_visible(("compareResults", 2));
+        shot(a, "compare-page2");
+        a.click_visible(("back", 0));
+        assert!(a.test_batches.is_empty());
+    }
     for folded in [false, true] {
         a.ui.collapsed = folded;
         let rail = if folded { "rail_" } else { "" };

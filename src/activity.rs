@@ -470,6 +470,208 @@ pub(super) fn result_flag(
     }
 }
 
+fn comparison(
+    c: &mut Canvas,
+    m: &Model,
+    batch: &TestBatch,
+    views: &crate::preview::Previews,
+    first: usize,
+    notice: &str,
+) {
+    let h = 676f32.min(c.height - 32.);
+    let x = (WIDTH - 996.) / 2.;
+    let y = (c.height - h) / 2.;
+    let n = batch.rows.len();
+    c.panel(Rect(x, y, 996., h));
+    c.heading(Rect(x + 26., y + 17., 320., 34.), "汇总查看", 20, INK);
+    c.tile(
+        Rect(x + 945., y + 17., 32., 32.),
+        "close",
+        ("back", 0),
+        false,
+    );
+    c.fill(Rect(x, y + 68., 996., 1.), LINE, 0.);
+    let settings = batch
+        .settings
+        .as_ref()
+        .map(|s| s.summary())
+        .unwrap_or_else(|| "未记录模型设置".into());
+    c.t(x + 30., y + 86., 98., &batch.label, 14, INK, true);
+    c.t(
+        x + 133.,
+        y + 86.,
+        580.,
+        &format!("{}   ·   {settings}", test_time(batch.started)),
+        13,
+        SUB,
+        false,
+    );
+    c.badge(
+        Rect(x + 867., y + 87., 99., 26.),
+        &format!("已回复 {} / {n}", batch.summary().replies),
+        BLUE,
+        LIGHT,
+    );
+    let prompt = Rect(x + 30., y + 120., 830., 34.);
+    c.t(
+        prompt.0,
+        prompt.1 + 4.,
+        prompt.2,
+        &history_line(&batch.prompt),
+        13,
+        INK,
+        false,
+    );
+    if !batch.prompt.is_empty() {
+        c.hit(prompt, ("readResult", 0));
+        c.button(
+            Rect(x + 862., prompt.1, 108., 33.),
+            "复制提示词",
+            ("copyResult", 0),
+            4,
+        );
+    }
+    let ch = h - 293.;
+    for (j, row) in batch.rows.iter().enumerate().skip(first).take(2) {
+        let k = j + 1;
+        let l = x + 28. + (j - first) as f32 * 481.;
+        let t = y + 167.;
+        let b = t + ch;
+        let card = Rect(l, t, 459., ch);
+        c.outline(card, LINE, 12.);
+        let index = batch.account_index(m, k);
+        let unit = index.and_then(|v| m.owner(v)).map(|i| &m.units[i]);
+        if let Some(u) = unit {
+            workspace::number(c, Rect(l + 16., t + 16., 24., 24.), u.number);
+        } else {
+            c.glyph("user", l + 19., t + 19., 18., SUB);
+        }
+        c.t(l + 50., t + 15., 311., &row.account, 14, INK, true);
+        let (state, ink) = match row.outcome {
+            Some(Ok(_)) => ("已回复", GREEN),
+            Some(Err(_)) => ("失败", RED),
+            None => ("等待回复", BLUE),
+        };
+        c.right(l + 356., t + 15., 86., state, 12, ink, false);
+        let content = Rect(l + 16., t + 53., 426., ch - 181.);
+        c.fill(content, 0xf6f8fb, 9.);
+        if views.place_pair(k, content, c) {
+            c.center(content, "正在载入绘图…", 13, SUB, false);
+        } else if row.outcome.is_none() {
+            c.center(content, "正在等待回复", 14, SUB, false);
+        } else {
+            c.wrap(
+                Rect(
+                    content.0 + 14.,
+                    content.1 + 12.,
+                    content.2 - 28.,
+                    content.3 - 24.,
+                ),
+                row.text(),
+                14,
+                if state == "失败" { RED } else { INK },
+            );
+        }
+        if row.outcome.is_some() {
+            c.button(
+                Rect(l + 14., b - 121., 111., 33.),
+                if state == "失败" {
+                    "查看原因"
+                } else {
+                    "查看原文"
+                },
+                ("readResult", k),
+                4,
+            );
+            c.button(
+                Rect(l + 335., b - 121., 106., 33.),
+                "复制回复",
+                ("copyResult", k),
+                4,
+            );
+        } else {
+            c.t(
+                l + 16.,
+                b - 117.,
+                390.,
+                "收到回复后自动更新本批次",
+                13,
+                SUB,
+                false,
+            );
+        }
+        c.fill(Rect(l + 16., b - 80., 426., 1.), LINE, 0.);
+        c.t(l + 16., b - 66., 119., "账号标记", 13, INK, false);
+        if let Some(idx) = index {
+            let user = &m.accounts[idx];
+            let last = user
+                .low_quality_at
+                .map(|v| format!("上次标记  {}", test_time(v)))
+                .unwrap_or_else(|| {
+                    if user.low_quality() {
+                        "标记时间未知".to_owned()
+                    } else {
+                        "当前未标记降智".to_owned()
+                    }
+                });
+            c.t(l + 16., b - 37., 308., &last, 12, SUB, false);
+            result_flag(c, m, batch, k, Rect(l + 292., b - 69., 149., 32.), card);
+        } else {
+            c.t(l + 124., b - 66., 290., "账号已移除", 13, SUB, false);
+        }
+    }
+    let foot = y + h - 68.;
+    c.fill(Rect(x, foot, 996., 1.), LINE, 0.);
+    c.t(
+        x + 28.,
+        foot - 39.,
+        900.,
+        if !notice.is_empty() {
+            notice
+        } else if batch.summary().active() {
+            "正在等待其余账号回复，收到后加入本批次。"
+        } else {
+            "回复仅保留在本机。点击提示词可查看完整内容。"
+        },
+        13,
+        SUB,
+        false,
+    );
+    c.button(
+        Rect(x + 28., foot + 16., 105., 36.),
+        "全部结果",
+        ("resultList", 0),
+        0,
+    );
+    if n > 2 {
+        if first > 0 {
+            c.button(
+                Rect(x + 306., foot + 16., 90., 36.),
+                "上一页",
+                ("compareResults", first.saturating_sub(2)),
+                0,
+            );
+        }
+        c.center(
+            Rect(x + 399., foot + 16., 130., 36.),
+            &format!("{} / {}", first / 2 + 1, n.div_ceil(2)),
+            13,
+            SUB,
+            true,
+        );
+        if first + 2 < n {
+            c.button(
+                Rect(x + 532., foot + 16., 90., 36.),
+                "下一页",
+                ("compareResults", first + 2),
+                0,
+            );
+        }
+    }
+    c.button(Rect(x + 796., foot + 16., 76., 36.), "返回", ("back", 0), 0);
+    c.button(Rect(x + 882., foot + 16., 90., 36.), "完成", ("back", 0), 1);
+}
+
 pub(super) fn test_results(
     c: &mut Canvas,
     m: &Model,
@@ -479,6 +681,11 @@ pub(super) fn test_results(
     notice: &str,
     from_history: bool,
 ) -> f32 {
+    if let Some(first) = pages.comparison {
+        *offset = 0.;
+        comparison(c, m, batch, pages, first, notice);
+        return 0.;
+    }
     let n = batch.rows.len();
     let prompt = preview(c, &batch.prompt, 2);
     let ph = prompt.height;
@@ -525,6 +732,14 @@ pub(super) fn test_results(
         false,
     );
 
+    if n > 1 {
+        c.button(
+            Rect(right - 146., y + 20., 105., 34.),
+            "汇总查看",
+            ("compareResults", 0),
+            3,
+        );
+    }
     let py = y + 76.;
     let prompt_box = Rect(left, py, inner, ph);
     c.fill(prompt_box, LIGHT, 10.);

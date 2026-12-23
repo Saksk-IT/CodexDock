@@ -1039,6 +1039,14 @@ impl App {
         }
         if page == workbench::TASKS {
             self.load_records();
+            if self.ui.expanded_test.is_none() {
+                self.ui.expanded_test = self
+                    .ui
+                    .tests
+                    .first()
+                    .filter(|b| b.total > 1)
+                    .and_then(|s| self.db.load_test(s).ok());
+            }
         }
         self.scroll = 0.;
         self.filter = LibraryFilter::default();
@@ -1103,7 +1111,14 @@ impl App {
                 }
                 Some(Popup::TestResults(i)) => {
                     self.previews = Default::default();
-                    self.test_batches.remove(i);
+                    // An open comparison can include pending tickets. Keep them
+                    // attached to their original accounts until completion.
+                    if !self.test_batches[i].summary().active() {
+                        self.test_batches.remove(i);
+                        if self.page == workbench::TASKS {
+                            self.load_records();
+                        }
+                    }
                     if let Some(history) = &self.test_history {
                         self.popup = Some(Popup::TestHistory);
                         self.sheet = history.offset;
@@ -1448,7 +1463,7 @@ impl App {
             "newTask" => self.popup = Some(Popup::NewTask),
             "rail"|"railStart"|"overviewList"|"overviewFilter"|"searchUnits"|"clearSearch"|"taskFilter"|"searchTasks"|
             "detail"|"detailTab"|"detailRecent"|"detailProxy"|"unitMenu"|"readSessions"|"viewThread"|"record"|
-            "batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
+            "expandTask"|"batchChild"|"batchRecord"|"finishedRecord"|"unitFolders"|"unitClient"|"unitCli"|"tour" =>return self.workbench_action(key,k),
             "showAuth" => {
                 let ids = self.tasks.list(Kind::Login).map(|(id, _)| id).collect::<Vec<_>>();
                 match ids.as_slice() {

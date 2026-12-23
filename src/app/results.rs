@@ -134,6 +134,16 @@ impl App {
             }
             Err(err) => self.toast(format!("测试记录保存失败 · {err}")),
         }
+        if self.popup == Some(Popup::TestResults(i)) {
+            if let Some(start) = self
+                .previews
+                .comparison
+                .filter(|s| (*s..*s + 2).contains(&k))
+            {
+                self.previews
+                    .compare(&self.test_batches[i], start, self.hwnd, &self.root);
+            }
+        }
     }
 
     pub(super) fn show_test_results(&mut self) -> bool {
@@ -176,6 +186,13 @@ impl App {
     }
 
     pub(super) fn result_action(&mut self, i: usize, key: &str, k: usize) -> Result<()> {
+        if key == "compareResults" {
+            let batch = &self.test_batches[i];
+            ensure!(k < batch.rows.len(), "批次账号已变化");
+            self.previews.compare(batch, k, self.hwnd, &self.root);
+            self.sheet = 0.;
+            return Ok(());
+        }
         if key == "previewResult" {
             self.select_preview(k);
             return Ok(());

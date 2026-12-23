@@ -17,6 +17,9 @@ pub struct Previews {
     pages: Vec<(usize, String)>,
     current: Option<usize>,
     renderer: Option<Renderer>,
+    // In the comparison sheet at most two isolated documents are live.
+    pair: Vec<(usize, Renderer)>,
+    pub comparison: Option<usize>,
 }
 
 impl Previews {
@@ -81,9 +84,40 @@ impl Previews {
     pub fn list(&mut self) {
         self.current = None;
         self.renderer = None;
+        self.comparison = None;
+        self.pair.clear();
+    }
+
+    pub fn compare(&mut self, batch: &TestBatch, first: usize, owner: HWND, root: &Path) {
+        self.list();
+        self.comparison = Some(first);
+        for (i, row) in batch.rows.iter().enumerate().skip(first).take(2) {
+            if let Some(Ok(reply)) = &row.outcome {
+                if let Some(source) = extract(reply) {
+                    if let Ok(view) = Renderer::start(owner, root) {
+                        if view.load(source).is_ok() {
+                            self.pair.push((i + 1, view));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn place_pair(&self, k: usize, rect: Rect, c: &Canvas) -> bool {
+        if let Some((_, view)) = self.pair.iter().find(|(id, _)| *id == k) {
+            view.place(Some(rect), c);
+            return true;
+        }
+        false
     }
 
     pub fn place(&self, rect: Option<Rect>, canvas: &Canvas) {
+        if rect.is_none() {
+            for (_, view) in &self.pair {
+                view.place(None, canvas);
+            }
+        }
         if let Some(view) = &self.renderer {
             view.place(rect, canvas);
         }
@@ -91,5 +125,6 @@ impl Previews {
 
     pub fn failed(&self) -> bool {
         self.renderer.as_ref().is_some_and(Renderer::failed)
+            || self.pair.iter().any(|(_, view)| view.failed())
     }
 }

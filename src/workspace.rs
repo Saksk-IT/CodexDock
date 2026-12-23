@@ -193,8 +193,13 @@ pub(super) fn chrome(
     if c.over(toggle) {
         c.fill(toggle, LINE, 6.);
     }
-    c.outline(Rect(toggle.0 + 9., 14., 14., 14.), SUB, 2.);
-    c.fill(Rect(toggle.0 + 13., 14., 1., 14.), SUB, 0.);
+    c.glyph(
+        if folded { "panelOut" } else { "panelIn" },
+        toggle.0 + 6.5,
+        11.5,
+        19.,
+        SUB,
+    );
     c.logo(Rect(mid - 15., 54., 30., 30.));
     if !folded {
         c.t(left + 60., 56., 145., "CodexDock", 19, INK, true);
@@ -219,9 +224,9 @@ pub(super) fn chrome(
     for (i, key, glyph, title) in [
         (0, 0, "grid", "实例总览"),
         (1, 1, "users", "账号库"),
-        (2, TASKS, "clock", "任务记录"),
-        (3, SESSIONS, "reply", "会话总览"),
-        (4, 2, "history", "会话恢复"),
+        (2, TASKS, "history", "任务记录"),
+        (3, SESSIONS, "msg", "会话总览"),
+        (4, 2, "redo", "会话恢复"),
         (5, 5, "chart", "用量统计"),
         (6, 6, "globe", "代理管理"),
         (7, SETTINGS, "settings", "设置"),
@@ -248,7 +253,7 @@ pub(super) fn chrome(
             tip = Some((cy, title))
         }
         if !folded {
-            c.t(left + 56., cy - 13., 125., title, 14, ink, true);
+            c.t(left + 56., cy - 13., 125., title, 14, ink, active == key);
         }
         if key == TASKS && jobs > 0 {
             let r = if folded {
@@ -295,7 +300,7 @@ pub(super) fn chrome(
                     &u.profile.name,
                     14,
                     if current { BLUE } else { 0x35435d },
-                    true,
+                    current,
                 );
             }
             c.dot(
@@ -427,7 +432,11 @@ pub(super) fn chrome(
 fn balances(a: Option<&Account>) -> [(String, String, Option<i32>); 3] {
     let window = |weekly| {
         let (label, stamp, value) = quota(a, weekly);
-        let mut time = countdown(stamp);
+        let mut time = if value == Some(100) && stamp.is_none() {
+            "可用".into()
+        } else {
+            countdown(stamp)
+        };
         if time.ends_with('后') {
             time.push_str("重置")
         }
@@ -454,7 +463,7 @@ fn balances(a: Option<&Account>) -> [(String, String, Option<i32>); 3] {
 }
 const METRICS: [&str; 3] = ["5 小时剩余", "本周剩余", "Skydive"];
 fn meter(c: &Canvas, r: Rect, n: Option<i32>, tone: u32) {
-    c.fill(r, LINE, 3.);
+    c.fill(r, 0xe3e9f2, 3.);
     if let Some(value) = n {
         c.fill(
             Rect(r.0, r.1, r.2 * value.clamp(0, 100) as f32 / 100., r.3),
@@ -483,7 +492,7 @@ fn unit_card(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&Operation
     let j = tone(u.number);
     let a = m.account(i).map(|k| &m.accounts[k]);
     let running = u.profile.last_pid.is_some();
-    let shade = TONES[j];
+    let shade = [0x0d9d83, 0x745dcf, 0xc87a39][j];
     let mail = a.map_or("未绑定账号", |a| a.contact.email.as_str());
     let status = if running {
         if u.background {
@@ -592,10 +601,10 @@ fn unit_card(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&Operation
     c.dot(x + 74., y + 59., 3.5, if running { GREEN } else { SUB });
     c.t(x + 84., y + 46., 165., status, 12, 0x35435d | FIXED, true);
     c.glyph("user", x + 20., y + 111., 16., SUB);
-    c.t(x + 45., y + 106., w - 121., mail, 13, INK, true);
+    c.t(x + 45., y + 106., w - 121., mail, 13, INK, false);
     let (tag, warn) = tier(a);
     c.badge(
-        Rect(x + w - 71., y + 108., 53., 22.),
+        Rect(x + w - 61., y + 108., 41., 22.),
         &tag,
         if warn { AMBER } else { BLUE },
         LIGHT,
@@ -603,7 +612,7 @@ fn unit_card(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&Operation
     c.fill(Rect(x + 20., y + 143., w - 40., 1.), LINE, 0.);
     for (n, (label, when, value)) in balances(a).iter().enumerate() {
         let yy = y + 157. + n as f32 * 63.;
-        c.t(x + 20., yy, 82., METRICS[n], 13, INK, true);
+        c.t(x + 20., yy, 82., METRICS[n], 13, INK, false);
         c.t(x + 103., yy, w - 188., when, 12, SUB, false);
         c.right(
             x + w - 91.,
@@ -634,16 +643,19 @@ fn unit_card(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&Operation
     if let Some(a) = a.filter(|a| !a.daily.is_empty()) {
         let daily = week(a);
         let max = daily.iter().max().copied().unwrap_or(1).max(1) as f32;
-        for (n, p) in daily.windows(2).enumerate() {
-            let px = x + w - 113. + 15. * n as f32;
-            c.line(
-                px,
-                y + 370. - 21. * p[0] as f32 / max,
-                px + 15.,
-                y + 370. - 21. * p[1] as f32 / max,
-                shade,
-                1.6,
-            );
+        let point = |n: usize| {
+            (
+                x + w - 116. + 92. * n as f32 / 6.,
+                y + 371. - 22. * daily[n] as f32 / max,
+            )
+        };
+        for n in 1..daily.len() {
+            let (a, b) = point(n - 1);
+            let (p, q) = point(n);
+            c.line(a, b, p, q, shade, 1.5);
+            if n == daily.len() - 1 {
+                c.dot(p, q, 2.6, shade);
+            }
         }
     }
     c.outline(r, if c.over(r) { 0xb5c8ed } else { LINE }, 12.);
@@ -699,6 +711,10 @@ fn unit_card(c: &mut Canvas, m: &Model, i: usize, r: Rect, op: Option<&Operation
     );
 }
 
+fn first_account_y(top: f32, height: f32) -> f32 {
+    top + (height - 800.) * 0.5 + 371.
+}
+
 pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbench) -> f32 {
     let Rect(x, _, w, _) = body(c, ui, top);
     let right = x + w;
@@ -721,50 +737,56 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
         );
     }
     if m.units.is_empty() {
-        let h = (c.height - top - 184.).max(304.);
-        let cy = top + 87. + h / 2. - if ui.tour.is_some() { 44. } else { 0. };
+        let h = (c.height - 223.).max(440.);
+        let cy = first_account_y(top, c.height);
         let cx = x + w / 2.;
-        c.panel(Rect(x, top + 87., w, h));
-        c.logo(Rect(cx - 29., cy - 107., 58., 58.));
+        c.panel(Rect(x, top + 86., w, h));
+        c.logo(Rect(cx - 30., cy - 196., 60., 60.));
         c.center(
-            Rect(x, cy - 20., w, 34.),
+            Rect(x, cy - 107., w, 34.),
             "创建第一个工作实例",
-            23,
+            24,
             INK,
             true,
         );
         c.center(
-            Rect(x, cy + 21., w, 27.),
-            "先添加并授权账号，再为项目创建实例。每个实例单独保留登录状态和会话。",
-            13,
+            Rect(x, cy - 58., w, 26.),
+            "先添加并授权账号，再为项目新建实例。每个实例单独保留登录状态和会话。",
+            14,
             SUB,
             false,
         );
         c.action(
-            Rect(cx - 141., cy + 62., 134., 39.),
+            Rect(cx - 139., cy, 135., 40.),
             "upload",
             "导入账号",
             ("files", 0),
             false,
         );
         c.action(
-            Rect(cx + 7., cy + 62., 134., 39.),
+            Rect(cx + 8., cy, 135., 40.),
             "plus",
             "添加账号",
             ("add", 0),
             true,
         );
-        if ui.tour.is_some() {
-            c.fill(Rect(cx - 225., cy + 132., 450., 1.), LINE, 0.);
+        c.fill(Rect(cx - 240., cy + 115., 480., 1.), LINE, 0.);
+        for (i, name) in ["授权账号", "绑定实例", "启动项目"].into_iter().enumerate() {
+            let dx = cx - 200. + i as f32 * 160.;
+            c.dot(dx, cy + 167., 12., LIGHT);
             c.center(
-                Rect(x, cy + 148., w, 28.),
-                "①  添加账号       〉       ②  绑定实例       〉       ③  启动项目",
-                13,
-                SUB,
-                false,
+                Rect(dx - 12., cy + 155., 24., 24.),
+                &(i + 1).to_string(),
+                12,
+                BLUE,
+                true,
             );
+            c.t(dx + 22., cy + 154., 82., name, 14, SUB, false);
+            if i < 2 {
+                c.glyph("right", dx + 107., cy + 159., 16., SUB);
+            }
         }
-        return top + 87. + h;
+        return top + 86. + h;
     }
     let mut counts = [0; 4];
     let mut visible = vec![];
@@ -847,7 +869,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
             ui.list == (j == 1),
         );
     }
-    let mut y = top + 138.;
+    let mut y = top + 139.;
     let list = ui.list && ui.tour.is_none();
     let width = if list { w } else { (w - 32.) / 3. };
     let height = if list { 123. } else { 436. };
@@ -892,7 +914,7 @@ pub fn draw(c: &mut Canvas, m: &Model, top: f32, ops: &Operations, ui: &Workbenc
         let u = &m.units[i];
         c.panel(Rect(x, y, w, 76.));
         c.fill(Rect(x + 18., y + 18., 40., 40.), 0xfff1dd, 12.);
-        c.glyph("alarm", x + 29., y + 29., 18., AMBER);
+        c.glyph("bell", x + 29., y + 29., 18., AMBER);
         if let Some(k) = m.account(i) {
             let a = &m.accounts[k];
             let weekly = quota(Some(a), false).2.is_none_or(|v| v > 10);
@@ -1604,7 +1626,7 @@ pub(super) fn records(
             stamp: item.started,
             title: "账号测智",
             who: item.accounts.clone(),
-            result: format!("{} · {}/{} 已回复", item.label, replies, item.total),
+            result: format!("{} / {} 已回复", replies, item.total),
             state,
             failed,
             replied: replies != 0,
@@ -1682,60 +1704,183 @@ pub(super) fn records(
                 &ui.task_search,
             )
     });
+    let expanded = ui.expanded_test.as_ref().and_then(|saved| {
+        let idx = ui
+            .tests
+            .iter()
+            .position(|s| s.prompt.is_some() && s.id == saved.id)?;
+        if !rows.iter().any(|r| r.action == ("batchRecord", idx)) {
+            return None;
+        }
+        let current = batches.iter().find(|b| b.id == saved.id).unwrap_or(saved);
+        Some((idx, current))
+    });
     let mut y = top + 138.;
-    c.panel(Rect(x, y, w, 45. + rows.len().max(1) as f32 * 53.));
+    let extra = expanded.map_or(0., |(_, b)| b.rows.len() as f32 * 42.);
+    let table = Rect(x, y, w, 42. + rows.len().max(1) as f32 * 49. + extra);
+    c.panel(table);
+    c.fill(Rect(x + 1., y + 1., w - 2., 40.), 0xf6f8fb, 11.);
+    let who = x + 210.;
+    let result = right - 504.;
+    let state = right - 327.;
+    let stamp = right - 209.;
+    let action = right - 109.;
     for (dx, label) in [
-        (23., "任务"),
-        (208., "账号 / 实例"),
-        (459., "结果与进度"),
-        (649., "状态"),
-        (755., "时间  ↓"),
-        (w - 90., "操作"),
+        (x + 46., "任务"),
+        (who, "账号 / 实例"),
+        (result, "结果与进度"),
+        (state, "状态"),
+        (stamp, "时间  ↓"),
+        (action, "操作"),
     ] {
-        c.t(x + dx, y + 10., 104., label, 12, SUB, true);
+        c.t(dx, y + 8., 105., label, 12, SUB, true);
     }
-    y += 45.;
+    y += 42.;
     if rows.is_empty() {
-        c.center(Rect(x, y, w, 53.), "没有匹配的任务记录", 13, SUB, false);
-        y += 53.;
+        c.center(
+            Rect(x, y, w, 49.),
+            if ui.task_search.is_empty() && ui.task_filter == 0 {
+                "暂无任务记录"
+            } else {
+                "没有匹配的任务记录"
+            },
+            13,
+            SUB,
+            false,
+        );
+        y += 49.;
     }
     for row in rows {
-        if y + 53. > 40. && y < c.height {
-            c.fill(Rect(x + 16., y, w - 32., 1.), LINE, 0.);
-            let (icon, action) = match row.action.0 {
-                "batchRecord" if row.state == "进行中" => ("lab", "查看队列"),
+        let batch = row.action.0 == "batchRecord";
+        let index = row.action.1;
+        let open = expanded.filter(|(i, _)| batch && *i == index);
+        if y + 49. > 40. && y < c.height {
+            let r = Rect(x + 1., y, w - 2., 49.);
+            if open.is_some() || c.over(r) {
+                c.fill(r, 0xf2f6ff, 0.);
+            }
+            c.fill(Rect(x + 16., y - 1., w - 32., 1.), LINE, 0.);
+            let (icon, link) = match row.action.0 {
+                "batchRecord" if ui.tests[index].total > 1 => ("lab", "汇总查看"),
                 "batchRecord" => ("lab", "查看回复"),
                 "progress" => ("focus", "查看进度"),
                 "tasks" => ("clock", "查看队列"),
+                _ if row.failed => ("alert", "查看原因"),
                 _ if row.replied => ("alarm", "查看回复"),
                 _ => ("history", "查看详情"),
             };
-            c.fill(Rect(x + 20., y + 13., 27., 27.), LIGHT, 6.);
-            c.glyph(icon, x + 26., y + 19., 15., BLUE);
-            c.t(x + 56., y + 13., 144., row.title, 13, INK, true);
-            c.t(x + 208., y + 13., 237., &row.who, 13, INK, false);
-            c.t(x + 459., y + 13., 174., &row.result, 12, SUB, false);
+            if batch && ui.tests[index].prompt.is_some() {
+                let toggle = Rect(x + 4., y + 4., 193., 41.);
+                c.hit(toggle, ("expandTask", index));
+                c.center(
+                    Rect(x + 4., y, 34., 49.),
+                    if open.is_some() { "⌄" } else { "›" },
+                    18,
+                    if c.over(toggle) { BLUE } else { SUB },
+                    false,
+                );
+            }
+            let (fill, accent) = if batch {
+                (PALES[1], TONES[1])
+            } else if row.title.contains("唤醒") {
+                (PALES[2], AMBER)
+            } else {
+                (LIGHT, BLUE)
+            };
+            c.fill(Rect(x + 42., y + 11., 27., 27.), fill, 6.);
+            c.glyph(icon, x + 48., y + 17., 15., accent);
+            c.t(x + 81., y + 11., 125., row.title, 14, INK, true);
+            let subject = if batch {
+                let b = &ui.tests[index];
+                format!("{} · {} 个账号", b.label, b.total)
+            } else {
+                row.who
+            };
+            c.t(who, y + 11., result - who - 12., &subject, 13, INK, false);
+            c.t(
+                result,
+                y + 11.,
+                166.,
+                &row.result,
+                13,
+                if row.failed { RED } else { SUB },
+                false,
+            );
             let tone = match row.state {
                 "进行中" => BLUE,
                 "失败" => RED,
+                "已取消" => SUB,
                 _ => GREEN,
             };
-            c.dot(x + 652., y + 26., 3.4, tone);
-            c.t(x + 663., y + 13., 86., row.state, 13, tone, true);
-            c.t(
-                x + 755.,
-                y + 13.,
-                127.,
-                &date(Some(row.stamp)),
-                12,
-                SUB,
-                false,
-            );
-            c.button(Rect(right - 120., y + 9., 94., 34.), action, row.action, 4);
+            c.dot(state + 6., y + 24., 3.4, tone);
+            c.t(state + 20., y + 11., 92., row.state, 13, tone, false);
+            let clock = Local
+                .timestamp_opt(row.stamp, 0)
+                .single()
+                .filter(|t| t.date_naive() == Local::now().date_naive())
+                .map_or_else(
+                    || date(Some(row.stamp)),
+                    |t| t.format("%H:%M:%S").to_string(),
+                );
+            c.t(stamp, y + 11., 96., &clock, 12, SUB, false);
+            let button = Rect(action - 16., y + 7., 86., 35.);
+            c.hit(button, row.action);
+            if c.over(button) {
+                c.fill(button, LIGHT, 7.);
+            }
+            c.center(button, link, 13, BLUE, false);
         }
-        y += 53.;
+        y += 49.;
+        if let Some((_, b)) = open {
+            for (i, child) in b.rows.iter().enumerate() {
+                if y + 42. > 40. && y < c.height {
+                    let r = Rect(x + 1., y, w - 2., 42.);
+                    c.fill(r, if c.over(r) { LIGHT } else { 0xf6f8fb }, 0.);
+                    c.fill(
+                        Rect(
+                            x + 58.,
+                            y,
+                            1.,
+                            if i + 1 == b.rows.len() { 21. } else { 42. },
+                        ),
+                        LINE,
+                        0.,
+                    );
+                    c.fill(Rect(x + 58., y + 21., 16., 1.), LINE, 0.);
+                    if let Some(owner) = b.account_index(m, i + 1).and_then(|k| m.owner(k)) {
+                        let u = &m.units[owner];
+                        number(c, Rect(x + 82., y + 10., 24., 22.), u.number);
+                        c.t(x + 119., y + 8., 86., &u.profile.name, 13, INK, false);
+                    } else {
+                        c.t(x + 87., y + 8., 116., "未绑定", 13, SUB, false);
+                    }
+                    c.t(
+                        who,
+                        y + 8.,
+                        result - who - 12.,
+                        &child.account,
+                        13,
+                        SUB,
+                        false,
+                    );
+                    let (label, status, col, link) = match &child.outcome {
+                        Some(Ok(_)) => ("已收到回复", "已完成", GREEN, "查看回复"),
+                        Some(Err(_)) => ("查看失败原因", "失败", RED, "查看原因"),
+                        None => ("正在等待回复", "进行中", BLUE, "查看队列"),
+                    };
+                    c.t(result, y + 8., 166., label, 13, SUB, false);
+                    c.dot(state + 6., y + 21., 3., col);
+                    c.t(state + 20., y + 8., 88., status, 12, col, false);
+                    c.t(stamp, y + 8., 92., "—", 12, SUB, false);
+                    let hit = Rect(action - 16., y + 3., 86., 36.);
+                    c.center(hit, link, 13, BLUE, false);
+                    c.hit(hit, ("batchChild", i));
+                }
+                y += 42.;
+            }
+        }
     }
-    y + 20.
+    y + 6.
 }
 
 fn rate(seconds: i64) -> String {
@@ -2155,106 +2300,158 @@ fn spotlight(c: &mut Canvas, ui: &Workbench, step: usize) {
         (label, description) = codexdock_core::workbench::TOUR_COLLAPSED;
     }
     let Rect(x, _, w, _) = body(c, ui, 0.);
-    let side = rail(ui);
     let left = -c.left;
-    let whole = WIDTH + 2. * c.left;
     let cx = x + w / 2.;
-    let Rect(fx, fy, fw, fh) = match step {
-        0 => Rect(cx - 155., c.height / 2. + 19., 310., 67.),
-        1 => Rect(left + 8., 435., side - 16., 89.),
-        2 => Rect(x - 6., 172., (w - 32.) / 3. + 12., 448.),
-        3 => Rect(x - 6., 103., 340., 58.),
-        4 => Rect(left + 8., 208., side - 16., 46.),
-        5 if ui.collapsed => Rect(left + side + 8., 3., 44., 36.),
-        _ => Rect(left + side - 53., 3., 44., 36.),
+    let (focus, radius, panel, tip) = match step {
+        0 => {
+            let y = first_account_y(crate::frame::HEIGHT, c.height);
+            let above = y + 282. > c.height;
+            (
+                Rect(cx - 152., y - 13., 308., 66.),
+                16.,
+                Rect(
+                    cx - 201.,
+                    if above { y - 243. } else { y + 77. },
+                    402.,
+                    205.,
+                ),
+                cx + 1.,
+            )
+        }
+        1 => (
+            Rect(left + 8., 435., 196., 92.),
+            15.,
+            Rect(left + 229., 382., 408., 207.),
+            478.,
+        ),
+        2 => (
+            Rect(x - 9., 169., (w - 32.) / 3. + 18., 456.),
+            22.,
+            Rect(x + (w - 32.) / 3. + 34., 265., 414., 209.),
+            349.,
+        ),
+        3 => (
+            Rect(x - 14., 107., 352., 57.),
+            14.,
+            Rect(x - 7., 189., 418., 210.),
+            x + 159.,
+        ),
+        4 => (
+            Rect(left + 5., 206., 202., 50.),
+            14.,
+            Rect(left + 232., 149., 425., 208.),
+            231.,
+        ),
+        _ => {
+            let fx = left + if ui.collapsed { 85. } else { 157. };
+            (
+                Rect(fx, 2., 48., 39.),
+                11.,
+                Rect(fx + 74., 8., 435., 217.),
+                28.,
+            )
+        }
     };
-    for r in [
-        Rect(left, 0., whole, fy),
-        Rect(left, fy, fx - left, fh),
-        Rect(fx + fw, fy, left + whole - fx - fw, fh),
-        Rect(left, fy + fh, whole, c.height - fy - fh),
-    ] {
-        c.fade(r, 0x101a30, 0.61);
+    if c.spotlight(focus, radius).is_err() {
+        c.fade(Rect(left, 0., WIDTH + 2. * c.left, c.height), 0x09142d, 0.6);
     }
-    c.outline(Rect(fx, fy, fw, fh), 0xa5bdff, 10.);
+    c.stroke(focus, 0x93b5ff, radius, 4.);
+    c.stroke(
+        Rect(focus.0 + 2., focus.1 + 2., focus.2 - 4., focus.3 - 4.),
+        PAPER | FIXED,
+        radius - 2.,
+        1.8,
+    );
     c.hits
         .retain(|(_, a)| crate::frame::is_system(Some(*a)) || a.0 == "caption");
     c.hit(
-        Rect(fx, fy, fw, fh),
+        focus,
         if step == 5 {
             ("rail", 0)
         } else {
             ("tour", step + 1)
         },
     );
-    let right = fx + fw + 430. < left + whole && !matches!(step, 0 | 3);
-    let px = if right {
-        fx + fw + 23.
-    } else {
-        (fx + fw / 2. - 202.).clamp(left + 10., left + whole - 415.)
-    };
-    let py = (if right {
-        fy + fh / 2. - if step == 2 { 128. } else { 102. }
-    } else if fy + fh + 234. < c.height {
-        fy + fh + 21.
-    } else {
-        fy - 227.
-    })
-    .clamp(8., c.height - 216.);
-    c.panel(Rect(px, py, 404., 205.));
-    if right {
-        let tip = (fy + fh / 2.).clamp(py + 15., py + 190.);
-        c.poly(px, tip, &[(-10., 0.), (0., -9.), (0., 9.)], PAPER);
-    } else {
-        let tip = (fx + fw / 2.).clamp(px + 20., px + 384.);
-        let dir = if py > fy { -1. } else { 1. };
-        c.poly(
-            tip,
-            if dir < 0. { py } else { py + 205. },
-            &[(-9., 0.), (0., dir * 10.), (9., 0.)],
-            PAPER,
+    let Rect(px, py, pw, ph) = panel;
+    for i in (1..10).rev() {
+        let d = i as f32;
+        c.fade_round(
+            Rect(px - d * 1.6, py + 4. - 0.6 * d, pw + d * 3.2, ph + 2.3 * d),
+            0x09142d,
+            17. + d,
+            0.018,
         );
     }
+    c.fill(panel, PAPER, 16.);
+    c.outline(panel, 0xdae1ec, 16.);
+    if matches!(step, 0 | 3) {
+        let below = py > focus.1;
+        c.poly(
+            tip,
+            if below { py + 1. } else { py + ph - 1. },
+            &[(-12., 0.), (0., if below { -13. } else { 13. }), (12., 0.)],
+            PAPER,
+        );
+    } else {
+        c.poly(px + 1., tip, &[(-13., 0.), (0., -11.), (0., 11.)], PAPER);
+    }
+    c.t(px + 23., py + 17., 65., "新手教程", 13, BLUE, true);
     c.t(
-        px + 22.,
-        py + 15.,
-        151.,
-        &format!("新手教程    {} / 6", step + 1),
-        12,
-        BLUE,
-        true,
-    );
-    c.button(
-        Rect(px + 298., py + 13., 92., 29.),
-        "跳过教程",
-        ("tour", 6),
-        4,
+        px + 89.,
+        py + 17.,
+        44.,
+        &format!("{} / 6", step + 1),
+        13,
+        SUB,
+        false,
     );
     if step >= 2 {
-        c.badge(Rect(px + 134., py + 18., 66., 21.), "示例数据", SUB, LIGHT);
+        let badge = Rect(px + 135., py + 20., 60., 20.);
+        c.fill(badge, 0xf3f6fa, 6.);
+        c.center(badge, "示例数据", 11, SUB, false);
     }
-    c.t(px + 22., py + 50., 365., label, 20, INK, true);
-    c.wrap(Rect(px + 22., py + 88., 366., 55.), description, 13, SUB);
-    let mut dot = px + 22.;
+    let skip = Rect(px + pw - 89., py + 13., 73., 34.);
+    c.hit(skip, ("tour", 6));
+    c.center(
+        skip,
+        "跳过教程",
+        13,
+        if c.over(skip) { BLUE } else { SUB },
+        false,
+    );
+    c.heading(Rect(px + 23., py + 51., pw - 46., 30.), label, 21, INK);
+    for (j, line) in description.lines().enumerate() {
+        c.t(
+            px + 23.,
+            py + 91. + 23. * j as f32,
+            pw - 46.,
+            line,
+            14,
+            0x35425a,
+            false,
+        );
+    }
+    let mut dot = px + 24.;
+    let buttons = py + ph - 53.;
     for j in 0..6 {
         let width = if j == step { 17. } else { 6. };
         c.fill(
-            Rect(dot, py + 165., width, 6.),
-            if j == step { BLUE } else { LINE },
+            Rect(dot, buttons + 14., width, 6.),
+            if j == step { BLUE } else { 0xc3cdde },
             3.,
         );
         dot += width + 7.;
     }
     if step > 0 {
         c.button(
-            Rect(px + 187., py + 151., 90., 35.),
+            Rect(px + pw - 211., buttons, 83., 34.),
             "上一步",
             ("tour", step - 1),
             0,
         );
     }
     c.button(
-        Rect(px + 288., py + 151., 94., 35.),
+        Rect(px + pw - 118., buttons, 96., 34.),
         if step == 5 { "完成" } else { "下一步" },
         ("tour", step + 1),
         1,

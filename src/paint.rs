@@ -14,17 +14,17 @@ use windows::{
 
 // Preserve fixed contrast on solid accent buttons and illustrated headers.
 pub const FIXED: u32 = 0x01000000;
-pub const BG: u32 = 0xfafbfd;
+pub const BG: u32 = 0xfbfcfe;
 pub const PAPER: u32 = 0xffffff;
 pub const INK: u32 = 0x192337;
-pub const SUB: u32 = 0x60718c;
-pub const LINE: u32 = 0xdde4ef;
-pub const BLUE: u32 = 0x2e53d6;
-pub const LIGHT: u32 = 0xe7efff;
-pub const GREEN: u32 = 0x168164;
-pub const RED: u32 = 0xcc443e;
-pub const TONES: [u32; 3] = [0x087f78, 0x6952c4, 0xb56233];
-pub const PALES: [u32; 3] = [0xddf5f1, 0xeeeaff, 0xffefd9];
+pub const SUB: u32 = 0x617087;
+pub const LINE: u32 = 0xe1e6ee;
+pub const BLUE: u32 = 0x2d56d9;
+pub const LIGHT: u32 = 0xe8effe;
+pub const GREEN: u32 = 0x087c61;
+pub const RED: u32 = 0xbb3943;
+pub const TONES: [u32; 3] = [0x087f7a, 0x6950bf, 0xa36032];
+pub const PALES: [u32; 3] = [0xe3f5f3, 0xf0ecfd, 0xfff2df];
 pub const WIDTH: f32 = 1120.;
 pub fn tone(n: i32) -> usize {
     (n as usize - 1) % 3
@@ -168,24 +168,32 @@ impl Canvas {
             return c;
         }
         match c {
-            BG => 0x101721,
-            0xf3f6fa => 0x141d2b,
-            PAPER => 0x1c2636,
-            LINE | 0xd9dfe9 => 0x344155,
-            0x35435d => 0xd2dced,
+            BG => 0x111823,
+            0xf3f6fa => 0x141c29,
+            PAPER => 0x1d2736,
+            LINE => 0x303b4c,
+            0xd9dfe9 | 0xdae1ec => 0x3b465b,
+            0xe3e9f2 => 0x364358,
+            0x35435d | 0x35425a => 0xd9e2f1,
             INK => 0xeff3fb,
-            SUB => 0xa6b6cf,
-            BLUE | 0x2853d8 => 0x85aaff,
-            LIGHT | 0xd4e1ff | 0xdce8ff => 0x253959,
-            0xccdaff | 0xcbd9ff => 0x3e557e,
-            GREEN | 0x087f78 => 0x40ccb2,
-            0x6952c4 => 0xad99ff,
-            0xb56233 | 0xa65312 => 0xffac6a,
-            0xddf5f1 => 0x193f40,
-            0xeeeaff => 0x352f58,
-            0xffefd9 | 0xfff1dd => 0x503522,
-            0xffdedf | 0xffeeee | 0xfbd8db => 0x4f2c39,
-            RED => 0xff8590,
+            SUB => 0xa9b6cb,
+            BLUE | 0x2853d8 => 0x88a9ff,
+            0x2e54d5 => 0x355fe5,
+            LIGHT | 0xd4e1ff | 0xdce8ff => 0x273d6b,
+            0xccdaff | 0xcbd9ff => 0x405c8c,
+            0xf5f8ff | 0xf2f6ff | 0xeef2f8 => 0x212f4b,
+            0xf5f7fb | 0xf6f8fb => 0x1a2230,
+            GREEN => 0x6acfad,
+            0x087f7a | 0x087f78 => 0x6ad0c9,
+            0x0d9d83 => 0x45c4ae,
+            0x745dcf => 0x9d89ef,
+            0x6950bf | 0x6952c4 => 0xb8a4ff,
+            0xb56233 | 0xa65312 | 0xaa560e | 0xa36032 => 0xf6b671,
+            0xe3f5f3 | 0xddf5f1 => 0x1d4046,
+            0xf0ecfd | 0xeeeaff => 0x362e52,
+            0xfff2df | 0xffefd9 | 0xfff1dd => 0x432f21,
+            0xffdedf | 0xffeeee | 0xfbd8db => 0x492932,
+            RED => 0xff8a8b,
             _ => c,
         }
     }
@@ -263,6 +271,9 @@ impl Canvas {
         }
     }
     pub fn outline(&self, r: Rect, c: u32, radius: f32) {
+        self.stroke(r, c, radius, 1.)
+    }
+    pub fn stroke(&self, r: Rect, c: u32, radius: f32, width: f32) {
         unsafe {
             self.render.DrawRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -271,19 +282,40 @@ impl Canvas {
                     radiusY: radius,
                 },
                 self.pen(c, 1.),
-                1.,
+                width,
                 None,
             )
         }
     }
+    pub fn spotlight(&self, focus: Rect, radius: f32) -> Result<()> {
+        unsafe {
+            let screen = self.factory.CreateRectangleGeometry(
+                &Rect(-self.left, 0., WIDTH + 2. * self.left, self.height).d(),
+            )?;
+            let hole = self
+                .factory
+                .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+                    rect: focus.d(),
+                    radiusX: radius,
+                    radiusY: radius,
+                })?;
+            let shade = self.factory.CreateGeometryGroup(
+                D2D1_FILL_MODE_ALTERNATE,
+                &[Some(screen.cast()?), Some(hole.cast()?)],
+            )?;
+            self.render
+                .FillGeometry(&shade, self.pen(0x09142d, 0.6), None)
+        }
+        Ok(())
+    }
     pub fn panel(&self, r: Rect) {
-        for i in 0..6 {
+        for i in 0..3 {
             let d = i as f32;
             self.fade_round(
                 Rect(r.0 - d, r.1 + 2. - d, r.2 + 2. * d, r.3 + 2. * d),
                 0x243d5a,
                 15. + d,
-                0.018 - d * 0.003,
+                0.012 - d * 0.003,
             );
         }
         self.fill(r, PAPER, 15.);
@@ -447,7 +479,7 @@ impl Canvas {
     pub fn button(&mut self, r: Rect, label: &str, a: Action, style: u8) {
         self.hit(r, a);
         let hover = self.over(r);
-        let (bg, fg, edge) = match style {
+        let (mut bg, fg, edge) = match style {
             1 => (
                 if hover { 0x1846c4 } else { BLUE | FIXED },
                 PAPER | FIXED,
@@ -466,9 +498,18 @@ impl Canvas {
                 if hover { 0xb5c3d6 } else { LINE },
             ),
         };
+        if self.pressed == Some(a) && hover {
+            bg = if style == 1 {
+                0x1e399b
+            } else if style == 2 {
+                0xfbd8db
+            } else {
+                LINE
+            };
+        }
         self.fill(r, bg, 8.);
         self.outline(r, edge, 8.);
-        self.center(r, label, 14, fg, style == 1)
+        self.center(r, label, 13, fg, style == 1)
     }
     pub fn badge(&self, r: Rect, s: &str, fg: u32, bg: u32) {
         self.fill(r, bg, 6.);

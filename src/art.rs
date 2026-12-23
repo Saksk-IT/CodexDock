@@ -1,13 +1,19 @@
 //! Text-free artwork from the CodexDock workbench canvas. SVG icons are drawn
-//! as Direct2D paths. Only the masked landscape and the logo are cached pixels.
+//! as Direct2D paths, as are the three text-free mountain illustrations.
 use super::*;
 use kurbo::{BezPath, PathEl};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
+struct Layer {
+    origin: (f32, f32),
+    color: u32,
+    weight: f32,
+    path: ID2D1PathGeometry,
+}
 pub(super) struct Artwork {
     shapes: HashMap<&'static str, ID2D1PathGeometry>,
     stroke: ID2D1StrokeStyle,
-    landscape: ID2D1Bitmap,
+    landscape: [Vec<Layer>; 3],
     logo: ID2D1Bitmap,
     bird: ID2D1Bitmap,
 }
@@ -54,7 +60,7 @@ fn bitmap(target: &ID2D1RenderTarget, source: &'static [u8]) -> Result<ID2D1Bitm
         )
     }
 }
-fn geometry(factory: &ID2D1Factory, path: &str) -> Result<ID2D1PathGeometry> {
+fn geometry(factory: &ID2D1Factory, path: &str, fill: bool) -> Result<ID2D1PathGeometry> {
     unsafe {
         let g = factory.CreatePathGeometry()?;
         let sink = g.Open()?;
@@ -66,7 +72,14 @@ fn geometry(factory: &ID2D1Factory, path: &str) -> Result<ID2D1PathGeometry> {
                     if open {
                         sink.EndFigure(D2D1_FIGURE_END_OPEN)
                     }
-                    sink.BeginFigure(point(p), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.BeginFigure(
+                        point(p),
+                        if fill {
+                            D2D1_FIGURE_BEGIN_FILLED
+                        } else {
+                            D2D1_FIGURE_BEGIN_HOLLOW
+                        },
+                    );
                     open = true;
                 }
                 PathEl::LineTo(p) => sink.AddLine(point(p)),
@@ -97,10 +110,29 @@ impl Artwork {
         let mut shapes = HashMap::new();
         for line in include_str!("../assets/glyphs.txt").lines() {
             if let Some((name, path)) = line.split_once(' ') {
-                shapes.insert(name, geometry(factory, path)?);
+                shapes.insert(name, geometry(factory, path, false)?);
             }
         }
-        shapes.insert("restore", geometry(factory, "M8 8h11v11H8z M5 15V5h10v1")?);
+        shapes.insert(
+            "restore",
+            geometry(factory, "M8 8h11v11H8z M5 15V5h10v1", false)?,
+        );
+        let mut landscape: [Vec<Layer>; 3] = Default::default();
+        // index, local origin, RGB, stroke width (0 for fill), SVG path.
+        for line in include_str!("../assets/scenery.txt").lines() {
+            let mut f = line.splitn(6, ' ');
+            let index: usize = f.next().unwrap().parse().unwrap();
+            let x = f.next().unwrap().parse().unwrap();
+            let y = f.next().unwrap().parse().unwrap();
+            let rgb = u32::from_str_radix(f.next().unwrap(), 16).unwrap();
+            let weight = f.next().unwrap().parse().unwrap();
+            landscape[index].push(Layer {
+                origin: (x, y),
+                color: rgb | FIXED,
+                weight,
+                path: geometry(factory, f.next().unwrap(), weight == 0.)?,
+            });
+        }
         let stroke = unsafe {
             factory.CreateStrokeStyle(
                 &D2D1_STROKE_STYLE_PROPERTIES {
@@ -117,7 +149,7 @@ impl Artwork {
         Ok(Self {
             shapes,
             stroke,
-            landscape: bitmap(target, include_bytes!("../assets/landscapes.png"))?,
+            landscape,
             logo: bitmap(target, include_bytes!("../assets/logo.png"))?,
             bird: bitmap(target, include_bytes!("../assets/pelican.png"))?,
         })
@@ -169,30 +201,59 @@ impl Canvas {
         }
     }
     pub fn scenery(&self, r: Rect, j: usize) {
-        let src = Rect(0., j as f32 * 231., 1026., 231.);
         unsafe {
-            self.render.DrawBitmap(
-                &self.art.landscape,
-                Some(&r.d()),
-                1.,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                Some(&src.d()),
-            );
+            let mut base = windows::Foundation::Numerics::Matrix3x2::default();
+            self.render.GetTransform(&mut base);
+            let mut scale = base;
+            scale.M11 *= r.2 / 324.;
+            scale.M22 *= r.3 / 91.;
+            self.clip(r);
+            for layer in &self.art.landscape[j] {
+                scale.M31 = base.M31 + r.0 * base.M11 + layer.origin.0 * scale.M11;
+                scale.M32 = base.M32 + r.1 * base.M22 + layer.origin.1 * scale.M22;
+                self.render.SetTransform(&scale);
+                if layer.weight == 0. {
+                    self.render
+                        .FillGeometry(&layer.path, self.pen(layer.color, 1.), None)
+                } else {
+                    self.render.DrawGeometry(
+                        &layer.path,
+                        self.pen(layer.color, 1.),
+                        layer.weight,
+                        &self.art.stroke,
+                    )
+                }
+            }
+            self.render.SetTransform(&base);
+            self.pop();
         }
     }
 
     pub fn action(&mut self, r: Rect, icon: &str, title: &str, act: Action, primary: bool) {
         self.hit(r, act);
         let over = self.over(r);
+        let down = over && self.pressed == Some(act);
         let (bg, ink, edge) = if primary {
             (
-                if over { 0x274ec6 } else { BLUE | super::FIXED },
+                if down {
+                    0x1e399b
+                } else if over {
+                    0x274ec6
+                } else {
+                    0x2e54d5
+                },
                 PAPER | super::FIXED,
                 BLUE | super::FIXED,
             )
         } else {
             (
-                if over { BG } else { PAPER },
+                if down {
+                    LIGHT
+                } else if over {
+                    BG
+                } else {
+                    PAPER
+                },
                 INK,
                 if over { 0x69758a } else { 0xd9dfe9 },
             )
@@ -212,7 +273,17 @@ impl Canvas {
     pub fn tile(&mut self, r: Rect, icon: &str, action: Action, selected: bool) {
         self.hit(r, action);
         if selected || self.over(r) {
-            self.fill(r, if selected { PAPER } else { 0xeef2f8 }, 6.)
+            self.fill(
+                r,
+                if self.pressed == Some(action) {
+                    LIGHT
+                } else if selected {
+                    PAPER
+                } else {
+                    0xeef2f8
+                },
+                6.,
+            )
         }
         let z = 16.;
         self.glyph(

@@ -68,6 +68,7 @@ pub struct Workbench {
     read: Option<Receiver<(Vec<Recent>, usize)>>,
     pub records: Vec<Record>,
     pub tests: Vec<crate::store::TestSummary>,
+    pub expanded_test: Option<TestBatch>,
     pub completed: Vec<Record>,
     pub task_filter: usize,
     pub usage_filter: usize,
@@ -220,6 +221,14 @@ impl App {
     pub(super) fn load_records(&mut self) {
         self.ui.records.clear();
         self.ui.tests = self.db.test_history().unwrap_or_default();
+        if let Some(id) = self.ui.expanded_test.as_ref().map(|b| b.id) {
+            self.ui.expanded_test = self
+                .ui
+                .tests
+                .iter()
+                .find(|s| s.prompt.is_some() && s.id == id)
+                .and_then(|s| self.db.load_test(s).ok());
+        }
         if let Ok(history) = self.db.recent_wakes() {
             for (stamp, title, who, message) in history {
                 self.ui.records.push(Record {
@@ -345,8 +354,32 @@ impl App {
                 threads::open(u, account, &self.root, row.thread.id)?;
                 self.focus_unit(i)?;
             }
-            "batchRecord" => {
+            "expandTask" => {
                 let item = self.ui.tests.get(k).context("记录已更新")?;
+                ensure!(item.prompt.is_some(), "旧记录没有批次信息");
+                self.ui.expanded_test = if self
+                    .ui
+                    .expanded_test
+                    .as_ref()
+                    .is_some_and(|b| b.id == item.id)
+                {
+                    None
+                } else {
+                    Some(self.db.load_test(item)?)
+                };
+            }
+            "batchRecord" | "batchChild" => {
+                let child = key == "batchChild";
+                let item = if child {
+                    let id = self.ui.expanded_test.as_ref().context("批次已收起")?.id;
+                    self.ui
+                        .tests
+                        .iter()
+                        .find(|s| s.prompt.is_some() && s.id == id)
+                } else {
+                    self.ui.tests.get(k)
+                }
+                .context("记录已更新")?;
                 let i = if let Some(i) = self
                     .test_batches
                     .iter()
@@ -358,10 +391,33 @@ impl App {
                     self.test_batches.push(batch);
                     self.test_batches.len() - 1
                 };
-                // Dismissing the result viewer releases its batch. Keep pending
-                // tickets in the live queue until all responses have arrived.
-                if self.test_batches[i].summary().active() {
-                    self.popup = Some(Popup::Tasks(Kind::Test));
+                if child {
+                    let expected = self.ui.expanded_test.as_ref().and_then(|b| b.rows.get(k));
+                    let current = self.test_batches[i].rows.get(k);
+                    if !expected
+                        .zip(current)
+                        .is_some_and(|(a, b)| a.account_id == b.account_id)
+                    {
+                        if !self.test_batches[i].summary().active() {
+                            self.test_batches.remove(i);
+                        }
+                        bail!("账号记录发生变化，请刷新后重试");
+                    }
+                    if self.test_batches[i].rows[k].outcome.is_none() {
+                        self.popup = Some(Popup::Tasks(Kind::Test));
+                    } else {
+                        self.popup = Some(Popup::TestResults(i));
+                        self.sheet = 0.;
+                        self.previews = crate::preview::Previews::for_batch(&self.test_batches[i]);
+                        self.result_action(i, "compareResults", k / 2 * 2)?;
+                        self.result_action(i, "readResult", k + 1)?;
+                    }
+                } else if self.test_batches[i].rows.len() > 1
+                    || self.test_batches[i].summary().active()
+                {
+                    self.popup = Some(Popup::TestResults(i));
+                    self.previews = crate::preview::Previews::for_batch(&self.test_batches[i]);
+                    self.result_action(i, "compareResults", 0)?;
                 } else {
                     self.open_results(i);
                 }
