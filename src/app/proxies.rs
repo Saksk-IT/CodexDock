@@ -22,7 +22,6 @@ pub struct ProxyPanel {
     pub tab: usize,
     pub filter: String,
     pub node_filter: String,
-    pub mail: Option<Form>,
     results: HashMap<Option<Uuid>, Check>,
     #[cfg(test)]
     fixture: Option<Reading>,
@@ -55,7 +54,6 @@ impl ProxyPanel {
         match target {
             Target::Unit(i) => m.units[i].launch_proxy(),
             Target::Account(k) => m.accounts[k].proxy,
-            Target::NewAccount => self.mail.as_ref()?.mail_proxy.as_ref().map(|(id, _)| *id),
         }
     }
 }
@@ -116,12 +114,7 @@ impl App {
         self.proxy_ui.node_filter.clear();
         let id = self.proxy_ui.selection(&self.data, target);
         self.picked = self.data.proxies.iter().position(|r| Some(r.id) == id);
-        self.sheet = self.picked.unwrap_or_default().saturating_sub(2) as f32
-            * if matches!(target, Target::Unit(_)) {
-                47.
-            } else {
-                41.
-            };
+        self.sheet = self.picked.unwrap_or_default().saturating_sub(2) as f32 * 47.;
     }
 
     pub(super) fn proxy_action(&mut self, target: Target, key: &str, k: usize) -> Result<()> {
@@ -143,7 +136,7 @@ impl App {
                 self.sheet = 0.;
                 self.picked = None;
             }
-            "proxyDefault" if matches!(target, Target::Unit(_)) => self.picked = None,
+            "proxyDefault" => self.picked = None,
             "proxyPick" => {
                 ensure!(k < self.data.proxies.len(), "请选择代理节点");
                 self.picked = Some(k);
@@ -166,15 +159,6 @@ impl App {
                 };
                 let id = node.map(|r| r.id);
                 match target {
-                    Target::NewAccount => {
-                        self.proxy_ui
-                            .mail
-                            .as_mut()
-                            .context("请重新添加账号")?
-                            .mail_proxy = node.map(|r| (r.id, r.name.clone()));
-                        self.dismiss();
-                        return Ok(());
-                    }
                     Target::Unit(i) => {
                         self.check_unit(i)?;
                         let unit = &self.data.units[i];

@@ -883,11 +883,15 @@ pub fn export(rows: &[&Account], root: &Path, include_private: bool) -> Result<Z
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn retain_new(rows: &mut Vec<Incoming>, m: &Model) -> usize {
-    let mask = catalog::new_addresses(
+pub(crate) fn new_rows(rows: &[Incoming], m: &Model) -> Vec<bool> {
+    catalog::new_addresses(
         m.accounts.iter().map(|a| a.contact.email.as_str()),
         rows.iter().map(|a| a.contact.email.as_str()),
-    );
+    )
+}
+
+pub(crate) fn retain_new(rows: &mut Vec<Incoming>, m: &Model) -> usize {
+    let mask = new_rows(rows, m);
     let before = rows.len();
     let mut keep = mask.into_iter();
     rows.retain(|_| keep.next() == Some(true));

@@ -532,20 +532,40 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                 }
                 CheckImport => {
                     n.title = "检查导入结果".into();
-                    n.line = format!(
-                        "可导入 {} 个账号，跳过 {} 个重复或同邮箱账号。",
-                        d.imports.len(),
-                        d.skipped
-                    );
-                    n.info = "保留现有资料。带登录资料的账号必须通过身份核对才能绑定。".into();
-                    n.button = format!("导入 {} 个账号", d.imports.len());
+                    let qty = d.imports.len() - d.skipped;
+                    if d.update_existing {
+                        n.line = format!("共 {qty} 条资料，允许更新匹配的账号和工作区。");
+                        n.info =
+                            "可能覆盖现有资料。导入时仍需核对身份，正在使用的账号受保护。".into();
+                        n.warning = true;
+                        n.button = "确认导入并更新".into();
+                    } else {
+                        n.line = format!(
+                            "可导入 {qty} 个账号，跳过 {} 个重复或同邮箱账号。",
+                            d.skipped
+                        );
+                        n.info = "保留现有资料。带登录资料的账号必须通过身份核对才能绑定。".into();
+                        n.button = if qty == 0 {
+                            "返回".into()
+                        } else {
+                            format!("导入 {qty} 个账号")
+                        };
+                    }
                     n.icon = "guard";
                     ("applyImport", 0)
                 }
                 CheckExport => {
                     n.title = format!("确认导出 {count} 个账号？");
                     n.line = "导出前核对账号与本机登录资料，如不匹配将中止。".into();
-                    n.info = "文件可能包含可直接登录的明文凭据，请保存在安全位置。".into();
+                    n.info = if d.complete_export {
+                        "将导出全部私密和扩展字段，包括密码、验证器密钥及登录凭据。"
+                    } else if d.export[1] || d.export[2] {
+                        "文件包含选中的私密字段和明文登录凭据，请妥善保管。"
+                    } else {
+                        "文件可能包含可直接登录的明文凭据，请保存在安全位置。"
+                    }
+                    .into();
+                    n.warning = d.complete_export || d.export[1] || d.export[2];
                     n.icon = "lock";
                     n.button = "选择位置".into();
                     ("writeExport", 0)
@@ -590,21 +610,34 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     ("pickSource", 0),
                     0,
                 );
-                c.glyph("guard", x, y + 357., 18., GREEN);
+                check(c, x, y + 359., d.update_existing, ("updateExisting", 0));
                 c.t(
-                    x + 27.,
+                    x + 28.,
                     y + 354.,
-                    500.,
-                    "导入后核对登录身份",
+                    340.,
+                    "更新匹配账号的已有资料",
                     14,
                     INK,
                     false,
                 );
+                c.hit(Rect(x + 22., y + 350., 310., 34.), ("updateExisting", 0));
+                if !d.failed_files.is_empty() {
+                    c.button(
+                        Rect(x + 350., y + 349., 194., 34.),
+                        &format!("{} 个文件失败 · 查看原因", d.failed_files.len()),
+                        ("fileErrors", 0),
+                        4,
+                    );
+                }
                 c.t(
                     x,
                     y + 400.,
                     544.,
-                    "核对通过后才可用于绑定。已有邮箱将跳过，更新旧资料请使用完整导入。",
+                    if d.update_existing {
+                        "匹配邮箱和工作区后更新。登录资料仍需通过身份核对。"
+                    } else {
+                        "默认跳过已有邮箱。导入后核对登录身份，通过后才可用于绑定。"
+                    },
                     13,
                     SUB,
                     false,
@@ -632,7 +665,13 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     .enumerate()
                 {
                     let b = y + 274. + i as f32 * 45.;
-                    check(c, x, b, d.export[i], ("includeField", i));
+                    check(
+                        c,
+                        x,
+                        b,
+                        d.complete_export || d.export[i],
+                        ("includeField", i),
+                    );
                     c.t(x + 28., b - 5., 450., name, 14, INK, false);
                     c.hit(Rect(x + 24., b - 7., 450., 31.), ("includeField", i));
                 }
@@ -646,12 +685,26 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     "导出文件可能包含可直接登录的明文凭据。请妥善保存。"
                 },
             );
-            c.button(
-                Rect(x, y + 538., 104., 35.),
-                if imp { "完整导入" } else { "完整导出" },
-                ("classicAccount", 0),
-                4,
-            );
+            if imp {
+                c.button(
+                    Rect(x, y + 538., 172., 35.),
+                    "读取本机登录账号",
+                    ("local", 0),
+                    4,
+                );
+            } else {
+                check(c, x, y + 409., d.complete_export, ("fullExport", 0));
+                c.t(
+                    x + 28.,
+                    y + 404.,
+                    500.,
+                    "导出上面全部资料及其他私密扩展字段",
+                    14,
+                    INK,
+                    false,
+                );
+                c.hit(Rect(x + 24., y + 402., 480., 31.), ("fullExport", 0));
+            }
             footer(
                 c,
                 r,

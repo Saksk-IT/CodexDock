@@ -62,9 +62,37 @@ pub struct Inspector {
     pub paste: bool,
     pub imports: Vec<transfer::Incoming>,
     pub skipped: usize,
+    pub update_existing: bool,
+    pub complete_export: bool,
+    pub failed_files: Vec<String>,
+    pub(super) import_mask: Vec<bool>,
     pub start: usize,
 }
 impl Inspector {
+    pub(crate) fn load_sources(&mut self, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut rows = Vec::new();
+        let mut failed = Vec::new();
+        for path in paths {
+            match transfer::read_file(path) {
+                Ok(batch) => rows.extend(batch),
+                Err(err) if paths.len() == 1 => return Err(err),
+                Err(err) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    failed.push(format!("{file}    {err}"));
+                }
+            }
+            ensure!(rows.len() <= 10000, "每次最多检查 10000 个账号");
+        }
+        self.imports = rows;
+        self.skipped = 0;
+        self.failed_files = failed;
+        self.import_mask.clear();
+        Ok(())
+    }
+
     pub fn back(&mut self) -> bool {
         let Some(page) = self.previous.pop() else {
             return false;
@@ -107,6 +135,8 @@ impl Inspector {
             }
             5 => {
                 self.imports = transfer::parse_text(value)?;
+                self.import_mask.clear();
+                self.failed_files.clear();
                 self.skipped = 0;
             }
             _ => bail!("当前资料不能修改"),
@@ -335,6 +365,9 @@ impl App {
             (Import, "importMode") => {
                 if d.paste != (k == 1) {
                     d.imports.clear();
+                    d.failed_files.clear();
+                    d.import_mask.clear();
+                    d.update_existing = false;
                     d.skipped = 0;
                     d.paste = k == 1;
                 }
@@ -351,37 +384,79 @@ impl App {
                         &[("*邮箱 或 邮箱----密码----2FA 密钥", String::new())],
                     )?);
                 } else {
-                    let mut rows = vec![];
-                    for path in file_dialog(self.hwnd, false)? {
-                        rows.extend(transfer::read_file(&path)?);
-                        ensure!(rows.len() <= 10000, "每次最多检查 10000 个账号");
-                    }
-                    if !rows.is_empty() {
-                        d.imports = rows;
-                        d.skipped = 0;
-                    }
+                    d.load_sources(&file_dialog(self.hwnd, false)?)?;
                 }
             }
+            (Import, "fileErrors") => {
+                self.form = Some(Form::new(
+                    self.hwnd,
+                    &self.canvas,
+                    ("view", 0),
+                    "无法导入的文件",
+                    "这些文件将被跳过，其余有效资料可继续导入。",
+                    "关闭",
+                    &[("*文件名与原因", d.failed_files.join("\r\n"))],
+                )?);
+            }
+            (Import, "local") => {
+                self.dismiss();
+                self.enqueue(0, Job::Local);
+            }
+            (Import, "updateExisting") => d.update_existing = !d.update_existing,
             (Import, "reviewImport") => {
                 if d.imports.is_empty() {
                     return self.inspect_action("pickSource", 0);
                 }
-                d.skipped += transfer::retain_new(&mut d.imports, &self.data);
+                d.import_mask = transfer::new_rows(&d.imports, &self.data);
+                d.skipped = if d.update_existing {
+                    0
+                } else {
+                    d.import_mask.iter().filter(|ok| !**ok).count()
+                };
                 d.open(CheckImport);
             }
             (CheckImport, "applyImport") => {
-                ensure!(!d.imports.is_empty(), "没有可新增的账号");
-                let changed = transfer::retain_new(&mut d.imports, &self.data);
-                d.skipped += changed;
-                ensure!(changed == 0, "账号库发生变化，请重新核对数量");
+                ensure!(!d.imports.is_empty(), "请重新选择账号资料");
+                ensure!(
+                    d.import_mask == transfer::new_rows(&d.imports, &self.data),
+                    "账号库发生变化，请返回重新核对"
+                );
+                if !d.update_existing {
+                    if d.skipped == d.imports.len() {
+                        d.back();
+                        return Ok(());
+                    }
+                    transfer::retain_new(&mut d.imports, &self.data);
+                }
                 let rows = std::mem::take(&mut d.imports);
-                let (added, _) = self.import_accounts(rows)?;
+                let total = rows.len() + d.skipped;
+                let failed = std::mem::take(&mut d.failed_files);
+                d.back();
+                let (added, updated) = self.import_accounts(rows)?;
                 self.commit()?;
                 self.dismiss();
                 self.go(1);
-                self.toast(format!("已导入 {added} 个账号"));
+                let summary = format!(
+                    "新增 {added} 个，更新 {updated} 个，重复 {} 条",
+                    total - added - updated
+                );
+                if failed.is_empty() {
+                    self.toast(summary);
+                } else {
+                    self.form(
+                        ("view", 0),
+                        "JSON 导入结果",
+                        &format!("{summary}。以下 {} 个文件未导入。", failed.len()),
+                        "关闭",
+                        &[("*文件名与原因", failed.join("\r\n"))],
+                    )?;
+                }
             }
-            (Export, "includeField") if k < 3 => d.export[k] = !d.export[k],
+            (Export, "includeField") if k < 3 => {
+                d.complete_export = false;
+                d.export[k] = !d.export[k];
+            }
+            (Export, "fullExport") => d.complete_export = !d.complete_export,
             (Export, "reviewExport") => d.open(CheckExport),
             (CheckExport, "writeExport") => {
                 if let Some(path) = file_dialog(self.hwnd, true)?.pop() {
@@ -397,22 +472,17 @@ impl App {
                                 .context("账号已变化，请重新选择")
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    let bytes = transfer::export_selection(&accounts, &self.root, d.export)?;
+                    let bytes = if d.complete_export {
+                        transfer::export(&accounts, &self.root, true)?
+                    } else {
+                        transfer::export_selection(&accounts, &self.root, d.export)?
+                    };
                     transfer::write_atomic(&path, &bytes)?;
                     self.dismiss();
                     self.toast("已导出 JSON，请妥善保管");
                 }
             }
             (Batch | AccountNetwork, "sheetPage") => d.start = k,
-            (Profile | Import | Export, "classicAccount") => {
-                let action = match d.page {
-                    Profile => ("add", 0),
-                    Import => ("files", 0),
-                    _ => ("backup", 0),
-                };
-                self.dismiss();
-                return self.handle(action);
-            }
             (UnitEdit | UnitAccount | UnitNetwork | UnitFolder | UnitClient | UnitRate, _) => {
                 return self.unit_control(key, k)
             }

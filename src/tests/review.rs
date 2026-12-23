@@ -483,7 +483,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             )
             .unwrap();
         tap(a, ("reviewImport", 0));
-        assert_eq!((a.inspector.imports.len(), a.inspector.skipped), (3, 1));
+        assert_eq!((a.inspector.imports.len(), a.inspector.skipped), (4, 1));
         shot(a, "importcheck");
         a.dismiss();
         tap(a, ("exportSheet", 0));
@@ -807,6 +807,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.dismiss();
             a.ui.tab = 2;
             a.act(("openRule", i + 1));
+            a.act(("draftMode", 4));
             shot(a, &format!("unit{i}_auto"));
             let previous = a.data.units[i].custom.clone();
             for mode in 0..5 {
@@ -1462,10 +1463,9 @@ fn review_desktop_dialogs() {
             (0, "stop", 0, "shutdown"),
             (0, "release", 2, "unbind"),
             (0, "removeUnit", 2, "archive"),
-            (1, "add", 0, "add"),
-            (1, "files", 0, "import"),
-            (1, "text", 0, "import-text"),
-            (1, "backup", 0, "export"),
+            (1, "addSheet", 0, "add"),
+            (1, "importSheet", 0, "import"),
+            (1, "exportSheet", 0, "export"),
             (1, "edit", 0, "accountdetail"),
             (SETTINGS, "changeRule", 0, "threshold"),
             (SETTINGS, "interval", 0, "update"),

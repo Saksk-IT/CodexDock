@@ -36,7 +36,6 @@ fn description(m: &Model, target: Target) -> (String, Option<uuid::Uuid>) {
                 unit.launch_proxy(),
             )
         }
-        Target::NewAccount => ("首次授权".into(), None),
     }
 }
 
@@ -451,67 +450,97 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, top: f32, ui: &ProxyPanel, bounds:
     }
 }
 
-fn unit_picker(
+pub(super) fn picker(
     c: &mut Canvas,
     m: &Model,
-    i: usize,
+    target: Target,
     ui: &ProxyPanel,
     picked: Option<usize>,
     offset: &mut f32,
 ) -> f32 {
-    let u = &m.units[i];
-    let running = u.profile.last_pid.is_some();
-    let r = inspector::head(c, 600., 574., &format!("设置实例代理 · {}", u.profile.name));
+    let unit = match target {
+        Target::Unit(i) => Some(&m.units[i]),
+        Target::Account(_) => None,
+    };
+    let running = unit.is_some_and(|u| u.profile.last_pid.is_some());
+    let pending = unit.is_some_and(|u| u.pending_proxy.is_some());
+    let h = (c.height - 28.).min(if unit.is_some() { 574. } else { 486. });
+    let title = unit.map_or_else(
+        || "设置账号代理".to_string(),
+        |u| format!("设置实例代理 · {}", u.profile.name),
+    );
+    let r = inspector::head(c, 600., h, &title);
     let (l, y) = (r.0 + 28., r.1);
-    workspace::number(c, Rect(l, y + 94., 29., 29.), u.number);
-    c.t(l + 41., y + 94., 355., &u.profile.name, 15, INK, true);
-    c.badge(
-        Rect(l + 480., y + 97., 62., 23.),
-        if running { "运行中" } else { "已停止" },
-        if running { GREEN } else { SUB },
-        if running { 0xe5f6ef } else { BG },
-    );
-    c.t(l, y + 145., 110., "当前网络", 14, SUB, false);
-    c.t(
-        l + 111.,
-        y + 145.,
-        427.,
-        u.proxy.map_or("默认网络", |id| m.proxy_name(id)),
-        14,
-        INK,
-        true,
-    );
-    c.fill(Rect(l, y + 187., 544., 1.), LINE, 0.);
-    c.t(
-        l,
-        y + 207.,
-        237.,
-        if running {
-            "下次启动时使用"
-        } else {
-            "选择实例网络"
-        },
-        15,
-        INK,
-        true,
-    );
+    let bottom = y + h;
+    let top = if let Some(u) = unit {
+        workspace::number(c, Rect(l, y + 94., 29., 29.), u.number);
+        c.t(l + 41., y + 94., 355., &u.profile.name, 15, INK, true);
+        c.badge(
+            Rect(l + 480., y + 97., 62., 23.),
+            if running { "运行中" } else { "已停止" },
+            if running { GREEN } else { SUB },
+            if running { 0xe5f6ef } else { BG },
+        );
+        c.t(l, y + 145., 110., "当前网络", 14, SUB, false);
+        c.t(
+            l + 111.,
+            y + 145.,
+            427.,
+            u.proxy.map_or("默认网络", |id| m.proxy_name(id)),
+            14,
+            INK,
+            true,
+        );
+        c.fill(Rect(l, y + 187., 544., 1.), LINE, 0.);
+        c.t(
+            l,
+            y + 207.,
+            237.,
+            if running {
+                "下次启动时使用"
+            } else {
+                "选择实例网络"
+            },
+            15,
+            INK,
+            true,
+        );
+        y + 242.
+    } else {
+        if let Target::Account(k) = target {
+            let (via, id) = description(m, target);
+            c.t(l, y + 88., 316., &m.account_label(k), 15, INK, true);
+            c.right(
+                l + 315.,
+                y + 88.,
+                228.,
+                &id.map_or(via.clone(), |i| format!("{via} · {}", m.proxy_name(i))),
+                13,
+                SUB,
+                false,
+            );
+            c.fill(Rect(l, y + 128., 544., 1.), LINE, 0.);
+        }
+        y + 146.
+    };
+    let tools = if unit.is_some() { y + 202. } else { y + 20. };
     if ui.node_filter.is_empty() {
         c.tile(
-            Rect(l + 460., y + 202., 32., 32.),
+            Rect(l + 404., tools, 32., 32.),
             "search",
             ("proxyFind", 0),
             false,
         );
     } else {
         c.button(
-            Rect(l + 329., y + 202., 159., 32.),
+            Rect(l + 305., tools, 128., 32.),
             "清除筛选",
             ("proxyShowAll", 0),
             0,
         );
     }
     c.tile(
-        Rect(l + 508., y + 202., 32., 32.),
+        Rect(l + 448., tools, 32., 32.),
         "folder",
         ("proxyFile", 0),
         false,
@@ -527,14 +556,15 @@ fn unit_picker(
                 .map(|(k, _)| Some(k)),
         )
         .collect::<Vec<_>>();
-    let limit = (rows.len() as f32 * 47. - 188.).max(0.);
+    let viewport = (bottom - top - 137.).max(48.);
+    let limit = (rows.len() as f32 * 47. - viewport).max(0.);
     *offset = offset.clamp(0., limit);
-    let top = y + 242.;
-    c.clip(Rect(l - 1., top, 546., 188.));
+
+    c.clip(Rect(l - 1., top, 546., viewport));
     for (idx, &k) in rows.iter().enumerate() {
         let yy = top + idx as f32 * 47. - *offset;
         let a = yy.max(top);
-        let b = (yy + 47.).min(top + 188.);
+        let b = (yy + 47.).min(top + viewport);
         if a >= b {
             continue;
         }
@@ -551,7 +581,14 @@ fn unit_picker(
             l + 39.,
             yy + 10.,
             356.,
-            k.map_or("默认网络", |j| m.proxies[j].name.as_str()),
+            k.map_or(
+                if unit.is_some() {
+                    "默认网络"
+                } else {
+                    "跟随实例 · 默认网络"
+                },
+                |j| m.proxies[j].name.as_str(),
+            ),
             14,
             INK,
             on,
@@ -572,32 +609,39 @@ fn unit_picker(
     }
     c.pop();
     if limit > 0. {
-        let h = (188. * 188. / (limit + 188.)).max(20.);
+        let h = (viewport * viewport / (limit + viewport)).max(20.);
         c.fill(
-            Rect(l + 549., top + *offset / limit * (188. - h), 4., h),
+            Rect(l + 549., top + *offset / limit * (viewport - h), 4., h),
             LINE,
             2.,
         );
     }
-    let note = if u.pending_proxy.is_some() {
-        format!(
+    let note = match unit {
+        Some(u) if pending => format!(
             "已预设 {}，当前连接保持不变。",
             u.launch_proxy().map_or("默认网络", |id| m.proxy_name(id))
-        )
-    } else if running {
-        format!("只更改「{}」的网络。当前连接保持不变。", u.profile.name)
-    } else {
-        "仅适用于遵循代理设置的程序，指定节点不可用时不自动直连。".into()
+        ),
+        Some(u) if running => format!("只更改「{}」的网络。当前连接保持不变。", u.profile.name),
+        Some(_) => "指定节点不可用时不会自动直连。只适用于遵循代理设置的程序。".into(),
+        None => "只影响账号授权、验证与刷新等请求。指定节点不可用时不会自动直连。".into(),
     };
-    c.fill(Rect(l, y + 441., 544., 46.), BG, 8.);
-    c.glyph("info", l + 13., y + 456., 16., SUB);
-    c.t(l + 40., y + 451., 495., &note, 13, SUB, false);
-    if u.pending_proxy.is_some() {
+    c.fill(Rect(l, bottom - 127., 544., 46.), BG, 8.);
+    c.glyph("info", l + 13., bottom - 112., 16., SUB);
+    c.t(l + 40., bottom - 117., 495., &note, 13, SUB, false);
+    if pending {
         c.button(
-            Rect(l, y + 522., 104., 36.),
+            Rect(l, bottom - 52., 104., 36.),
             "撤销预设",
             ("proxyRevert", 0),
             0,
+        );
+    }
+    if unit.is_none() && picked.is_some() {
+        c.button(
+            Rect(l, bottom - 52., 143., 36.),
+            "恢复跟随实例",
+            ("proxyClear", 0),
+            4,
         );
     }
     inspector::footer(
@@ -616,259 +660,5 @@ fn unit_picker(
         },
         false,
     );
-    limit
-}
-pub(super) fn picker(
-    c: &mut Canvas,
-    m: &Model,
-    target: Target,
-    ui: &ProxyPanel,
-    picked: Option<usize>,
-    offset: &mut f32,
-) -> f32 {
-    if let Target::Unit(i) = target {
-        if c.height >= 598. {
-            return unit_picker(c, m, i, ui, picked, offset);
-        }
-    }
-    let h = (c.height - 40.).min(568.);
-    let title = match target {
-        Target::Unit(i) => format!(
-            "实例代理  ·  {:02} {}",
-            m.units[i].number, m.units[i].profile.name
-        ),
-        Target::Account(k) => format!("账号代理  ·  {}", m.account_label(k)),
-        Target::NewAccount => "账号代理  ·  首次授权".to_owned(),
-    };
-    let (x, y) = box_head(c, 640., h, &title);
-    let l = x + 24.;
-    let bottom = y + h;
-    let running_unit = match target {
-        Target::Unit(i) if m.units[i].profile.last_pid.is_some() => Some(&m.units[i]),
-        _ => None,
-    };
-    let running = running_unit.is_some();
-    let pending = running_unit.is_some_and(|u| u.pending_proxy.is_some());
-    let current = ui.selection(m, target);
-    let selected = if let Some(unit) = running_unit {
-        format!(
-            "当前窗口  ·  {}",
-            unit.proxy.map_or("默认网络", |id| m.proxy_name(id))
-        )
-    } else if let Some(id) = current {
-        format!("当前节点  ·  {}", m.proxy_name(id))
-    } else if let Target::Account(_) = target {
-        let (via, id) = description(m, target);
-        id.map_or_else(
-            || "当前使用默认网络".to_owned(),
-            |id| format!("{}  ·  {}", via, m.proxy_name(id)),
-        )
-    } else {
-        "当前使用默认网络".to_owned()
-    };
-    c.glyph("globe", l, y + 88., 17., BLUE);
-    c.t(l + 25., y + 83., 300., &selected, 14, INK, true);
-    if !m.proxies.is_empty() {
-        if ui.node_filter.is_empty() {
-            c.button(
-                Rect(l + 335., y + 79., 111., 36.),
-                "搜索节点",
-                ("proxyFind", 0),
-                0,
-            );
-        } else {
-            c.button(
-                Rect(l + 335., y + 79., 111., 36.),
-                "显示全部",
-                ("proxyShowAll", 0),
-                0,
-            );
-        }
-    }
-    c.action(
-        Rect(l + 456., y + 79., 136., 36.),
-        "folder",
-        "导入 YAML",
-        ("proxyFile", 0),
-        false,
-    );
-    let next = format!(
-        "下次启动  ·  {}。已打开的窗口保持原网络。",
-        current.map_or("默认网络", |id| m.proxy_name(id))
-    );
-    let (status, color) = if pending {
-        (next.as_str(), AMBER)
-    } else if running {
-        (
-            "实例正在运行。保存后下次启动生效，当前窗口和跟随该实例的账号保持原网络。",
-            AMBER,
-        )
-    } else if !proxy::installed() {
-        (
-            "使用代理前请在「代理管理」安装内核。缺少内核时，已分配代理的请求会失败。",
-            AMBER,
-        )
-    } else if matches!(target, Target::Unit(_)) {
-        (
-            "下次启动桌面版或 CLI 时生效。未设置专用代理的账号会跟随此实例。",
-            SUB,
-        )
-    } else {
-        (
-            "用于内置授权、验证、额度刷新、唤醒和测智。不会更改客户端的实例代理。",
-            SUB,
-        )
-    };
-    c.t(l, y + 120., 592., status, 13, color, false);
-    let top = y + 164.;
-    let height = bottom - 137. - top;
-    let list = Rect(l, top, 592., height);
-    c.fill(list, BG, 10.);
-    let rows = m
-        .proxies
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| {
-            ui.node_filter.is_empty() || node.name.to_lowercase().contains(&ui.node_filter)
-        })
-        .collect::<Vec<_>>();
-    let count = rows.len();
-    let limit = (count as f32 * 41. + 10. - height).max(0.);
-    *offset = offset.min(limit);
-    if count == 0 && !ui.node_filter.is_empty() {
-        c.center(list, "没有匹配的节点，点击重新搜索", 14, BLUE, false);
-        c.hit(list, ("proxyFind", 0));
-    } else if count == 0 {
-        let mid = top + height * 0.5;
-        c.center(
-            Rect(l, mid - 34., 592., 28.),
-            "从 Mihomo / Clash 配置中选择一个节点",
-            15,
-            INK,
-            true,
-        );
-        c.center(
-            Rect(l, mid + 2., 592., 25.),
-            "只读取 proxies 列表，不导入分流规则、订阅和系统设置。",
-            13,
-            SUB,
-            false,
-        );
-        c.hit(list, ("proxyFile", 0));
-    } else {
-        c.clip(list);
-        for (position, (index, node)) in rows.into_iter().enumerate() {
-            let row = top + 5. + position as f32 * 41. - *offset;
-            let start = row.max(top);
-            let end = (row + 40.).min(top + height);
-            if start >= end {
-                continue;
-            }
-            let rect = Rect(l + 6., row, 577., 40.);
-            c.hit(
-                Rect(rect.0, start, rect.2, end - start),
-                ("proxyPick", index),
-            );
-            let on = picked == Some(index);
-            if on || c.over(rect) {
-                c.fill(rect, if on { LIGHT } else { PAPER }, 7.);
-            }
-            if on {
-                c.glyph("check", l + 18., row + 12., 16., BLUE);
-            }
-            c.t(
-                l + 44.,
-                row + 7.,
-                410.,
-                &node.name,
-                14,
-                if on { BLUE } else { INK },
-                on,
-            );
-            c.right(
-                l + 459.,
-                row + 7.,
-                108.,
-                &node.kind.to_uppercase(),
-                12,
-                SUB,
-                true,
-            );
-        }
-        c.pop();
-        if limit > 0. {
-            let thumb = (height * height / (height + limit)).max(25.);
-            c.fill(
-                Rect(
-                    l + 585.,
-                    top + (height - thumb) * *offset / limit,
-                    4.,
-                    thumb,
-                ),
-                LINE,
-                2.,
-            );
-        }
-    }
-    let footnote = if matches!(target, Target::Unit(_)) {
-        "代理仅覆盖遵循代理设置的程序，无法强制接管全部 UDP 和 DNS。"
-    } else {
-        "取消专用代理后将跟随绑定实例。两者均未设置时使用默认网络。"
-    };
-    c.t(
-        l,
-        bottom - 130.,
-        592.,
-        &format!("显示 {count} 个节点。节点不可用时请求失败，不自动改用其他出口。"),
-        13,
-        SUB,
-        false,
-    );
-    c.t(l, bottom - 105., 592., footnote, 12, AMBER, false);
-    if current.is_some() {
-        c.button(
-            Rect(l, bottom - 61., 133., 36.),
-            if running {
-                "下次使用默认网络"
-            } else if matches!(target, Target::Unit(_)) {
-                "关闭实例代理"
-            } else {
-                "取消专用代理"
-            },
-            ("proxyClear", 0),
-            2,
-        );
-    }
-    if pending {
-        c.button(
-            Rect(
-                l + if current.is_some() { 146. } else { 0. },
-                bottom - 61.,
-                124.,
-                36.,
-            ),
-            "撤销预设",
-            ("proxyRevert", 0),
-            0,
-        );
-    }
-    c.button(
-        Rect(l + 358., bottom - 61., 94., 36.),
-        "取消",
-        ("back", 0),
-        0,
-    );
-    let save = Rect(l + 464., bottom - 61., 128., 36.);
-    let label = if running {
-        "下次启动使用"
-    } else {
-        "保存节点"
-    };
-    if picked.is_some() {
-        c.button(save, label, ("proxySave", 0), 1);
-    } else {
-        c.fill(save, BG, 8.);
-        c.center(save, label, 14, SUB, true);
-    }
     limit
 }

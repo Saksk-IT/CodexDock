@@ -74,7 +74,6 @@ pub struct Route {
 pub enum Target {
     Account(usize),
     Unit(usize),
-    NewAccount,
 }
 
 impl Account {

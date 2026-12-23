@@ -621,15 +621,31 @@ fn native_window_and_controls() {
         assert!(!saved.taskbar_sessions && !saved.needs_desktop_link(0));
         assert_eq!((saved.refresh, saved.running_interval()), (180, 30));
         assert!(!saved.updates.install_on_exit);
-        a.act(("add", 0));
+        a.act(("addSheet", 0));
         snapshot(&mut a, "add");
-        a.act(("files", 0));
+        a.dismiss();
+        a.act(("importSheet", 0));
         snapshot(&mut a, "files");
+        a.dismiss();
+        let import_files =
+            |a: &mut crate::app::App, paths: &[std::path::PathBuf]| -> anyhow::Result<()> {
+                a.act(("importSheet", 0));
+                if let Err(e) = a.inspector.load_sources(paths) {
+                    a.dismiss();
+                    return Err(e);
+                }
+                assert!(!a.inspector.update_existing);
+                a.act(("updateExisting", 0));
+                a.act(("reviewImport", 0));
+                assert!(a.inspector.page == crate::app::inspector::Page::CheckImport);
+                a.act(("applyImport", 0));
+                Ok(())
+            };
         let fixture = t.0.join("fixture.json");
         let raw = r#"[{"email":"First@example.com","tags":["B","A"],"group_name":"demo","account_structure":"personal"},{"email":"Second@example.com","account_note":"note"}]"#;
         std::fs::write(&fixture, raw).unwrap();
         let files = std::slice::from_ref(&fixture);
-        a.import_files(files).unwrap();
+        import_files(&mut a, files).unwrap();
         assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.operations.is_empty());
         assert_eq!(a.page, 1);
         assert_eq!(a.data.accounts.len(), 2);
@@ -641,32 +657,32 @@ fn native_window_and_controls() {
         assert_eq!(first.tags, ["B", "A"]);
         assert_eq!(first.structure, "personal");
         assert_eq!(first.group, "demo");
-        a.import_files(files).unwrap();
+        import_files(&mut a, files).unwrap();
         assert_eq!(a.data.accounts.len(), 2);
         std::fs::write(
             &fixture,
             r#"[{"email":"first@example.com","account_name":"Updated name","tags":["A","B"]}]"#,
         )
         .unwrap();
-        a.import_files(files).unwrap();
+        import_files(&mut a, files).unwrap();
         assert_eq!(a.data.accounts[0].contact.alias, "Updated name");
         assert_eq!(a.data.accounts[0].contact.tags, ["A", "B"]);
         assert_eq!(a.data.accounts[0].id, stored.accounts[0].id);
         std::fs::write(&fixture, r#"[{"email":"other@example.com"},{}]"#).unwrap();
-        assert!(a.import_files(files).is_err());
+        assert!(import_files(&mut a, files).is_err());
         assert_eq!(a.data.accounts.len(), 2);
         assert!(a.idle() && a.operations.is_empty());
         std::fs::write(&fixture,r#"[{"type":"codex","email":"third@example.com","id_token":"demo","access_token":"fake","account_id":"workspace","refresh_token":"fixture"}]"#).unwrap();
-        a.act(("files", 0));
-        a.import_files(files).unwrap();
+        import_files(&mut a, files).unwrap();
         assert_eq!(a.data.accounts[2].access, Access::Imported);
         assert!(a.form.is_none() && a.popup.is_none() && a.idle() && a.operations.is_empty());
         assert!(!t.0.join("profiles").exists());
         snapshot(&mut a, "imported");
-        a.act(("backup", 0));
-        assert_eq!(a.form.as_ref().unwrap().key, ("backup", 0));
-        a.act(("includePrivate", 0));
-        assert_eq!(a.form.as_ref().unwrap().key, ("backup", 1));
+        a.act(("exportSheet", 0));
+        assert!(!a.inspector.complete_export);
+        assert_eq!(a.inspector.export, [true, false, false]);
+        a.act(("fullExport", 0));
+        assert!(a.inspector.complete_export);
         snapshot(&mut a, "backup");
         a.dismiss();
         a.act(("nav", 0));
@@ -678,8 +694,9 @@ fn native_window_and_controls() {
             .iter()
             .any(|(_, key)| *key == ("candidate", 2)));
         a.dismiss();
-        a.act(("add", 0));
-        a.act(("text", 0));
+        a.act(("importSheet", 0));
+        a.act(("importMode", 1));
+        a.act(("pickSource", 0));
         assert!(a.form.is_some());
         snapshot(&mut a, "text");
         let input = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
@@ -701,6 +718,9 @@ fn native_window_and_controls() {
         .unwrap();
         a.act(("submit", 0));
         assert!(a.form.is_none());
+        assert_eq!(a.data.accounts.len(), 3);
+        a.act(("reviewImport", 0));
+        a.act(("applyImport", 0));
         let saved = Store::open(&t.0).unwrap().read().unwrap();
         assert_eq!(saved.accounts.len(), 5);
         assert!(saved.accounts[4].portable.is_some());
@@ -709,7 +729,7 @@ fn native_window_and_controls() {
         let invalid = t.0.join("bad.json");
         std::fs::write(&another, r#"{"email":"fourth@example.com"}"#).unwrap();
         std::fs::write(&invalid, "invalid-json").unwrap();
-        a.import_files(&[fixture, another, invalid]).unwrap();
+        import_files(&mut a, &[fixture, another, invalid]).unwrap();
         assert_eq!(a.form.as_ref().unwrap().key.0, "view");
         assert!(a.form.as_ref().unwrap().values().unwrap()[0].contains("bad.json"));
         assert_eq!(a.data.accounts.len(), 6);

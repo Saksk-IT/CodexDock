@@ -164,7 +164,6 @@ pub struct Entry {
 }
 pub const AUTH_SIZE: (f32, f32) = (648., 534.);
 pub struct Form {
-    pub mail_proxy: Option<(uuid::Uuid, String)>,
     pub title: String,
     pub key: Action,
     pub submit: String,
@@ -227,7 +226,6 @@ impl Form {
         let font_height = (15. * canvas.scale) as i32;
         let font = Self::input_font(font_height);
         let mut f = Self {
-            mail_proxy: None,
             title: title.to_string(),
             key,
             submit: submit.into(),
@@ -296,7 +294,7 @@ impl Form {
             };
             unsafe {
                 SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
-                if key.0 == "text" {
+                if key == ("panelInput", 5) {
                     // Leave room for the overflow sentinel checked by values().
                     SendMessageW(
                         hwnd,
@@ -316,17 +314,8 @@ impl Form {
             }
         }
         f.rect.3 = y + 90.;
-        if key.0 == "backup" {
-            f.rect.3 += 36.;
-        }
         if key.0 == "interval" {
             f.rect.3 = 280.;
-        }
-        if matches!(key.0, "mail" | "text" | "files") {
-            f.rect = Rect(240., 0., 640., if key.0 == "text" { 472. } else { 403. });
-            if let Some(field) = f.fields.first_mut() {
-                field.rect = Rect(23., 195., 594., if key.0 == "mail" { 38. } else { 153. });
-            }
         }
         if key.0 == "authorize" {
             f.rect = Rect(0., 0., AUTH_SIZE.0, AUTH_SIZE.1);
@@ -426,13 +415,6 @@ impl Form {
         let len = unsafe { GetWindowTextW(picker, &mut buf) } as usize;
         ensure!(len <= 128, "模型名称过长");
         TestSettings::new(&String::from_utf16_lossy(&buf[..len]), self.effort)
-    }
-    pub fn hide_inputs(&self) {
-        for field in &self.fields {
-            unsafe {
-                let _ = ShowWindow(field.hwnd, SW_HIDE);
-            }
-        }
     }
     pub fn layout(&mut self, c: &Canvas) {
         self.rect.1 = (c.height - self.rect.3) * 0.5;
@@ -544,153 +526,6 @@ impl Form {
         }
         Ok(values)
     }
-    fn add_account(&self, c: &mut Canvas) {
-        let Rect(x, y, w, h) = self.rect;
-        let key = self.key.0;
-        c.panel(self.rect);
-        c.t(x + 22., y + 26., 336., "添加账号", 18, INK, true);
-        c.tile(
-            Rect(x + w - 54., y + 22., 32., 32.),
-            "close",
-            ("back", 0),
-            false,
-        );
-        c.fill(Rect(x + 22., y + 71., 596., 43.), BG, 11.);
-        for (idx, (action, icon, label)) in [
-            ("mail", "globe", "内置浏览器授权"),
-            ("files", "folder", "JSON / 本机账号"),
-            ("text", "paste", "临时文本导入"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = Rect(x + 26. + idx as f32 * 196., y + 75., 193., 35.);
-            let selected = action == key;
-            let ink = if selected { BLUE } else { SUB };
-            c.hit(r, (action, 0));
-            if selected {
-                c.fade_round(Rect(r.0, r.1 + 1., r.2, r.3), INK, 7., 0.06);
-                c.fill(r, PAPER, 7.)
-            } else if c.over(r) {
-                c.fill(r, LINE, 7.)
-            }
-            c.glyph(icon, r.0 + 32., r.1 + 9.5, 16., ink);
-            c.t(r.0 + 55., r.1 + 4., 132., label, 13, ink, true);
-        }
-        c.glyph("guard", x + 22., y + 130., 15., GREEN);
-        c.t(x + 44., y + 125., 566., &self.help, 12, SUB, false);
-        match key {
-            "files" => {
-                for (i, icon, title, note, key, label) in [
-                    (
-                        0,
-                        "upload",
-                        "从 JSON 文件导入",
-                        "可多选 Cockpit Tools 和 CodexDock 导出的 JSON 文件。",
-                        "import",
-                        "选择文件",
-                    ),
-                    (
-                        1,
-                        "user",
-                        "读取本机账号",
-                        "通过 Codex CLI 核对本机已登录账号的邮箱和套餐。",
-                        "local",
-                        "获取账号",
-                    ),
-                ] {
-                    let yy = y + 162. + i as f32 * 84.;
-                    c.fill(Rect(x + 22., yy, 596., 74.), BG, 11.);
-                    c.glyph(icon, x + 39., yy + 26., 22., BLUE);
-                    c.t(x + 77., yy + 11., 362., title, 14, INK, true);
-                    c.t(x + 77., yy + 36., 388., note, 12, SUB, false);
-                    c.action(
-                        Rect(x + 492., yy + 20., 110., 35.),
-                        icon,
-                        label,
-                        (key, 0),
-                        i == 0,
-                    );
-                }
-            }
-            _ => {
-                let field = &self.fields[0];
-                c.t(x + 23., y + 163., 461., &field.label, 13, INK, true);
-                let r = field.rect;
-                c.outline(Rect(x + r.0, y + r.1, r.2, r.3), 0xd9dfe9, 8.);
-                if key == "mail" {
-                    c.fill(Rect(x + 22., y + 248., 596., 66.), BG, 10.);
-                    c.glyph("globe", x + 36., y + 272., 17., BLUE);
-                    let network = self
-                        .mail_proxy
-                        .as_ref()
-                        .map_or("默认网络", |(_, name)| name.as_str());
-                    c.t(
-                        x + 66.,
-                        y + 257.,
-                        351.,
-                        &format!("账号代理 · {network}"),
-                        13,
-                        INK,
-                        true,
-                    );
-                    c.t(
-                        x + 66.,
-                        y + 280.,
-                        351.,
-                        "登录、核对身份和首次刷新都使用此设置。",
-                        12,
-                        SUB,
-                        false,
-                    );
-                    c.button(
-                        Rect(x + 475., y + 264., 124., 34.),
-                        "选择代理",
-                        ("mailProxy", 0),
-                        0,
-                    );
-                }
-                let bottom = y + h - 56.;
-                c.button(Rect(x + 401., bottom, 60., 35.), "取消", ("back", 0), 0);
-                c.action(
-                    Rect(x + 470., bottom, 148., 35.),
-                    if key == "mail" { "globe" } else { "plus" },
-                    &self.submit,
-                    ("submit", 0),
-                    true,
-                );
-                if key == "mail" {
-                    c.glyph("plus", x + 23., bottom + 10., 15., BLUE);
-                    c.t(x + 44., bottom + 4., 190., "保存待授权卡片", 13, BLUE, true);
-                    c.hit(Rect(x + 22., bottom, 145., 35.), ("pending", 0));
-                }
-            }
-        }
-        let (error_y, error_width) = if key == "files" {
-            (h - 53., 512.)
-        } else {
-            (h - 87., w - 44.)
-        };
-        c.t(
-            x + 22.,
-            y + error_y,
-            error_width,
-            &self.error,
-            12,
-            RED,
-            false,
-        );
-        if key == "files" {
-            c.button(
-                Rect(x + 547., y + h - 56., 70., 35.),
-                "取消",
-                ("back", 0),
-                0,
-            )
-        }
-    }
-    // Keep the original text in the native read-only EDIT. Classification is
-    // only a label and is never used to choose a renderer or change the reply.
     pub fn show_reply(&mut self, canvas: &Canvas, text: &str, failed: bool) {
         let source = text.trim_start();
         self.reply_kind = Some(if failed {
@@ -754,10 +589,6 @@ impl Form {
             self.draw_reply(c, kind);
             return;
         }
-        if matches!(self.key.0, "mail" | "files" | "text") {
-            self.add_account(c);
-            return;
-        }
         let Rect(x, y, w, h) = self.rect;
         c.panel(self.rect);
         c.t(x + 26., y + 19., w - 90., &self.title, 20, INK, true);
@@ -785,20 +616,6 @@ impl Form {
                     c.glyph("check", r.0 + r.2 - 30., r.1 + 10., 16., BLUE);
                 }
             }
-        }
-        if self.key.0 == "backup" {
-            let action = ("includePrivate", 0);
-            crate::view::check(c, x + 27., y + 117., self.key.1 != 0, action);
-            c.t(
-                x + 53.,
-                y + 112.,
-                w - 80.,
-                "同时导出备注、密码、2FA 等私密信息和扩展字段",
-                13,
-                INK,
-                false,
-            );
-            c.hit(Rect(x + 49., y + 110., 338., 30.), action);
         }
         for e in &self.fields {
             let r = e.rect;

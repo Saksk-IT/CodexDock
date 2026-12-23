@@ -1231,12 +1231,6 @@ impl App {
         {
             self.sheet = 0.;
             match self.popup.take() {
-                Some(Popup::Proxy(Target::NewAccount)) => {
-                    self.form = self.proxy_ui.mail.take();
-                    if let Some(f) = &mut self.form {
-                        f.layout(&self.canvas);
-                    }
-                }
                 Some(Popup::TestResults(i)) => {
                     self.previews = Default::default();
                     // An open comparison can include pending tickets. Keep them
@@ -1294,47 +1288,6 @@ impl App {
         })
     }
     /// Same direct-file path as Cockpit Tools: import first, no quota or login job.
-    pub(crate) fn import_files(&mut self, paths: &[PathBuf]) -> Result<()> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut rows = Vec::new();
-        let mut failed = Vec::new();
-        for path in paths {
-            match transfer::read_file(path) {
-                Ok(batch) => rows.extend(batch),
-                Err(err) if paths.len() == 1 => return Err(err),
-                Err(err) => {
-                    let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    failed.push(format!("{file}    {err}"));
-                }
-            }
-        }
-        let total = rows.len();
-        let mut summary = "未导入账号".to_owned();
-        if total != 0 {
-            let (added, updated) = self.import_accounts(rows)?;
-            self.commit()?;
-            self.dismiss();
-            self.go(1);
-            summary = format!(
-                "新增 {added} 个，更新 {updated} 个，重复 {} 条",
-                total - added - updated
-            );
-        }
-        if failed.is_empty() {
-            self.toast(format!("已导入 {total} 条，{summary}"));
-        } else {
-            self.form(
-                ("view", 0),
-                "JSON 导入结果",
-                &format!("{summary}。以下 {} 个文件未导入。", failed.len()),
-                "关闭",
-                &[("*文件名与原因", failed.join("\r\n"))],
-            )?;
-        }
-        Ok(())
-    }
     pub fn act(&mut self, a: Action) {
         self.canvas.menu_focus = None;
         self.canvas.menu_actions.clear();
@@ -1392,12 +1345,6 @@ impl App {
                 }
                 _ => Ok(()),
             };
-        }
-        if key == "includePrivate" {
-            if let Some(f) = self.form.as_mut().filter(|f| f.key.0 == "backup") {
-                f.key.1 ^= 1;
-            }
-            return Ok(());
         }
         if matches!(key, "testMode" | "testEffort") {
             if let Some(f) = &mut self.form {
@@ -1503,14 +1450,6 @@ impl App {
             self.updater.restart = true;
             return Ok(());
         }
-        if key == "pending" {
-            if let Some(f) = &self.form {
-                let values = f.values()?;
-                self.submit(("savePending", 0), values)?;
-                self.dismiss();
-            }
-            return Ok(());
-        }
         if key == "submit" {
             if let Some(f) = &self.form {
                 if f.key.0 == "view" {
@@ -1532,10 +1471,8 @@ impl App {
                 }
                 self.submit(a, vals)?;
                 self.form = None;
-                if a.0 != "mail" {
-                    unsafe {
-                        let _ = SetFocus(self.hwnd);
-                    }
+                unsafe {
+                    let _ = SetFocus(self.hwnd);
                 }
             }
             return Ok(());
@@ -1765,12 +1702,6 @@ impl App {
             }
             "proxy" => self.open_proxy(Target::Unit(k)),
             "accountProxy" => self.open_proxy(Target::Account(k)),
-            "mailProxy" => {
-                let form = self.form.take().context("请先填写邮箱")?;
-                form.hide_inputs();
-                self.proxy_ui.mail = Some(form);
-                self.open_proxy(Target::NewAccount);
-            }
             "unitProbe" | "currentProbe" => return self.probe_unit(key, k),
             "proxyInspect" => {
                 self.proxy_manager("proxyTab", 0)?;
@@ -1789,18 +1720,6 @@ impl App {
                 self.toast("已取消恢复，现有目录保持不变");
             }
             "more" => self.popup = Some(Popup::More(k)),
-            "add" => self.handle(("mail", 0))?,
-            "files" => self.form(
-                ("files", 0),
-                "添加账号",
-                if self.data.refresh > 0 && self.data.auto_verify.verify_imported {
-                    "选择文件后直接导入。带登录信息的账号将在下次刷新账号池时自动验证。"
-                } else {
-                    "选择文件后直接导入。手动刷新或切换实例时验证登录状态。"
-                },
-                "导入",
-                &[],
-            )?,
             "pick" => {
                 self.check_unit(k)?;
                 self.picked = None;
@@ -1962,24 +1881,6 @@ impl App {
                     self.pump()
                 }
             }
-            "local" => {
-                self.form = None;
-                self.enqueue(0, Job::Local)
-            }
-            "mail" => self.form(
-                ("mail", 0),
-                "内置浏览器授权",
-                "请填写本人账号邮箱。每次打开内置浏览器都会创建独立的临时会话。",
-                "打开内置浏览器",
-                &[("账号邮箱", String::new())],
-            )?,
-            "text" => self.form(
-                ("text", 0),
-                "批量导入账号",
-                "每行一个账号。密码和 2FA 密钥仅在本机加密保存，导入后仍需本人授权。",
-                "导入账号",
-                &[("*邮箱 或 邮箱----密码----2FA 密钥", String::new())],
-            )?,
             "login" => self.start_login(k, false)?,
             "edit" => {
                 let a = &self.data.accounts[k].contact;
@@ -2016,15 +1917,6 @@ impl App {
                     .count();
                 ensure!(n > 0, "所选账号仍被实例占用，请先解除绑定");
                 self.form(("remove",0),"删除所选账号",&format!("将移除 {n} 条账号资料及任务记录。跳过占用中的账号，保留磁盘上的 Codex 工作目录。"),"确认删除",&[])?;
-            }
-            "backup" => {
-                let n = self.batch().len();
-                ensure!(n > 0, "没有可导出的账号资料");
-                self.form(("backup",0),"导出 JSON · Cockpit Tools",&format!("将导出 {n} 个账号及其标签、分组和登录信息。JSON 为明文，拿到文件的人可能使用这些账号，请妥善保管。"),"选择保存位置",&[])?;
-            }
-            "import" => {
-                let paths = file_dialog(self.hwnd, false)?;
-                self.import_files(&paths)?;
             }
             "credit" => {
                 let a = &self.data.accounts[k];
@@ -2379,43 +2271,6 @@ impl App {
                 let i = k / 100000;
                 self.begin(i, k % 100000, self.data.units[i].profile.last_pid.is_some())?
             }
-            "text" => {
-                let input = zeroize::Zeroizing::new(v);
-                let rows = transfer::parse_text(&input[0])?;
-                let total = rows.len();
-                let (added, updated) = self.import_accounts(rows)?;
-                self.commit()?;
-                self.go(1);
-                self.toast(format!(
-                    "新增 {added} 个，更新 {updated} 个，重复 {} 条",
-                    total - added - updated
-                ));
-                return Ok(());
-            }
-            "mail" | "savePending" => {
-                let proxy = self
-                    .form
-                    .as_ref()
-                    .and_then(|form| form.mail_proxy.as_ref().map(|(id, _)| *id));
-                self.data.route(proxy)?;
-                let n = self
-                    .data
-                    .import(vec![Contact {
-                        email: v[0].clone(),
-                        ..Default::default()
-                    }])?
-                    .len();
-                ensure!(n == 1, "此邮箱已存在，请在账号库重新授权");
-                self.data.accounts.last_mut().unwrap().proxy = proxy;
-                self.commit()?;
-                self.go(1);
-                if key == "mail" {
-                    self.start_login(self.data.accounts.len() - 1, true)?;
-                } else {
-                    self.toast("已保存待授权账号");
-                }
-                return Ok(());
-            }
             "edit" => {
                 let mut contact = self.data.accounts[k].contact.clone();
                 contact.alias = v[0].clone();
@@ -2424,27 +2279,6 @@ impl App {
                 contact.note = v[3].clone();
                 contact.clean()?;
                 self.data.accounts[k].edit_contact(contact);
-            }
-            "backup" => {
-                if let Some(path) = file_dialog(self.hwnd, true)?.pop() {
-                    ensure!(
-                        path.extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("json")),
-                        "请选择 JSON 文件"
-                    );
-                    let accounts: Vec<_> = self
-                        .batch()
-                        .into_iter()
-                        .map(|i| &self.data.accounts[i])
-                        .collect();
-                    let contents = transfer::export(&accounts, &self.root, k != 0)?;
-                    transfer::write_atomic(&path, &contents)?;
-                    self.toast(format!(
-                        "已导出 {} 个账号，请妥善保管 JSON 文件",
-                        accounts.len()
-                    ))
-                }
-                return Ok(());
             }
             "remove" => {
                 self.check_removal()?;

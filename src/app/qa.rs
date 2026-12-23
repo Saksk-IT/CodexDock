@@ -272,22 +272,21 @@ impl App {
         self.tasks.finish(ticket);
         self.act(("proxyClear", 0));
         assert_eq!(lookup(self, 0, Job::Refresh), Some(shared));
-        self.act(("add", 0));
+        self.act(("addSheet", 0));
+        self.act(("profileField", 0));
         unsafe {
             let input = FindWindowExW(self.hwnd, None, w!("Edit"), None).unwrap();
             SetWindowTextW(input, w!("proxy-new@example.com")).unwrap();
         }
+        self.act(("submit", 0));
         self.draw().unwrap();
-        self.click_visible(("mailProxy", 0));
+        self.click_visible(("profileNetwork", 0));
         self.draw().unwrap();
-        self.click_visible(("proxyPick", 1));
-        self.draw().unwrap();
-        self.click_visible(("proxySave", 0));
+        self.click_visible(("draftProxy", 2));
         snapshot(self, "proxy-add");
-        let f = self.form.as_ref().unwrap();
-        assert_eq!(f.values().unwrap()[0], "proxy-new@example.com");
-        assert_eq!(f.mail_proxy.as_ref().unwrap().0, dedicated);
-        self.act(("pending", 0));
+        assert_eq!(self.inspector.contact.email, "proxy-new@example.com");
+        assert_eq!(self.inspector.network, Some(dedicated));
+        self.click_visible(("saveContacts", 0));
         assert_eq!(self.data.accounts.last().unwrap().proxy, Some(dedicated));
         self.data = saved;
         self.db.save_proxies(&[]).unwrap();
@@ -957,7 +956,9 @@ impl App {
             .unwrap()
             .hourly_reset_time = None;
         self.act(("nav", 1));
-        self.act(("text", 0));
+        self.act(("importSheet", 0));
+        self.act(("importMode", 1));
+        self.act(("pickSource", 0));
         let fill = |hwnd, s: &str| unsafe {
             let input = FindWindowExW(hwnd, None, w!("Edit"), None).unwrap();
             SetWindowTextW(input, &HSTRING::from(s)).unwrap();
@@ -967,6 +968,8 @@ impl App {
             "demo@example.com----demo-pass----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
         );
         self.act(("submit", 0));
+        self.act(("reviewImport", 0));
+        self.act(("applyImport", 0));
         assert_eq!(self.data.accounts.len(), 4);
         let homes: Vec<_> = self
             .data
