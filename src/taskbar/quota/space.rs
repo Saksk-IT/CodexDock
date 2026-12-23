@@ -38,20 +38,37 @@ unsafe fn buttons(shell: HWND) -> Result<Vec<RECT>> {
     Ok(result)
 }
 
-pub(super) fn free(mut area: RECT, buttons: &[RECT]) -> Option<RECT> {
-    if buttons.is_empty() {
+// UIA and the HWND bounds can disagree by a pixel at either edge, e.g.
+// a tray button beginning at 3261 and TrayNotifyWnd beginning at 3262.
+// Subtract the actual occupied spans instead of advancing past every button.
+pub(super) fn free(area: RECT, buttons: &[RECT]) -> Option<RECT> {
+    if buttons.is_empty() || area.left >= area.right || area.top >= area.bottom {
         return None;
     }
-    for button in buttons {
-        if button.bottom > area.top
-            && button.top < area.bottom
-            && button.left < area.right
-            && button.right > area.left
-        {
-            area.left = area.left.max(button.right);
+    let mut spans: Vec<_> = buttons
+        .iter()
+        .filter(|r| r.bottom > area.top && r.top < area.bottom && r.bottom > r.top)
+        .map(|r| (r.left.max(area.left), r.right.min(area.right)))
+        .filter(|(l, r)| l < r)
+        .collect();
+    spans.sort_unstable();
+    let mut cursor = area.left;
+    let mut gap = None;
+    let mut widest = 0;
+    for (left, right) in spans.into_iter().chain([(area.right, area.right)]) {
+        let width = left - cursor;
+        if width > 0 && width >= widest {
+            // Prefer the slot nearest the notification area on ties.
+            gap = Some(RECT {
+                left: cursor,
+                right: left,
+                ..area
+            });
+            widest = width;
         }
+        cursor = cursor.max(right);
     }
-    (area.left < area.right).then_some(area)
+    gap
 }
 
 fn read(id: usize) -> Option<Vec<RECT>> {

@@ -215,3 +215,142 @@ fn native_strip_stays_after_hide_and_routes_instance_clicks() {
         SetThreadDpiAwarenessContext(previous);
     }
 }
+
+#[test]
+fn tray_rounding_does_not_discard_the_entire_gap() {
+    let area = RECT {
+        left: 2100,
+        top: 2064,
+        right: 3262,
+        bottom: 2160,
+    };
+    let button = |left, right| RECT {
+        left,
+        right,
+        ..area
+    };
+    let buttons = [
+        button(3261, 3325),
+        button(2277, 2365),
+        button(2013, 2101),
+        button(2101, 2189),
+        button(2189, 2277),
+    ];
+    let free = space::free(area, &buttons).unwrap();
+    assert_eq!(free, button(2365, 3261));
+    let fit = Layout::fit(free, 192, 2).unwrap();
+    assert_eq!(fit.count, 2);
+    assert_eq!((fit.rect.left, fit.rect.right), (2861, 3253));
+    assert!(buttons
+        .iter()
+        .all(|b| fit.rect.right <= b.left || fit.rect.left >= b.right));
+    assert_eq!(fit.hit(195), Some(0));
+    assert_eq!(fit.hit(196), Some(1));
+}
+
+#[test]
+fn overlapping_and_unsorted_shell_buttons_leave_only_contiguous_space() {
+    let area = RECT {
+        left: 0,
+        right: 500,
+        top: 0,
+        bottom: 48,
+    };
+    let span = |left, right| RECT {
+        left,
+        right,
+        ..area
+    };
+    assert_eq!(space::free(area, &[]), None);
+    assert_eq!(space::free(area, &[span(-40, 230), span(200, 530)]), None);
+    assert_eq!(
+        space::free(
+            area,
+            &[
+                span(390, 499),
+                span(170, 220),
+                span(-30, 10),
+                span(160, 219)
+            ]
+        ),
+        Some(span(220, 390))
+    );
+    assert_eq!(
+        space::free(
+            area,
+            &[
+                span(200, 300),
+                RECT {
+                    top: 48,
+                    bottom: 96,
+                    ..area
+                }
+            ]
+        ),
+        Some(span(300, 500))
+    );
+    for dpi in [96, 120, 144, 192] {
+        let free = space::free(area, &[span(-100, 1), span(499, 520)]).unwrap();
+        let layout = Layout::fit(
+            RECT {
+                bottom: 48 * dpi as i32 / 96,
+                ..free
+            },
+            dpi,
+            6,
+        )
+        .unwrap();
+        assert!(layout.rect.left > 1 && layout.rect.right < 499);
+    }
+}
+
+#[test]
+fn headless_tray_boundary_shows_two_native_slots_without_activation() {
+    if std::env::var_os("CODEXDOCK_HEADLESS").is_none() {
+        return;
+    }
+    use windows::Win32::UI::HiDpi::*;
+    unsafe {
+        // Use our own inactive desktop and an owned stand-in for the shell.
+        if FindWindowW(w!("Shell_TrayWnd"), None).is_ok() {
+            return;
+        }
+        let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let shell = create().unwrap();
+        let area = RECT {
+            left: 2100,
+            top: 2064,
+            right: 3262,
+            bottom: 2160,
+        };
+        let gap = space::free(
+            area,
+            &[
+                RECT {
+                    right: 2365,
+                    ..area
+                },
+                RECT {
+                    left: 3261,
+                    right: 3325,
+                    ..area
+                },
+            ],
+        )
+        .unwrap();
+        let layout = Layout::fit(gap, 192, 2).unwrap();
+        let mut bar = QuotaBar::default();
+        bar.items = running().running_quotas()[..2].to_vec();
+        bar.show(shell, layout).unwrap();
+        assert!(IsWindowVisible(bar.hwnd).as_bool());
+        assert_ne!(GetForegroundWindow(), bar.hwnd);
+        assert_eq!(bounds(bar.hwnd), Some(layout.rect));
+        assert_eq!(bar.number_at(0), Some(1));
+        assert_eq!(bar.number_at(391), Some(2));
+        bar.sync(Vec::new());
+        assert!(!IsWindowVisible(bar.hwnd).as_bool());
+        drop(bar);
+        DestroyWindow(shell).unwrap();
+        SetThreadDpiAwarenessContext(prev);
+    }
+}
