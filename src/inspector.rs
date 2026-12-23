@@ -31,12 +31,12 @@ pub(super) fn footer(
         c.hit(button, action);
         let color = if c.over(button) {
             if c.pressed == Some(action) {
-                0x9d2030
+                0x941f31
             } else {
-                0xbc2638
+                0xaa2738
             }
         } else {
-            0xd53545
+            RED
         };
         c.fill(button, color | FIXED, 8.);
         c.center(button, label, 13, PAPER | FIXED, true);
@@ -84,9 +84,9 @@ pub(super) fn hint(c: &Canvas, r: Rect, text: &str) {
     c.glyph("info", r.0 + 13., r.1 + 14., 17., 0xaa560e);
     c.t(r.0 + 40., r.1 + 10., r.2 - 48., text, 13, 0x35425a, false);
 }
-pub(super) fn message(c: &mut Canvas, n: &Message, action: Action) {
+pub(super) fn message(c: &mut Canvas, n: &Message, action: Action, error: &str) {
     let (w, h) = if n.unit { (608., 272.) } else { (594., 260.) };
-    let r = head(c, w, h, &n.title);
+    let r = head(c, w, h + if error.is_empty() { 0. } else { 54. }, &n.title);
     let y = r.1 + if n.unit { 113. } else { 112. };
     c.glyph(
         if n.icon.is_empty() { "info" } else { n.icon },
@@ -95,7 +95,14 @@ pub(super) fn message(c: &mut Canvas, n: &Message, action: Action) {
         24.,
         if n.warning { RED } else { BLUE },
     );
-    c.t(r.0 + 66., y - 13., w - 94., &n.line, 14, INK, true);
+    if n.line.chars().count() > 60 {
+        c.wrap(Rect(r.0 + 66., y - 15., w - 94., 43.), &n.line, 14, INK);
+    } else {
+        c.t(r.0 + 66., y - 13., w - 94., &n.line, 14, INK, true);
+    }
+    if !error.is_empty() {
+        c.wrap(Rect(r.0 + 28., r.1 + h - 65., w - 56., 48.), error, 13, RED);
+    }
     c.wrap(
         Rect(r.0 + 28., y + 34., w - 56., h - 220.),
         &n.info,
@@ -544,11 +551,11 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     ("writeExport", 0)
                 }
                 _ => {
-                    message(c, &d.notice, ("noticeOK", 0));
+                    message(c, &d.notice, ("noticeOK", 0), "");
                     return 0.;
                 }
             };
-            message(c, &n, action);
+            message(c, &n, action, "");
         }
         Import | Export => {
             let imp = d.page == Import;

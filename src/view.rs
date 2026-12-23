@@ -1250,7 +1250,11 @@ impl App {
         }
         if let Some(f) = &self.form {
             self.previews.place(None, c);
-            f.draw(c, &self.updater);
+            if let Some(n) = &f.unit_confirmation {
+                inspector::message(c, n, ("submit", 0), &f.error);
+            } else {
+                f.draw(c, &self.updater);
+            }
             if let (Some(Popup::TestResults(i)), ("view", k)) = (self.popup, f.key) {
                 let Rect(x, y, _, h) = f.rect;
                 activity::result_flag(

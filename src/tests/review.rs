@@ -715,6 +715,20 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         press(a, ("archiveUnit", 2));
         shot(a, "archive");
         a.dismiss();
+        a.act(("unitSheet", 0));
+        shot(a, "edit");
+        a.dismiss();
+        for (key, i, name) in [
+            ("choose", 3, "swconfirm"),
+            ("restart", 0, "restart"),
+            ("stop", 0, "shutdown"),
+            ("release", 2, "unbind"),
+        ] {
+            a.act((key, i));
+            assert!(a.form.as_ref().unwrap().unit_confirmation.is_some());
+            shot(a, name);
+            a.dismiss();
+        }
         let saved = std::mem::take(&mut a.ui.completed);
         a.unit_feedback(1, "start");
         shot(a, "launch");
@@ -734,6 +748,31 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             a.scope = Some(i);
             a.page = DETAIL;
             a.ui.tab = 0;
+            let mut cases = if i == 2 {
+                vec![("release", i, "unbind".to_owned())]
+            } else {
+                vec![
+                    ("restart", i, "restart".to_owned()),
+                    ("stop", i, "quit".to_owned()),
+                ]
+            };
+            cases.extend(
+                (3..7).map(|target| ("choose", i * 100000 + target, format!("confirm{target}"))),
+            );
+            for (key, n, label) in cases {
+                a.act((key, n));
+                let f = a.form.as_ref().unwrap();
+                assert!(f.unit_confirmation.as_ref().unwrap().unit);
+                assert_eq!(f.key.1, n);
+                shot(a, &format!("unit{i}_{label}"));
+                assert!(a
+                    .canvas
+                    .hits
+                    .iter()
+                    .any(|(_, action)| *action == ("submit", 0)));
+                a.act(("back", 0));
+                assert!(a.form.is_none() && a.idle());
+            }
             for (key, label) in [
                 ("unitSheet", "edit"),
                 ("editClient", "client"),

@@ -184,6 +184,7 @@ pub struct Form {
     pub install_on_exit: bool,
     other_prompt: String,
     reply_kind: Option<&'static str>,
+    pub unit_confirmation: Option<crate::app::inspector::Notice>,
 }
 impl Drop for Form {
     fn drop(&mut self) {
@@ -251,6 +252,7 @@ impl Form {
             install_on_exit: true,
             other_prompt: String::new(),
             reply_kind: None,
+            unit_confirmation: None,
         };
         let mut y = if help.is_empty() { 56. } else { 111. };
         if key.0 == "libraryTest" {

@@ -1803,27 +1803,7 @@ impl App {
                 self.picked = None;
                 self.popup = Some(Popup::Pick(k))
             }
-            "choose" => {
-                let i = k / 100000;
-                let id = k % 100000;
-                let a = &self.data.accounts[id];
-                let info = format!(
-                    "仅更改实例 {:02}。新账号为 {}。{}{}",
-                    self.data.units[i].number,
-                    self.data.account_label(id),
-                    if self.data.units[i].profile.last_pid.is_some() {
-                        "保留本机项目与会话。请先保存，重启时会结束托盘进程。"
-                    } else {
-                        "保留本机项目与会话，绑定后可启动。"
-                    },
-                    if a.low_quality() {
-                        "此账号已标记降智。"
-                    } else {
-                        ""
-                    }
-                );
-                self.form(("assign", k), "确认切换账号", &info, "确认切换", &[])?;
-            }
+            "choose" => self.confirm_unit(("assign", k))?,
             "run" => {
                 if let Some(id) = self.data.account(k) {
                     self.refresh_process(k)?;
@@ -1851,32 +1831,8 @@ impl App {
                 "关闭并重启",
                 &[],
             )?,
-            "restart" => self.form(
-                ("restart", k),
-                "重启 Codex 实例",
-                if self.data.units[k].restore_from.is_some() {
-                    "这次重启将接回已选的旧项目和会话，保留当前账号。现在的目录仍保留。请先保存工作。"
-                } else {
-                    "请先保存工作。核验账号后将原地重启该实例。若退到托盘，将结束该实例的后台进程。"
-                },
-                "确认重启",
-                &[],
-            )?,
+            "restart" | "stop" | "release" => self.confirm_unit((key, k))?,
             "focus" => { self.focus_unit(k)?;self.unit_feedback(k,"focus"); }
-            "stop" => self.form(
-                ("stop", k),
-                "停止当前实例",
-                "请先保存工作。将关闭该实例并保留账号绑定。若退到托盘，将结束该实例的后台进程。",
-                "停止实例",
-                &[],
-            )?,
-            "release" => self.form(
-                ("release", k),
-                &format!("解除实例 {:02} 的账号绑定？", self.data.units[k].number),
-                "将自动关闭此实例并解绑，保留账号、项目和会话。若窗口无法正常退出，将强制关闭，未保存的内容可能丢失。请先保存工作。",
-                "关闭并解绑",
-                &[],
-            )?,
             "removeUnit" => self.form(
                 ("removeUnit", k),
                 "删除实例",

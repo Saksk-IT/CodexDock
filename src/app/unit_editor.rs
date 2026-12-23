@@ -24,6 +24,121 @@ impl Draft {
     }
 }
 impl App {
+    pub(super) fn confirm_unit(&mut self, action: Action) -> Result<()> {
+        let (key, k) = action;
+        let i = if key == "assign" { k / 100000 } else { k };
+        let unit = self.data.units.get(i).context("实例已变化")?;
+        let detail = self.page == workbench::DETAIL;
+        let running = unit.profile.last_pid.is_some();
+        let name = &unit.profile.name;
+        let current = self
+            .data
+            .account(i)
+            .map(|a| self.data.account_label(a))
+            .unwrap_or_else(|| "未绑定账号".to_owned());
+        let title = |text: &str| {
+            if detail {
+                format!("{text} · {name}")
+            } else {
+                format!("{text}？")
+            }
+        };
+        let mut n = inspector::Notice {
+            action,
+            unit: detail,
+            ..Default::default()
+        };
+        match key {
+            "assign" => {
+                let j = k % 100000;
+                let a = self.data.accounts.get(j).context("请重新选择账号")?;
+                let target = self.data.account_label(j);
+                n.title = if running {
+                    "确认切换并重启？"
+                } else {
+                    "确认切换账号？"
+                }
+                .into();
+                n.line = if detail
+                    && name.chars().count() + current.chars().count() + target.chars().count() <= 58
+                {
+                    format!("{name}   ·   {current}  →  {target}")
+                } else {
+                    format!("实例 {:02} 将切换到 {target}。", unit.number)
+                };
+                n.info = if running {
+                    "请先保存工作。重启会结束该实例的托盘进程，可能中断请求。项目和会话保留。"
+                } else {
+                    "保留本机项目与原会话，下次启动使用选中的新账号。"
+                }
+                .into();
+                if a.low_quality() {
+                    n.info.push_str("此账号已标记降智。");
+                }
+                n.icon = "swap";
+                n.button = if running {
+                    "切换并重启"
+                } else {
+                    "确认切换"
+                }
+                .into();
+            }
+            "restart" => {
+                n.title = title("重启实例");
+                n.line = "重启会中断当前请求，请先保存工作。".into();
+                n.info = if unit.restore_from.is_some() {
+                    "这次重启将接回已选的旧项目和会话，保留当前账号和现在的目录。"
+                } else {
+                    "核验账号后原地重启，保留项目与会话。若退到托盘，将结束该实例的后台进程。"
+                }
+                .into();
+                n.icon = "refresh";
+                n.button = "确认重启".into();
+            }
+            "stop" => {
+                n.title = title("退出实例");
+                n.line = "退出将关闭当前实例的窗口，请先保存工作。".into();
+                n.info =
+                    "保留账号绑定。若退到托盘，将结束该实例的后台进程，当前请求可能中断。".into();
+                n.icon = "stop";
+                n.warning = true;
+                n.button = "退出实例".into();
+            }
+            "release" => {
+                n.title = title("解除账号绑定");
+                n.line = format!("将解除实例 {:02} 与 {current} 的绑定。", unit.number);
+                n.info = concat!(
+                    "请先保存工作。将关闭此实例并解绑，保留账号、项目和会话。",
+                    "若无法正常退出，将强制关闭，未保存的内容可能丢失。"
+                )
+                .into();
+                n.icon = "unbound";
+                n.button = "关闭并解绑".into();
+                n.warning = true;
+            }
+            _ => bail!("不支持的实例操作"),
+        }
+        let mut form = Form::new(
+            self.hwnd,
+            &self.canvas,
+            action,
+            &n.title,
+            &n.info,
+            &n.button,
+            &[],
+        )?;
+        let (w, h) = if detail { (608., 272.) } else { (594., 260.) };
+        form.rect = crate::paint::Rect(
+            (crate::paint::WIDTH - w) / 2.,
+            (self.canvas.height - h) / 2.,
+            w,
+            h,
+        );
+        form.unit_confirmation = Some(n);
+        self.popup = None;
+        self.form = Some(form);
+        Ok(())
+    }
     pub(super) fn unit_panel(&mut self, key: &str, i: usize) -> Result<()> {
         let mut d = Inspector {
             page: Page::UnitEdit,
