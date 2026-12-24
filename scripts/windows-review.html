@@ -70,7 +70,7 @@ details p{margin:10px 0 0}
 <div id="metrics"></div>
 <footer>快速查看 <span id="shortcuts"></span></footer>
 <details id="review"><summary>主要改动、保留的差异和无头测试结果</summary>
-<p>账号库已合并为卡片和列表两种视图，整理了筛选、批量操作、账号菜单及导入导出。切换账号使用紧凑候选框。设置分栏内可直接改刷新间隔、验证和更新选项。敏感字段导出仍要求明确勾选。</p>
+<p>账号库在搜索框左侧提供“降智”和“非降智”。分组、标签和 5 小时重置时间可直接下拉选择。批量任务菜单已移除全选和筛选入口。切换账号使用紧凑候选框。设置分栏内可直接改刷新间隔、验证和更新选项。敏感字段导出仍要求明确勾选。</p>
 <p>批量测智共用任务草稿和发送范围确认。多账号结果从历史、任务记录或完成弹窗打开时都先进入双栏。列表保留所有结果、失败原因、复制、原文和单条预览。会话记录可打开所属实例恢复日志。代理、恢复授权和例外操作继续使用原有校验。</p>
 <p>任务栏查找连续空位，并处理通知区按钮越过边界一个像素的情况。单格每六秒轮换，悬停暂停。连续两秒没有可用布局时用托盘图标显示，空位恢复后退出该模式。托盘编号改用实际图标尺寸栅格化，纠正了字形和上下两段额度方向。独立桌面用替代任务栏窗口验证位置和点击，实际 Explorer 行为仍待复核。</p>
 <p>部分画板对同一菜单的顺序和位置有不同定义。账号菜单依照各行的“更多”画板。测智标记沿用已标记和未标记两种业务状态，任务菜单额外保留历史入口。独立样本的开关值、版本和数据与画布示例有差异。扩展操作只关联最接近的画板。</p>
@@ -160,7 +160,10 @@ function notes(r){
   if(k==='import'||k==='importcheck'||k==='export'||k==='exportcheck')return '文件、粘贴和本地导入共用核对步骤。覆盖已有资料和导出敏感字段仍需明确选择，因此保留了额外提示。'
   if(k==='barsMini')return '托盘编号按系统图标大小绘制。图中为 20 像素样本，外沿保留上下两段额度指示，画布示例是纯色底。'
   if(r.kind==='任务栏')return '在独立桌面上调用实际绘制逻辑。缩小状态条与托盘贴合方式取决于系统可用区域。实机还需核对通知区、任务栏图标挤占和 Explorer 重启后的显示。'
-  if(['accounts','gridacct','selected','spare','bound','expa','rail_accounts'].includes(k))return '核对三栏卡片、列表列宽、勾选状态和批量操作。用量详情、复杂筛选和历史记录保留在菜单中。检查长邮箱、失效授权和不同刷新状态。'
+  if(['filters','filter-tags','filter-sort'].includes(k))return '下拉菜单贴住当前字段，选中后立即生效。切换条件会清空勾选，只改排序会保留勾选。检查选中标记和字段下方的间距。'
+  if(['library-menu','library-selected-menu'].includes(k))return '未勾选时显示新建任务和测试记录。勾选时保留新建任务和删除所选。全选位于列表表头或卡片工具栏。'
+  if(['quality-flagged','quality-normal'].includes(k))return '示例中有 2 个降智账号、6 个非降智账号。快捷键 Ctrl+1 和 Ctrl+2 只在账号库生效，再按一次取消该条件。'
+  if(['accounts','gridacct','selected','spare','bound','expa','library-expiring','rail_accounts'].includes(k))return '核对快捷筛选、表头全选、视图切换和已选操作栏。用量详情在视图切换处。示例分组、标签与重置时间会影响实际显示。'
   if(['pref','settings','retention','about'].includes(k))return '刷新间隔、验证和任务栏开关在对应设置分栏中操作。升级与记录保留为独立分栏。可在扩展操作中查看自定义间隔。'
   if(/switch/.test(k))return '比较候选项、当前账号、额度和确认区。可用顺序遵从实际筛选逻辑。刷新、排序和查看暂不可用账号仍可操作。'
   if(/source/.test(k))return '原生只读文本框保留选取、滚动与复制。行号跟随显示行，真实 SVG 样本、换行与画布示例不同。'
@@ -209,7 +212,7 @@ document.onkeydown=e=>{
   if(e.key==='ArrowRight')$('next').click()
   if(e.key==='ArrowLeft')$('prev').click()
 }
-for(const [key,title] of Object.entries({gridacct:'账号卡片',accounts:'列表',pref:'额度与提醒',switch:'换号',menu2:'实例菜单',acct0_more:'账号菜单',barsIdle:'任务栏状态',bars:'会话浮窗',source1:'回复原文','rate-input':'自定义间隔'})){
+for(const [key,title] of Object.entries({gridacct:'账号卡片',accounts:'列表',pref:'额度与提醒',switch:'换号',menu2:'实例菜单',acct0_more:'账号菜单',barsIdle:'任务栏状态',bars:'会话浮窗',source1:'回复原文','rate-input':'自定义间隔',filters:'分组下拉','filter-tags':'标签下拉','filter-sort':'排序下拉','quality-flagged':'降智','quality-normal':'非降智','library-menu':'批量任务'})){
   const b=document.createElement('button');b.textContent=title;b.onclick=()=>selectKey(key)
   $('shortcuts').append(b,' ')
 }
