@@ -81,6 +81,21 @@ impl Pause {
     }
 }
 
+impl Pause {
+    /// Why a background attempt was left to the user.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Challenge => "需要完成人机验证",
+            Self::Verification => "需要输入邮箱或短信验证码",
+            Self::Workspace => "需要选择工作区",
+            Self::External => "需要在第三方页面登录",
+            Self::Unfamiliar => "无法识别登录页",
+            Self::Repeated => "登录页再次要求填写",
+            Self::Stalled => "登录页没有响应",
+        }
+    }
+}
+
 /// Credentials were refused. Never retry them on our own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused(pub Field);

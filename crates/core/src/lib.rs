@@ -11,6 +11,7 @@ pub mod preview;
 pub mod quota;
 pub mod recovery;
 pub mod release;
+pub mod renewal;
 pub mod rpc;
 pub mod scheduling;
 pub mod sessions;
