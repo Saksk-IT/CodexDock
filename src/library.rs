@@ -76,29 +76,6 @@ fn reset_line(
     }
 }
 
-fn selector(
-    c: &mut Canvas,
-    x: f32,
-    y: f32,
-    action: &'static str,
-    selected: usize,
-    choices: [(&str, f32); 3],
-) {
-    let width = choices.iter().map(|(_, w)| w).sum::<f32>() + 6.;
-    c.fill(Rect(x, y, width, 33.), LINE, 8.);
-    let mut x = x + 3.;
-    for (key, (label, w)) in choices.into_iter().enumerate() {
-        let r = Rect(x, y + 3., w, 27.);
-        let active = selected == key;
-        c.hit(r, (action, key));
-        if active || c.over(r) {
-            c.fill(r, if active { PAPER } else { LIGHT }, 6.);
-        }
-        c.center(r, label, 12, if active { TAB } else { SUB }, active);
-        x += w;
-    }
-}
-
 fn plan_line(c: &Canvas, r: Rect, a: &Account, card: bool) {
     let Rect(x, y, w, _) = r;
     let label = &a.contact.plan;
@@ -555,32 +532,12 @@ pub(super) fn footer(
     c.button(Rect(x + w - 116., foot + 5., 116., 34.), caption, action, 4);
 }
 
-pub(super) fn actions(
-    c: &mut Canvas,
-    anchor: Option<Rect>,
-    details: bool,
-    selected: bool,
-    expiring: usize,
-) {
-    let soon = format!("即将到期  {expiring}");
-    let mut rows = vec![
-        ("check", "全选 / 取消全选", ("all", 0)),
-        ("sort", "筛选与排序", ("libraryFilters", 0)),
-        ("clock", soon.as_str(), ("filter", 5)),
-        (
-            "list",
-            if details {
-                "收起用量详情"
-            } else {
-                "展开用量详情"
-            },
-            ("layout", if details { 1 } else { 2 }),
-        ),
-        ("history", "测试记录", ("history", 0)),
-        ("lab", "新建任务", ("newTask", 0)),
-    ];
+pub(super) fn actions(c: &mut Canvas, anchor: Option<Rect>, selected: bool) {
+    let mut rows = vec![("lab", "新建任务", ("newTask", 0))];
     if selected {
-        rows.push(("bin", "删除所选", ("remove", 0)))
+        rows.push(("bin", "删除所选", ("remove", 0)));
+    } else {
+        rows.push(("history", "测试记录", ("history", 0)));
     }
     workspace::drop_menu(c, anchor, &rows);
 }
@@ -902,11 +859,15 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
         } else {
             plan
         };
-        let label = if a.contact.tags.is_empty() {
-            plan.to_string()
-        } else {
-            format!("{plan}    {}", a.contact.tags.join(" · "))
-        };
+        let mut label = plan.to_string();
+        if !a.contact.group.is_empty() {
+            label.push_str("    ");
+            label.push_str(&a.contact.group);
+        }
+        if !a.contact.tags.is_empty() {
+            label.push_str("    ");
+            label.push_str(&a.contact.tags.join(" · "));
+        }
         c.t(x + 46., y + 28., owner_x - x - 61., &label, 12, SUB, false);
         c.hit(
             Rect(x + 44., y + 30., owner_x - x - 59., 24.),
@@ -1030,119 +991,143 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
     y + height + 3.
 }
 
-pub(super) fn filters(c: &mut Canvas, d: &crate::app::workbench::FilterDraft) {
-    let (x, y) = box_head(c, 600., 590., "筛选与排序");
-    let left = x + 152.;
-    let label = |i: usize, j: usize| -> &str {
-        match (i, j) {
-            (0, 0) => "全部分组",
-            (1, 0) => "全部标签",
-            _ => &d.choices[i][j],
-        }
-    };
-    for (i, title) in ["分组", "标签", "账号标记", "排序依据"]
-        .into_iter()
+pub(super) fn choices(
+    c: &mut Canvas,
+    field: Rect,
+    index: usize,
+    choices: &crate::app::workbench::LibraryChoices,
+) {
+    use crate::app::workbench::LibraryChoices;
+    let n = choices.labels.len();
+    let count = n.min(LibraryChoices::ROWS);
+    let pages = n > count;
+    let empty = n == 1 && index != 2;
+    let width = if index == 2 { field.2 } else { 226. };
+    let height = 12. + count as f32 * 34. + if pages || empty { 40. } else { 0. };
+    let x = field.0;
+    let y = field.1 + field.3 + 5.;
+    c.outline(field, BLUE, 8.);
+    let panel = Rect(x, y, width, height);
+    workspace::menu_surface(c, panel);
+    c.hit(panel, ("none", 0));
+    c.menu_actions.extend((0..n).map(|i| ("libraryChoice", i)));
+    for (row, label) in choices
+        .labels
+        .iter()
+        .skip(choices.first)
+        .take(count)
         .enumerate()
     {
-        let top = y + 98. + i as f32 * 64.;
-        c.t(x + 28., top + 5., 112., title, 14, INK, false);
-        let field = Rect(left, top, 420., 37.);
-        let interactive = i < d.choices.len();
-        let active = interactive && (c.over(field) || d.menu.is_some_and(|(row, _)| row == i));
-        c.outline(field, if active { TAB } else { LINE }, 8.);
-        let text = if interactive {
-            c.hit(field, ("labelMenu", i));
-            c.center(Rect(left + 384., top, 35., 34.), "⌄", 15, SUB, false);
-            label(i, d.selected[i])
-        } else {
-            "5 小时额度重置时间"
-        };
-        c.t(left + 12., top + 5., 365., text, 13, INK, false);
-    }
-    selector(
-        c,
-        left,
-        y + 353.,
-        "draftOrder",
-        match d.order {
-            ResetOrder::Shortest => 0,
-            ResetOrder::Longest => 1,
-            ResetOrder::Original => 2,
-        },
-        [("最短优先", 138.), ("最长优先", 138.), ("默认顺序", 138.)],
-    );
-    c.t(
-        x + 28.,
-        y + 442.,
-        545.,
-        "切换筛选将清空勾选。全选仅包含筛选后可见的账号。",
-        13,
-        SUB,
-        false,
-    );
-    c.fill(Rect(x + 1., y + 522., 598., 1.), LINE, 0.);
-    c.button(
-        Rect(x + 20., y + 538., 88., 36.),
-        "重置",
-        ("resetDraft", 0),
-        4,
-    );
-    c.button(Rect(x + 365., y + 538., 76., 36.), "取消", ("back", 0), 0);
-    c.button(
-        Rect(x + 451., y + 538., 125., 36.),
-        "应用筛选",
-        ("applyFilters", 0),
-        1,
-    );
-    if let Some((i, start)) = d.menu {
-        c.hit(
-            Rect(-c.left, 0., WIDTH + 2. * c.left, c.height),
-            ("closeLabels", 0),
+        let i = choices.first + row;
+        let action = ("libraryChoice", i);
+        let r = Rect(x + 5., y + 6. + row as f32 * 34., width - 10., 34.);
+        c.hit(r, action);
+        let active = choices.selected == i;
+        let hover = c.menu_focus.map_or_else(|| c.over(r), |key| key == action);
+        if active || hover {
+            c.fill(
+                r,
+                if active || c.pressed == Some(action) {
+                    LIGHT
+                } else {
+                    BG
+                },
+                6.,
+            );
+        }
+        if hover {
+            c.outline(r, 0x89adff, 6.);
+        }
+        c.t(
+            r.0 + 10.,
+            r.1 + 4.,
+            r.2 - 44.,
+            label,
+            13,
+            if active { BLUE } else { INK },
+            active,
         );
-        let top = y + 139. + i as f32 * 64.;
-        let count = d.choices[i].len();
-        let rows = (count - start).min(5);
-        let bottom = top + 5. + rows as f32 * 34.;
-        c.panel(Rect(
-            left,
-            top,
-            420.,
-            bottom - top + if count > 5 { 43. } else { 5. },
-        ));
-        for n in 0..rows {
-            let j = start + n;
-            let r = Rect(left + 5., top + 5. + n as f32 * 34., 410., 34.);
-            let active = d.selected[i] == j;
-            c.hit(r, ("labelChoice", j));
-            if active || c.over(r) {
-                c.fill(r, if active { LIGHT } else { BG }, 6.);
-            }
-            c.t(
-                left + 13.,
-                r.1 + 4.,
-                392.,
-                label(i, j),
-                13,
-                if active { TAB } else { INK },
-                active,
-            );
+        if active {
+            c.glyph("check", x + width - 31., r.1 + 10., 15., BLUE);
         }
-        if start > 0 {
+    }
+    let bottom = y + 6. + count as f32 * 34.;
+    if empty {
+        c.center(
+            Rect(x + 8., bottom + 4., width - 16., 34.),
+            if index == 0 {
+                "暂无分组"
+            } else {
+                "暂无标签"
+            },
+            12,
+            SUB,
+            false,
+        );
+    } else if pages {
+        c.fill(Rect(x + 9., bottom + 3., width - 18., 1.), LINE, 0.);
+        if choices.first > 0 {
             c.button(
-                Rect(left + 6., bottom, 90., 34.),
+                Rect(x + 5., bottom + 7., 58., 30.),
                 "上一页",
-                ("labelPage", start.saturating_sub(5)),
+                ("libraryPage", 0),
                 4,
             );
         }
-        if start + rows < count {
+        if choices.first + count < n {
             c.button(
-                Rect(left + 324., bottom, 90., 34.),
+                Rect(x + width - 63., bottom + 7., 58., 30.),
                 "下一页",
-                ("labelPage", start + rows),
+                ("libraryPage", 1),
                 4,
             );
         }
+        c.center(
+            Rect(x + 63., bottom + 7., width - 126., 30.),
+            &format!("{}–{} / {n}", choices.first + 1, choices.first + count),
+            12,
+            SUB,
+            false,
+        );
+    }
+}
+
+fn quality_switch(c: &mut Canvas, right: f32, y: f32, room: f32, selected: Option<bool>) {
+    let show_keys = room >= 222.;
+    let width = if show_keys { 218. } else { 131. };
+    let mut x = right - width;
+    for (i, label, hint, w) in [
+        (1, "降智", "Ctrl+1", if show_keys { 100. } else { 56. }),
+        (2, "非降智", "Ctrl+2", if show_keys { 110. } else { 67. }),
+    ] {
+        let action = ("quality", i);
+        let active = selected == Some(i == 1);
+        let r = Rect(x, y, w, 34.);
+        c.hit(r, action);
+        c.fill(
+            r,
+            if active || c.pressed == Some(action) {
+                LIGHT
+            } else {
+                PAPER
+            },
+            8.,
+        );
+        c.outline(r, if active || c.over(r) { BLUE } else { LINE }, 8.);
+        let ink = if active { BLUE } else { INK };
+        if show_keys {
+            c.center(Rect(x + 6., y, w - 59., 34.), label, 13, ink, active);
+            c.center(
+                Rect(x + w - 55., y + 1., 48., 32.),
+                hint,
+                11,
+                if active { BLUE } else { SUB },
+                false,
+            );
+        } else {
+            c.center(r, label, 13, ink, active);
+        }
+        x += w + 8.;
     }
 }
 
@@ -1166,17 +1151,16 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64)
     let fixed = crate::frame::HEIGHT;
     let mut x = l;
     c.fill(Rect(l, fixed + 114., width, 1.), LINE, 0.);
-    for (key, title, n, w) in [
-        (0, "全部", counts.total, 45.),
-        (1, "已绑定", counts.bound, 57.),
-        (2, "备用", counts.reserve, 45.),
-        (3, "待处理", pending, 57.),
-        (5, "即将到期", counts.soon, 90.),
-    ] {
-        if key == 5 && filter.group != 5 {
-            continue;
-        }
-        let w = w + 7. + 8. * (n.to_string().len() - 1) as f32;
+    let tabs = [
+        (0, "全部", counts.total, 52.),
+        (1, "已绑定", counts.bound, 64.),
+        (2, "备用", counts.reserve, 52.),
+        (3, "待处理", pending, 64.),
+        (5, "即将到期", counts.soon, 80.),
+    ];
+    let gap = if counts.total > 9999 { 8. } else { 17. };
+    for (key, title, n, w) in tabs {
+        let w = w + 8. * (n.to_string().len() - 1) as f32;
         workspace::tab(
             c,
             Rect(x, fixed + 69., w, 46.),
@@ -1184,127 +1168,150 @@ fn accounts(c: &mut Canvas, m: &Model, body: Rect, state: &Library<'_>, at: i64)
             filter.group == key,
             ("filter", key),
         );
-        x += w + 19.;
+        x += w + gap;
     }
+    let search_width = (end - x - 152.).clamp(180., 290.);
+    let search_x = end - search_width;
+    quality_switch(
+        c,
+        search_x - 12.,
+        fixed + 75.,
+        search_x - 12. - x,
+        filter.low_quality,
+    );
     workspace::search_box(
         c,
-        Rect(end - 290., fixed + 75., 290., 34.),
+        Rect(search_x, fixed + 75., search_width, 34.),
         &filter.query,
         "搜索账号、实例、标签或备注",
         ("searchAccounts", 0),
         ("clearAccounts", 0),
     );
     let y = fixed + 134.;
+    let group = if filter.group_name.is_empty() {
+        "全部分组"
+    } else {
+        &filter.group_name
+    };
+    let tag = if filter.tag.is_empty() {
+        "全部标签"
+    } else {
+        &filter.tag
+    };
+    let sort = match order {
+        ResetOrder::Original => "5 小时重置时间",
+        ResetOrder::Shortest => "5 小时重置时间 ↑",
+        ResetOrder::Longest => "5 小时重置时间 ↓",
+    };
+    for (i, (dx, w, text)) in [(0., 118., group), (128., 118., tag), (256., 177., sort)]
+        .into_iter()
+        .enumerate()
+    {
+        workspace::dropdown(c, Rect(l + dx, y, w, 34.), text, ("libraryField", i));
+    }
+    if (!ids.is_empty() || m.accounts.is_empty())
+        && (!filter.group_name.is_empty()
+            || !filter.tag.is_empty()
+            || filter.low_quality.is_some()
+            || order != ResetOrder::Original
+            || filter.group != 0
+            || !filter.query.is_empty())
+    {
+        c.button(Rect(l + 443., y, 58., 34.), "重置", ("clearFilters", 0), 4);
+    }
     if sel.is_empty() {
-        for (dx, w, text) in [
-            (
-                0.,
-                118.,
-                if filter.group_name.is_empty() {
-                    "全部分组"
-                } else {
-                    filter.group_name.as_str()
-                },
-            ),
-            (
-                128.,
-                118.,
-                if filter.tag.is_empty() {
-                    "全部标签"
-                } else {
-                    filter.tag.as_str()
-                },
-            ),
-            (
-                256.,
-                132.,
-                match filter.low_quality {
-                    None => "全部标记",
-                    Some(true) => "降智",
-                    Some(false) => "非降智",
-                },
-            ),
-            (
-                398.,
-                177.,
-                match order {
-                    ResetOrder::Original => "5 小时重置时间",
-                    ResetOrder::Shortest => "5 小时重置时间 ↑",
-                    ResetOrder::Longest => "5 小时重置时间 ↓",
-                },
-            ),
-        ] {
-            workspace::dropdown(c, Rect(l + dx, y, w, 34.), text, ("libraryFilters", 0));
+        if cards && !ids.is_empty() {
+            let cx = end - 395.;
+            check(c, cx, y + 8., false, ("all", 0));
+            c.t(cx + 25., y + 4., 50., "全选", 13, INK, false);
+            c.hit(Rect(cx + 22., y, 42., 34.), ("all", 0));
         }
         c.button(
-            Rect(end - 194., y, 98., 34.),
+            Rect(end - 307., y, 98., 34.),
             "批量任务",
             ("libraryMenu", 0),
             4,
         );
-        c.fill(Rect(end - 74., y, 74., 34.), LINE, 8.);
+        let modes = Rect(end - 192., y, 192., 34.);
+        c.fill(modes, LINE, 8.);
         for (j, icon) in ["grid", "list"].into_iter().enumerate() {
             c.tile(
-                Rect(end - 71. + j as f32 * 34., y + 3., 34., 28.),
+                Rect(modes.0 + 3. + j as f32 * 35., y + 3., 34., 28.),
                 icon,
                 ("layout", j),
-                cards == (j == 0),
+                !state.details && cards == (j == 0),
             );
         }
-    } else {
-        let panel = Rect(l, y - 3., width, 44.);
-        c.fill(panel, 0xf2f6ff, 9.);
-        c.outline(panel, 0xcdd9ff, 9.);
-        check(
-            c,
-            l + 15.,
-            y + 10.,
-            ids.iter().all(|j| sel.contains(j)),
-            ("all", 0),
-        );
-        if ids.iter().any(|j| !sel.contains(j)) {
-            partial(c, l + 15., y + 10.);
+        let details = Rect(modes.0 + 74., y + 3., 115., 28.);
+        c.hit(details, ("layout", 2));
+        if state.details || c.over(details) {
+            c.fill(details, if state.details { PAPER } else { LIGHT }, 6.);
         }
+        c.center(
+            details,
+            "用量详情",
+            13,
+            if state.details { BLUE } else { SUB },
+            state.details,
+        );
+    } else {
+        let left = end - 492.;
+        let panel = Rect(left, y - 4., 492., 42.);
+        c.fill(panel, 0xf2f6ff, 9.);
+        c.outline(panel, 0xcbd9ff, 9.);
+        if cards {
+            check(
+                c,
+                left + 10.,
+                y + 8.,
+                ids.iter().all(|j| sel.contains(j)),
+                ("all", 0),
+            );
+            if ids.iter().any(|j| !sel.contains(j)) {
+                partial(c, left + 10., y + 8.);
+            }
+        }
+        let start = if cards { 35. } else { 12. };
         c.t(
-            l + 44.,
-            y + 6.,
-            195.,
-            &format!("已选择 {} 个账号", sel.len()),
+            left + start,
+            y + 4.,
+            113. - start,
+            &format!("已选 {}", sel.len()),
             13,
             TAB,
-            false,
-        );
-        c.tile(
-            Rect(end - 479., y + 2., 33., 33.),
-            "more",
-            ("libraryMenu", 0),
-            false,
+            true,
         );
         c.button(
-            Rect(end - 439., y + 2., 104., 34.),
+            Rect(left + 114., y, 78., 34.),
             "取消选择",
             ("unselect", 0),
             4,
         );
         c.button(
-            Rect(end - 323., y + 2., 97., 34.),
+            Rect(left + 198., y, 83., 34.),
             "批量编辑",
             ("editBatch", 0),
             0,
         );
         c.action(
-            Rect(end - 216., y + 2., 106., 34.),
+            Rect(left + 289., y, 92., 34.),
             "history",
             "任务记录",
             ("history", 0),
             false,
         );
         c.action(
-            Rect(end - 100., y + 2., 90., 34.),
+            Rect(left + 389., y, 60., 34.),
             "lab",
             "测智",
             ("libraryTest", 0),
             true,
+        );
+        c.tile(
+            Rect(end - 39., y, 34., 34.),
+            "more",
+            ("libraryMenu", 0),
+            false,
         );
     }
     let start = top + 190.;

@@ -3159,6 +3159,21 @@ pub(super) fn settings(
     y
 }
 
+pub(super) fn menu_surface(c: &Canvas, Rect(x, y, width, height): Rect) {
+    for i in (1..=7).rev() {
+        let pad = i as f32 * 0.96;
+        c.fade_round(
+            Rect(x - pad, y - pad + 4., width + pad * 2., height + pad * 2.),
+            0x14245b,
+            11. + pad * 0.5,
+            0.019,
+        );
+    }
+    let panel = Rect(x, y, width, height);
+    c.fill(panel, PAPER, 11.);
+    c.outline(panel, LINE, 11.);
+}
+
 // Anchor to the actual hit rectangle after scrolling, folding or changing views.
 pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &str, Action)]) {
     let width = 184.;
@@ -3190,18 +3205,7 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
         ),
         ("back", 0),
     );
-    for i in (1..=7).rev() {
-        let pad = i as f32 * 0.96;
-        c.fade_round(
-            Rect(x - pad, y - pad + 4., width + pad * 2., height + pad * 2.),
-            0x14245b,
-            11. + pad * 0.5,
-            0.019,
-        );
-    }
-    let panel = Rect(x, y, width, height);
-    c.fill(panel, PAPER, 11.);
-    c.outline(panel, LINE, 11.);
+    menu_surface(c, Rect(x, y, width, height));
     for (j, &(icon, label, action)) in rows.iter().enumerate() {
         let top = y + 7. + j as f32 * step;
         let hit = Rect(x + 5., top, width - 10., step);
@@ -3209,7 +3213,7 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
         c.menu_actions.push(action);
         let warning = matches!(
             action.0,
-            "removeOne" | "archiveUnit" | "stop" | "clearArchive" | "forceRestart"
+            "remove" | "removeOne" | "archiveUnit" | "stop" | "clearArchive" | "forceRestart"
         );
         if c.menu_focus
             .map_or_else(|| c.over(hit), |key| key == action)
@@ -3243,7 +3247,7 @@ pub(super) fn drop_menu(c: &mut Canvas, anchor: Option<Rect>, rows: &[(&str, &st
                 x + 17.,
                 top + 11.,
                 15.,
-                if warning { RED } else { 0x40536f },
+                if warning { RED } else { 0x35425a },
             );
         }
         c.t(

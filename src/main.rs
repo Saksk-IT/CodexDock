@@ -363,6 +363,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_ACTIVATE if wp.0 as u16 == 0 && !a.canvas.menu_actions.is_empty() => {
                 // Dismiss only the flyout. The next window owns keyboard focus.
+                if matches!(a.popup, Some(app::Popup::LibraryField(_))) {
+                    a.ui.library_choices = Default::default();
+                }
                 a.popup = None;
                 a.sheet = 0.;
                 a.canvas.menu_focus = None;
@@ -370,6 +373,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.canvas.pressed = None;
             }
             WM_KEYDOWN if a.menu_key(wp.0) => {}
+            WM_KEYDOWN
+                if {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+                    GetKeyState(VK_CONTROL.0 as i32) < 0
+                        && GetKeyState(VK_SHIFT.0 as i32) >= 0
+                        && GetKeyState(VK_MENU.0 as i32) >= 0
+                        && a.library_shortcut(wp.0, lp.0 & (1 << 30) != 0)
+                } => {}
             WM_KEYDOWN => match wp.0 {
                 13 | 27 | 37 | 39 | 219
                     if a.ui.tour.is_some() && a.form.is_none() && a.popup.is_none() =>
@@ -590,7 +601,14 @@ unsafe fn run() -> anyhow::Result<()> {
     let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     taskbar::identify_process();
-    let name = if UI_REVIEW {
+    // A private-desktop smoke test uses its own temporary LOCALAPPDATA.
+    // It must never wake a preview running on the user's desktop.
+    let name = if UI_REVIEW
+        && std::env::var_os("CODEXDOCK_HEADLESS").is_some()
+        && root()?.starts_with(std::env::temp_dir())
+    {
+        w!("Local\\CodexDock.UIReview.Headless.0.1")
+    } else if UI_REVIEW {
         w!("Local\\CodexDock.UIReview.0.1")
     } else {
         w!("Local\\CodexDock.0.1")

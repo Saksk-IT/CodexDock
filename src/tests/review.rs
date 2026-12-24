@@ -288,6 +288,10 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         let original = library_order(a);
         a.selected.extend([0, 3, 5]);
         shot(a, "selected");
+        a.click_visible(("libraryMenu", 0));
+        shot(a, "library-selected-menu");
+        assert_eq!(a.canvas.menu_actions, [("newTask", 0), ("remove", 0)]);
+        a.dismiss();
         a.data.accounts = original;
         a.selected.clear();
     }
@@ -517,6 +521,7 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
         a.draw().unwrap();
         a.click_visible(("libraryMenu", 0));
         shot(a, "library-menu");
+        assert_eq!(a.canvas.menu_actions, [("newTask", 0), ("history", 0)]);
         a.draw().unwrap();
         a.click_visible(("newTask", 0));
         a.draw().unwrap();
@@ -553,6 +558,27 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             shot(a, name);
         }
         a.act(("clearFilters", 0));
+        let original = library_order(a);
+        for (i, tag) in [
+            (0, "常用"),
+            (1, "工作"),
+            (3, "常用"),
+            (4, "工作"),
+            (6, "个人"),
+        ] {
+            a.data.accounts[i].contact.tags.push(tag.into());
+        }
+        let click_filter = |a: &mut App, key: crate::paint::Action| {
+            a.draw().unwrap();
+            a.click_visible(key);
+        };
+        for (i, name) in [(0, "filters"), (1, "filter-tags"), (2, "filter-sort")] {
+            click_filter(a, ("libraryField", i));
+            shot(a, name);
+            assert!(a.popup == Some(Popup::LibraryField(i)));
+        }
+        a.dismiss();
+        a.data.accounts = original;
         let old_group =
             std::mem::replace(&mut a.data.accounts[1].contact.group, "01-测试分组".into());
         let old_tags = std::mem::replace(
@@ -560,44 +586,104 @@ unsafe fn render(a: &mut App, out: &std::path::Path, w: i32, h: i32, dpi: u32, s
             (0..9).map(|i| format!("01-样本{i}")).collect(),
         );
         a.selected.insert(1);
-        let click_filter = |a: &mut App, key: crate::paint::Action| {
-            if !a.selected.is_empty() && key.0 == "libraryFilters" {
-                a.draw().unwrap();
-                a.click_visible(("libraryMenu", 0));
-            }
-            a.draw().unwrap();
-            a.click_visible(key);
-        };
-        click_filter(a, ("libraryFilters", 0));
-        shot(a, "filters");
-        click_filter(a, ("labelMenu", 2));
-        click_filter(a, ("labelChoice", 1));
-        a.act(("back", 0));
-        assert!(
-            a.selected.contains(&1)
-                && a.filter.low_quality.is_none()
-                && a.ui.library_filters.is_none()
-        );
-        click_filter(a, ("libraryFilters", 0));
-        click_filter(a, ("labelMenu", 1));
-        click_filter(a, ("labelPage", 5));
-        click_filter(a, ("labelChoice", 6));
-        click_filter(a, ("labelMenu", 0));
-        click_filter(a, ("labelChoice", 1));
-        click_filter(a, ("draftOrder", 0));
-        click_filter(a, ("applyFilters", 0));
-        assert!(a.selected.is_empty() && a.reset_order == crate::app::ResetOrder::Shortest);
-        assert_eq!(a.filter.tag, "01-样本5");
+        click_filter(a, ("libraryField", 0));
+        a.draw().unwrap();
+        assert!(matches!(a.popup, Some(Popup::LibraryField(0))));
+        assert!(!a.library_shortcut(0x31, false));
+        let field = a
+            .canvas
+            .hits
+            .iter()
+            .find(|(_, key)| *key == ("libraryField", 0))
+            .unwrap()
+            .0;
+        let option = a
+            .canvas
+            .hits
+            .iter()
+            .find(|(_, key)| *key == ("libraryChoice", 0))
+            .unwrap()
+            .0;
+        assert!(option.1 > field.1 + field.3 && option.1 < field.1 + field.3 + 16.);
+        click_filter(a, ("libraryField", 1));
+        a.draw().unwrap();
+        assert!(a.menu_key(35)); // End reveals the last tag, even on a later page.
+        a.draw().unwrap();
+        assert!(a.ui.library_choices.first > 0);
+        a.scroll_by(-400.);
+        assert_eq!(a.ui.library_choices.first, 0);
+        assert!(a.canvas.menu_focus.is_none());
+        click_filter(a, ("libraryPage", 1));
+        a.draw().unwrap();
+        let first = a.ui.library_choices.first;
+        assert!(first > 0);
+        assert!(a.menu_key(13)); // The checked item is off screen.
+        assert!(a.popup.is_some() && a.filter.tag.is_empty());
+        assert!(a.menu_key(40));
+        assert_eq!(a.canvas.menu_focus, Some(("libraryChoice", first)));
+        click_filter(a, ("libraryPage", 0));
+        click_filter(a, ("back", 0));
+        assert!(a.selected.contains(&1) && a.filter.tag.is_empty() && a.popup.is_none());
+        click_filter(a, ("libraryField", 1));
+        click_filter(a, ("libraryChoice", 6));
+        assert!(a.selected.is_empty() && a.popup.is_none());
+        click_filter(a, ("libraryField", 0));
+        a.draw().unwrap();
+        assert!(a.menu_key(40) && a.menu_key(13));
         assert_eq!(a.filter.group_name, "01-测试分组");
+        assert_eq!(a.filter.tag, "01-样本5");
         assert_eq!(a.visible_accounts(), [1]);
-        click_filter(a, ("libraryFilters", 0));
-        click_filter(a, ("resetDraft", 0));
-        click_filter(a, ("applyFilters", 0));
+        click_filter(a, ("libraryField", 2));
+        a.draw().unwrap();
+        click_filter(a, ("libraryChoice", 1));
+        assert!(a.reset_order == crate::app::ResetOrder::Shortest);
+        click_filter(a, ("clearFilters", 0));
         assert!(
             a.visible_accounts().len() == 8 && a.reset_order == crate::app::ResetOrder::Original
         );
         a.data.accounts[1].contact.group = old_group;
         a.data.accounts[1].contact.tags = old_tags;
+        let original = library_order(a);
+        for i in [2, 3] {
+            a.data.accounts[i].contact.tags.push("降智".into());
+        }
+        click_filter(a, ("quality", 1));
+        shot(a, "quality-flagged");
+        assert_eq!(a.visible_accounts(), [2, 3]);
+        assert!(a.filter.low_quality == Some(true) && a.popup.is_none());
+        click_filter(a, ("quality", 2));
+        shot(a, "quality-normal");
+        assert_eq!(a.visible_accounts(), [0, 1, 4, 5, 6, 7]);
+        assert_eq!(a.filter.low_quality, Some(false));
+        click_filter(a, ("layout", 0));
+        click_filter(a, ("all", 0));
+        assert_eq!(a.selected.len(), a.visible_accounts().len());
+        assert!(!a.selected.is_empty());
+        shot(a, "quality-selected");
+        click_filter(a, ("libraryMenu", 0));
+        shot(a, "quality-selected-menu");
+        assert_eq!(a.canvas.menu_actions, [("newTask", 0), ("remove", 0)]);
+        a.dismiss();
+        a.data.accounts = original;
+        click_filter(a, ("quality", 2));
+        assert!(a.filter.low_quality.is_none() && a.selected.is_empty());
+        click_filter(a, ("layout", 1));
+        click_filter(a, ("filter", 5));
+        shot(a, "library-expiring");
+        click_filter(a, ("clearFilters", 0));
+        let saved = std::mem::replace(&mut a.data, Model::fresh());
+        shot(a, "library-empty");
+        click_filter(a, ("libraryMenu", 0));
+        shot(a, "library-empty-menu");
+        assert_eq!(a.canvas.menu_actions, [("newTask", 0), ("history", 0)]);
+        a.dismiss();
+        click_filter(a, ("libraryField", 0));
+        shot(a, "groups-empty");
+        click_filter(a, ("libraryField", 1));
+        shot(a, "tags-empty");
+        click_filter(a, ("libraryField", 1));
+        assert!(a.popup.is_none());
+        a.data = saved;
         let tap = |a: &mut App, key| {
             a.draw_theme(false).unwrap();
             a.click_visible(key);
@@ -1394,7 +1480,31 @@ fn review_workbench() {
         a.act(("archiveUnit", before));
         a.act(("noticeOK", 0));
         assert_eq!(db.read().unwrap().units.len(), before);
-        drop(a);
+        if std::env::var_os("CODEXDOCK_HEADLESS").is_some() {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                GetKeyboardState, SetKeyboardState, VK_CONTROL,
+            };
+            assert!(FindWindowW(w!("Shell_TrayWnd"), None).is_err());
+            a.go(1);
+            assert!(a.form.is_none() && a.popup.is_none());
+            APP.with(|cell| *cell.borrow_mut() = Some(a));
+            // Only set the test thread's keyboard state. No global keyboard events.
+            let mut old = [0u8; 256];
+            GetKeyboardState(&mut old).unwrap();
+            let mut keys = [0u8; 256];
+            keys[VK_CONTROL.0 as usize] = 0x80;
+            SetKeyboardState(&keys).unwrap();
+            let key = |vk, flag| {
+                SendMessageW(hwnd, WM_KEYDOWN, WPARAM(vk), LPARAM(flag));
+                APP.with(|cell| cell.borrow().as_ref().unwrap().filter.low_quality)
+            };
+            let states = [key(0x31, 1), key(0x31, 1 << 30), key(0x32, 1), key(0x32, 1)];
+            SetKeyboardState(&old).unwrap();
+            APP.with(|cell| cell.borrow_mut().take());
+            assert_eq!(states, [Some(true), Some(true), Some(false), None]);
+        } else {
+            drop(a);
+        }
         DestroyWindow(hwnd).unwrap();
         CoUninitialize();
     }
@@ -1553,8 +1663,16 @@ fn review_isolated_executable() {
     use std::time::{Duration, Instant};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     let tmp = Sandbox::new();
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/preview/CodexDock-UI-Review.exe");
+    let exe =
+        std::env::var("CODEXDOCK_REVIEW_EXE").unwrap_or_else(|_| "CodexDock-UI-Review.exe".into());
+    assert!(
+        exe.starts_with("CodexDock-UI-Review")
+            && exe.ends_with(".exe")
+            && !exe.contains(['/', '\\', ':'])
+    );
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/preview")
+        .join(exe);
     let launch = || {
         std::process::Command::new(&path)
             .env("LOCALAPPDATA", &tmp.0)
@@ -1869,11 +1987,11 @@ fn review_desktop_window() {
         capture(hwnd, "window-cards");
         press(("layout", 1));
         capture(hwnd, "window-accounts");
-        press(("libraryFilters", 0));
+        press(("libraryField", 0));
         capture(hwnd, "window-filters");
-        press(("labelMenu", 2));
-        press(("labelChoice", 1));
         press(("back", 0));
+        press(("quality", 1));
+        press(("quality", 1));
         assert!(APP.with(|c| c.borrow().as_ref().unwrap().filter.low_quality.is_none()));
         press(("more", 0));
         capture(hwnd, "window-acct0_more");

@@ -69,51 +69,69 @@ pub(super) struct TerminalLaunch {
     pub count: usize,
 }
 
-pub struct FilterDraft {
-    pub choices: [Vec<String>; 3],
-    pub selected: [usize; 3],
-    pub menu: Option<(usize, usize)>,
-    pub order: ResetOrder,
+/// Keep the open menu stable if account data refreshes under the pointer.
+#[derive(Default)]
+pub struct LibraryChoices {
+    pub labels: Vec<String>,
+    pub selected: usize,
+    pub first: usize,
 }
 
-impl FilterDraft {
-    pub fn new(m: &Model, filter: &LibraryFilter, order: ResetOrder) -> Self {
-        let mut choices = [
-            vec![String::new()],
-            vec![String::new()],
-            vec!["不限".into(), "降智".into(), "非降智".into()],
-        ];
-        for a in &m.accounts {
-            choices[0].push(a.contact.group.clone());
-            choices[1].extend(
-                a.contact
-                    .tags
-                    .iter()
-                    .filter(|t| t.as_str() != "降智")
-                    .cloned(),
-            );
-        }
-        let mut selected = [
-            0,
-            0,
-            match filter.low_quality {
-                None => 0,
-                Some(true) => 1,
-                Some(false) => 2,
-            },
-        ];
-        for (n, active) in [&filter.group_name, &filter.tag].into_iter().enumerate() {
-            choices[n].push(active.clone());
-            choices[n].sort();
-            choices[n].dedup();
-            selected[n] = choices[n].binary_search(active).unwrap_or_default();
-        }
-        Self {
-            choices,
+impl LibraryChoices {
+    pub const ROWS: usize = 8;
+
+    pub(super) fn new(app: &App, field: usize) -> Self {
+        let (labels, selected) = if field == 2 {
+            let labels = ["默认顺序", "最短优先", "最长优先"]
+                .map(String::from)
+                .to_vec();
+            (labels, app.reset_order as usize)
+        } else {
+            let (active, all) = if field == 0 {
+                (&app.filter.group_name, "全部分组")
+            } else {
+                (&app.filter.tag, "全部标签")
+            };
+            let mut options = std::collections::BTreeSet::new();
+            options.insert(active);
+            for account in &app.data.accounts {
+                if field == 0 {
+                    options.insert(&account.contact.group);
+                } else {
+                    options.extend(account.contact.tags.iter().filter(|s| s.as_str() != "降智"));
+                }
+            }
+            let mut labels = vec![all.to_owned()];
+            labels.extend(options.into_iter().filter(|s| !s.is_empty()).cloned());
+            let selected = labels
+                .iter()
+                .skip(1)
+                .position(|s| s == active)
+                .map_or(0, |i| i + 1);
+            (labels, selected)
+        };
+        let mut menu = Self {
+            labels,
             selected,
-            menu: None,
-            order,
+            first: 0,
+        };
+        menu.reveal(selected);
+        menu
+    }
+
+    pub(super) fn reveal(&mut self, i: usize) {
+        if i < self.first {
+            self.first = i;
+        } else if i >= self.first + Self::ROWS {
+            self.first = i + 1 - Self::ROWS;
         }
+    }
+
+    pub(super) fn scroll(&mut self, step: isize) {
+        self.first = self
+            .first
+            .saturating_add_signed(step)
+            .min(self.labels.len().saturating_sub(Self::ROWS));
     }
 }
 
@@ -154,7 +172,7 @@ pub struct Workbench {
     pub dialogue: Option<Dialogue>,
     pub composer: Option<super::composer::TaskDraft>,
     pub rule_edit: Option<super::rules::RuleDraft>,
-    pub library_filters: Option<FilterDraft>,
+    pub library_choices: LibraryChoices,
     pub collapsed: bool,
     pub exit_on_close: bool,
     pub(super) terminal: Option<TerminalLaunch>,
@@ -304,71 +322,42 @@ impl Workbench {
 }
 
 impl App {
-    pub(super) fn edit_filters(&mut self, key: &str, k: usize) -> Result<()> {
-        ensure!(self.page == 1, "请返回账号库");
-        let draft = self
+    pub(super) fn choose_library_field(&mut self, field: usize, index: usize) -> Result<()> {
+        let label = self
             .ui
-            .library_filters
-            .as_mut()
-            .context("请重新打开筛选窗口")?;
-        match key {
-            "labelMenu" if k < draft.choices.len() => {
-                draft.menu = Some((k, draft.selected[k] / 5 * 5))
-            }
-            "labelPage" => {
-                if let Some((i, _)) = draft.menu {
-                    ensure!(k < draft.choices[i].len(), "筛选项已变化");
-                    draft.menu = Some((i, k));
-                }
-            }
-            "closeLabels" => draft.menu = None,
-            "labelChoice" => {
-                if let Some((i, _)) = draft.menu.take() {
-                    ensure!(k < draft.choices[i].len(), "筛选项已变化");
-                    draft.selected[i] = k;
-                }
-            }
-            "draftOrder" => {
-                draft.order = match k {
-                    0 => ResetOrder::Shortest,
-                    1 => ResetOrder::Longest,
-                    _ => ResetOrder::Original,
-                }
-            }
-            "resetDraft" => {
-                draft.selected = [0; 3];
-                draft.order = ResetOrder::Original;
-                draft.menu = None;
-            }
-            "applyFilters" => {
-                let clear = self.filter.group_name != draft.choices[0][draft.selected[0]]
-                    || self.filter.tag != draft.choices[1][draft.selected[1]]
-                    || self.filter.low_quality
-                        != match draft.selected[2] {
-                            1 => Some(true),
-                            2 => Some(false),
-                            _ => None,
-                        };
-                self.filter
-                    .group_name
-                    .clone_from(&draft.choices[0][draft.selected[0]]);
-                self.filter
-                    .tag
-                    .clone_from(&draft.choices[1][draft.selected[1]]);
-                self.filter.low_quality = match draft.selected[2] {
-                    1 => Some(true),
-                    2 => Some(false),
-                    _ => None,
+            .library_choices
+            .labels
+            .get(index)
+            .context("筛选选项已变化")?;
+        match field {
+            0 | 1 => {
+                let value = if index == 0 {
+                    String::new()
+                } else {
+                    label.clone()
                 };
-                self.reset_order = draft.order;
-                if clear {
+                let target = if field == 0 {
+                    &mut self.filter.group_name
+                } else {
+                    &mut self.filter.tag
+                };
+                if *target != value {
+                    *target = value;
                     self.selected.clear();
+                    self.scroll = 0.;
                 }
-                self.scroll = 0.;
-                self.dismiss();
             }
-            _ => {}
+            2 => {
+                self.reset_order = match index {
+                    1 => ResetOrder::Shortest,
+                    2 => ResetOrder::Longest,
+                    _ => ResetOrder::Original,
+                };
+                self.scroll = 0.;
+            }
+            _ => anyhow::bail!("筛选项已变化"),
         }
+        self.dismiss();
         Ok(())
     }
 

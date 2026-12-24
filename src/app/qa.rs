@@ -493,28 +493,28 @@ impl App {
         };
         let filter = |a: &mut App, quality: Option<usize>, order: usize| {
             a.draw().unwrap();
-            if !a.selected.is_empty() {
-                a.click_visible(("libraryMenu", 0));
-                a.draw().unwrap();
-            }
-            a.click_visible(("libraryFilters", 0));
             if let Some(k) = quality {
+                a.click_visible(("quality", k));
+                assert!(a.popup.is_none());
                 a.draw().unwrap();
-                a.click_visible(("labelMenu", 2));
-                a.draw().unwrap();
-                a.click_visible(("labelChoice", k));
             }
+            a.click_visible(("libraryField", 2));
             a.draw().unwrap();
-            a.click_visible(("draftOrder", order));
-            a.draw().unwrap();
-            a.click_visible(("applyFilters", 0));
+            a.click_visible(("libraryChoice", order));
+            assert!(a.popup.is_none());
             a.draw().unwrap();
         };
         self.go(1);
         self.draw().unwrap();
-        filter(self, Some(2), 2);
+        assert!(self.library_shortcut(0x31, false));
+        assert_eq!(self.visible_accounts(), [5]);
+        assert!(self.library_shortcut(0x31, true));
+        assert_eq!(self.visible_accounts(), [5]);
+        assert!(self.library_shortcut(0x31, false));
+        assert_eq!(self.visible_accounts().len(), accounts.len());
+        filter(self, Some(2), 0);
         assert_eq!(self.visible_accounts(), [0, 1, 2, 3, 4, 6, 7, 8]);
-        filter(self, None, 0);
+        filter(self, None, 1);
         snapshot(self, "library-countdown");
         assert_eq!(first(self), 6);
         self.click_visible(("layout", 1));
@@ -522,33 +522,43 @@ impl App {
         self.click_visible(("select", 6));
         snapshot(self, "library-countdown-list");
         assert_eq!(first(self), 6);
-        filter(self, None, 1);
+        filter(self, None, 2);
         self.draw().unwrap();
         assert_eq!(first(self), 0);
         assert_eq!(self.selected, HashSet::from([6]));
         self.click_visible(("filter", 2));
         assert!(self.selected.is_empty());
-        self.submit(("tags", 0), vec!["工作".into()]).unwrap();
+        self.draw().unwrap();
+        self.click_visible(("libraryField", 1));
+        self.draw().unwrap();
+        let tag = self
+            .ui
+            .library_choices
+            .labels
+            .iter()
+            .position(|s| s == "工作")
+            .unwrap();
+        assert!(!self.ui.library_choices.labels.iter().any(|s| s == "降智"));
+        self.click_visible(("libraryChoice", tag));
         assert_eq!(self.visible_accounts(), [3, 6]);
         self.draw().unwrap();
         assert_eq!(first(self), 3);
         self.click_visible(("all", 0));
         assert_eq!(self.batch(), [3, 6]);
-        filter(self, Some(1), 2);
+        filter(self, Some(1), 0);
         assert_eq!(self.visible_accounts(), [5]);
         self.click_visible(("filter", 1));
         self.draw().unwrap();
         assert!(self.visible_accounts().is_empty());
         self.click_visible(("clearFilters", 0));
         assert_eq!(self.visible_accounts().len(), accounts.len());
-        filter(self, None, 2);
-        self.click_visible(("libraryMenu", 0));
         self.draw().unwrap();
         self.click_visible(("layout", 2));
         assert!(self.library_details && !self.cards_view);
         snapshot(self, "detailed-list");
         self.click_visible(("searchAccounts", 0));
         assert_eq!(self.form.as_ref().unwrap().key.0, "searchAccounts");
+        assert!(!self.library_shortcut(0x32, false));
         self.dismiss();
         self.selected.insert(1);
         self.submit(
@@ -578,13 +588,14 @@ impl App {
         self.data.accounts[2].quota = None;
         self.data.accounts[2].updated = 0;
         snapshot(self, "library-reset-states");
-        filter(self, Some(1), 2);
+        filter(self, Some(1), 0);
         assert_eq!(self.visible_accounts(), [5]);
-        filter(self, Some(0), 2);
+        filter(self, Some(1), 0);
         assert_eq!(self.visible_accounts().len(), accounts.len());
-        self.submit(("tags", 0), vec!["降智".into()]).unwrap();
+        self.draw().unwrap();
+        self.click_visible(("quality", 1));
         assert_eq!(self.visible_accounts(), [5]);
-        filter(self, Some(2), 2);
+        filter(self, Some(2), 0);
         assert_eq!(self.visible_accounts().len(), accounts.len() - 1);
         self.data.accounts = accounts;
         self.go(0);

@@ -997,6 +997,7 @@ impl App {
                     i,
                 ),
                 Popup::LibraryMenu => ("libraryMenu", 0),
+                Popup::LibraryField(i) => ("libraryField", i),
                 Popup::RateMenu(j) => ("rateMenu", j),
                 Popup::TaskMenu if self.page == 1 => ("libraryMenu", 0),
                 Popup::TaskMenu => ("taskMenu", 0),
@@ -1009,9 +1010,32 @@ impl App {
                 .min_by_key(|r| r.2 as i32)
         });
         if modal {
+            let choosing =
+                matches!(self.popup, Some(Popup::LibraryField(_))) && self.form.is_none();
             c.hits.retain(|(_, action)| {
-                crate::frame::is_system(Some(*action)) || action.0 == "caption"
+                crate::frame::is_system(Some(*action))
+                    || action.0 == "caption"
+                    || choosing
+                        && matches!(
+                            action.0,
+                            "libraryField" | "quality" | "filter" | "clearFilters" | "libraryMenu"
+                        )
             });
+            if choosing {
+                // Clicking another field should open it in one click.
+                c.hits.insert(
+                    0,
+                    (
+                        Rect(
+                            -c.left,
+                            crate::frame::HEIGHT,
+                            WIDTH + 2. * c.left,
+                            c.height - crate::frame::HEIGHT,
+                        ),
+                        ("back", 0),
+                    ),
+                );
+            }
             if !matches!(
                 self.popup,
                 Some(
@@ -1023,6 +1047,7 @@ impl App {
                         | Popup::AccountTools(_)
                         | Popup::TaskMenu
                         | Popup::LibraryMenu
+                        | Popup::LibraryField(_)
                         | Popup::RateMenu(_)
                         | Popup::UsageFilter
                 )
@@ -1061,13 +1086,12 @@ impl App {
                 Popup::TaskKinds | Popup::SessionUnits(_) => {
                     workspace::filter_menu(c, m, &self.ui, p, self.scroll, other_tasks)
                 }
-                Popup::LibraryMenu => library::actions(
-                    c,
-                    anchor,
-                    self.library_details,
-                    !self.selected.is_empty(),
-                    m.accounts.iter().filter(|a| a.expiring()).count(),
-                ),
+                Popup::LibraryMenu => library::actions(c, anchor, !self.selected.is_empty()),
+                Popup::LibraryField(i) => {
+                    if let Some(r) = anchor {
+                        library::choices(c, r, i, &self.ui.library_choices);
+                    }
+                }
                 Popup::RateMenu(j) => workspace::interval_menu(
                     c,
                     anchor,
@@ -1126,11 +1150,6 @@ impl App {
                 Popup::RuleEditor => {
                     if let Some(draft) = &self.ui.rule_edit {
                         automation::rule_editor(c, m, draft)
-                    }
-                }
-                Popup::LibraryFilters => {
-                    if let Some(draft) = &self.ui.library_filters {
-                        library::filters(c, draft)
                     }
                 }
                 Popup::NewTask => {

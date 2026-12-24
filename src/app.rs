@@ -105,7 +105,7 @@ pub enum Popup {
     Dialogue,
     QuotaUpdated(usize),
     Outlet(Option<uuid::Uuid>),
-    LibraryFilters,
+    LibraryField(usize),
     LibraryMenu,
     RateMenu(usize),
     RuleEditor,
@@ -1185,6 +1185,21 @@ impl App {
         );
         Ok(())
     }
+    pub fn library_shortcut(&mut self, vk: usize, repeated: bool) -> bool {
+        if self.page != 1 || self.form.is_some() || self.popup.is_some() || self.ui.tour.is_some() {
+            return false;
+        }
+        let quality = match vk {
+            0x31 | 0x61 => 1,
+            0x32 | 0x62 => 2,
+            _ => return false,
+        };
+        if !repeated {
+            self.act(("quality", quality));
+        }
+        true
+    }
+
     pub fn menu_key(&mut self, vk: usize) -> bool {
         if self.form.is_some() || self.popup.is_none() || self.canvas.menu_actions.is_empty() {
             return false;
@@ -1195,7 +1210,17 @@ impl App {
         let selected = c
             .menu_focus
             .and_then(|key| actions.iter().position(|a| *a == key));
+        let library = matches!(self.popup, Some(Popup::LibraryField(_)));
+        let menu = &self.ui.library_choices;
+        let page = workbench::LibraryChoices::ROWS;
+        let visible = menu.first..(menu.first + page).min(count);
+        let selected = selected
+            .or_else(|| (library && visible.contains(&menu.selected)).then_some(menu.selected));
         let next = match vk {
+            33 if library => selected.unwrap_or(menu.first).saturating_sub(page),
+            34 if library => (selected.unwrap_or(menu.first) + page).min(count - 1),
+            38 if library && selected.is_none() => visible.end - 1,
+            40 if library && selected.is_none() => visible.start,
             38 => selected.map_or(count - 1, |n| (n + count - 1) % count),
             40 => selected.map_or(0, |n| (n + 1) % count),
             36 => 0,
@@ -1209,6 +1234,9 @@ impl App {
             }
             _ => return false,
         };
+        if library {
+            self.ui.library_choices.reveal(next);
+        }
         c.menu_focus = Some(actions[next]);
         true
     }
@@ -1250,7 +1278,7 @@ impl App {
                 Some(Popup::NewTask) => self.ui.composer = None,
                 Some(Popup::Dialogue) => self.ui.dialogue = None,
                 Some(Popup::RuleEditor) => self.ui.rule_edit = None,
-                Some(Popup::LibraryFilters) => self.ui.library_filters = None,
+                Some(Popup::LibraryField(_)) => self.ui.library_choices = Default::default(),
                 Some(Popup::TestHistory) => self.test_history = None,
                 Some(Popup::RecoveryLog) => {
                     self.recovery_log.clear();
@@ -1279,7 +1307,10 @@ impl App {
         if self.form.is_some() || (self.ui.tour.is_some() && self.popup.is_none()) {
             return;
         }
-        if self.popup.is_some() {
+        if matches!(self.popup, Some(Popup::LibraryField(_))) {
+            self.ui.library_choices.scroll((d / 34.).round() as isize);
+            self.canvas.menu_focus = None;
+        } else if self.popup.is_some() {
             self.sheet = (self.sheet + d).clamp(0., self.sheet_end)
         } else {
             self.scroll = (self.scroll + d).clamp(0., self.end)
@@ -1538,8 +1569,22 @@ impl App {
         if self.popup == Some(Popup::RuleEditor) {
             return self.edit_rule_dialog(key, k);
         }
-        if self.popup == Some(Popup::LibraryFilters) {
-            return self.edit_filters(key, k);
+        if let Some(Popup::LibraryField(field)) = self.popup {
+            match key {
+                "libraryChoice" => return self.choose_library_field(field, k),
+                "libraryPage" => {
+                    let rows = workbench::LibraryChoices::ROWS as isize;
+                    self.ui
+                        .library_choices
+                        .scroll(if k == 0 { -rows } else { rows });
+                    return Ok(());
+                }
+                "libraryField" if k == field => {
+                    self.dismiss();
+                    return Ok(());
+                }
+                _ => self.ui.library_choices = Default::default(),
+            }
         }
         if let Some(Popup::Batch(i)) = self.popup {
             return self.batch_action(i, key, k);
@@ -1811,29 +1856,27 @@ impl App {
             "libraryMenu" if self.page==1 => self.popup=Some(Popup::LibraryMenu),
             "libraryJump" if self.page==1 => self.scroll=if k==0{(self.scroll-460.).max(0.)}else{(self.scroll+460.).min(self.end)},
             "unselect" if self.page==1 => self.selected.clear(),
-            "libraryFilters" if self.page == 1 => {
-                self.ui.library_filters=Some(workbench::FilterDraft::new(&self.data,&self.filter,self.reset_order));
-                self.popup=Some(Popup::LibraryFilters);
+            "libraryField" if self.page == 1 && k < 3 => {
+                self.ui.library_choices = workbench::LibraryChoices::new(self, k);
+                self.popup = Some(Popup::LibraryField(k));
             }
             "filter" | "quality" | "clearFilters" => {
                 match key {
                     "filter" => self.filter.group = k,
-                    "quality" => self.filter.low_quality = match k {
-                        1 => Some(true),
-                        2 => Some(false),
-                        _ => None,
-                    },
-                    _ => self.filter = LibraryFilter::default(),
+                    "quality" => {
+                        let next = match k {
+                            1 => Some(true),
+                            2 => Some(false),
+                            _ => None,
+                        };
+                        self.filter.low_quality = if self.filter.low_quality == next { None } else { next };
+                    }
+                    _ => {
+                        self.filter = LibraryFilter::default();
+                        self.reset_order = ResetOrder::Original;
+                    }
                 }
                 self.selected.clear();
-                self.scroll = 0.
-            }
-            "resetOrder" => {
-                self.reset_order = match k {
-                    1 => ResetOrder::Shortest,
-                    2 => ResetOrder::Longest,
-                    _ => ResetOrder::Original,
-                };
                 self.scroll = 0.
             }
             "searchAccounts" => self.form((key,0),"搜索账号库","支持账号、别名、备注、标签、分组、套餐、工作区或实例名称。留空显示全部。","搜索",&[("关键词",self.filter.query.clone())])?,
@@ -2293,27 +2336,6 @@ impl App {
                     (self.custom_test, Some(form.test_settings()?))
                 };
                 return self.queue_messages(targets, test, custom, v[0].clone());
-            }
-            "tags" => {
-                ensure!(
-                    v[0].is_empty()
-                        || self
-                            .data
-                            .accounts
-                            .iter()
-                            .any(|a| a.contact.tags.contains(&v[0])),
-                    "请输入已有标签"
-                );
-                // The former tag shortcut should follow the same selector as the footer.
-                if v[0] == "降智" {
-                    self.filter.low_quality = Some(true);
-                    self.filter.tag.clear();
-                } else {
-                    self.filter.tag = v[0].clone();
-                }
-                self.selected.clear();
-                self.scroll = 0.;
-                return Ok(());
             }
             _ => {}
         }
