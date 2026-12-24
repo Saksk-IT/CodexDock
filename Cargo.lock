@@ -245,6 +245,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "yaml_serde",
+ "zeroize",
 ]
 
 [[package]]
