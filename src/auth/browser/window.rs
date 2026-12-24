@@ -17,7 +17,7 @@ use windows::{
 };
 
 impl Window {
-    pub fn create(profile: Profile, number: usize) -> Result<Rc<Self>> {
+    pub fn create(profile: Profile, number: usize, hidden: bool) -> Result<Rc<Self>> {
         unsafe {
             let module = GetModuleHandleW(None)?;
             let class = w!("CodexDock.AuthBrowser");
@@ -70,12 +70,15 @@ impl Window {
                 closed: Cell::new(false),
                 event: Default::default(),
                 note: Cell::new(""),
+                hidden: Cell::new(hidden),
             });
             // The HWND owns one reference until WM_NCDESTROY. The Browser
             // owner synchronously destroys it on cancel, replacement or drop.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(window.clone()) as isize);
             #[cfg(not(test))]
-            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            if !hidden {
+                let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            }
             Ok(window)
         }
     }

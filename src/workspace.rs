@@ -2824,6 +2824,23 @@ pub(super) fn interval_menu(c: &mut Canvas, anchor: Option<Rect>, current: i64) 
     drop_menu(c, anchor, &rows);
 }
 
+const PARALLEL: [&str; codexdock_core::renewal::MAX_PARALLEL] =
+    ["逐个授权", "同时 2 个", "同时 3 个", "同时 4 个"];
+pub(super) fn parallel_menu(c: &mut Canvas, anchor: Option<Rect>, current: usize) {
+    let rows = PARALLEL
+        .iter()
+        .zip(1..)
+        .map(|(label, n)| {
+            (
+                if n == current { "check" } else { "" },
+                *label,
+                ("setParallel", n),
+            )
+        })
+        .collect::<Vec<_>>();
+    drop_menu(c, anchor, &rows);
+}
+
 pub(super) fn rate(seconds: i64) -> String {
     match seconds {
         0 => "手动刷新".to_owned(),
@@ -3008,6 +3025,21 @@ pub(super) fn settings(
                         "临时失败时重试",
                         "手动刷新模式下暂停自动重试。",
                         Toggle("retryFailed", m.auto_verify.retry_failed),
+                    ),
+                ],
+            );
+            group(
+                "后台授权",
+                &[
+                    (
+                        "掉线后自动授权",
+                        "登录失效后，用本机保存的密码和 2FA 在后台重新授权，不弹出浏览器。",
+                        Toggle("renewLogin", m.auto_verify.renew_login),
+                    ),
+                    (
+                        "同时授权数量",
+                        "用于批量和自动授权。数量越多，占用内存越多，也更容易触发网站验证。",
+                        Choice(PARALLEL[m.auto_verify.parallel() - 1], ("rateMenu", 2)),
                     ),
                 ],
             );

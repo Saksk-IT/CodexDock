@@ -128,7 +128,7 @@ fn fills_two_isolated_windows_with_their_own_credentials() {
         }
         // The emailed code is the user's step. Nothing may be typed there.
         let paused = &cases[1].login;
-        if !verified && paused.pilot.as_ref().is_some_and(|p| p.manual) {
+        if !verified && paused.pilot.as_ref().is_some_and(|p| p.pause.is_some()) {
             assert!(paused
                 .pilot
                 .as_ref()

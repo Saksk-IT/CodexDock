@@ -16,6 +16,7 @@ use anyhow::{bail, ensure, Context, Result};
 use browser::{Browser, Outcome, Pilot};
 use callback::Callback;
 pub use callback::Entry;
+pub(crate) use codexdock_core::autologin::Pause;
 pub(crate) use credentials::copy;
 pub(crate) use credentials::Credentials;
 pub use loopback::Callbacks;
@@ -52,6 +53,8 @@ pub struct Login {
     pub number: usize,
     email: String,
     auto_open: bool,
+    background: bool,
+    refused: bool,
     root: PathBuf,
     browser: Option<Browser>,
     pilot: Option<Pilot>,
@@ -67,6 +70,11 @@ pub struct Login {
     submitting: bool,
     checking: bool,
     pub failure: String,
+    /// Never open the real site while callbacks use the offline exchange.
+    #[cfg(test)]
+    offline: bool,
+    #[cfg(test)]
+    simulated: Option<&'static str>,
     hint: Option<(&'static str, i64)>,
 }
 
@@ -78,6 +86,8 @@ impl Login {
         number: usize,
         callbacks: Callbacks,
     ) -> Self {
+        #[cfg(test)]
+        let offline = callbacks.mock_exchange.is_some();
         let (progress, events) = mpsc::channel();
         let (callback, input) = async_channel::channel(1);
         let (cancel, cancelled) = oneshot::channel();
@@ -86,6 +96,8 @@ impl Login {
             number,
             email: account.contact.email.clone(),
             auto_open,
+            background: false,
+            refused: false,
             root: root.to_owned(),
             browser: None,
             pilot: None,
@@ -108,6 +120,10 @@ impl Login {
             submitting: false,
             checking: false,
             failure: String::new(),
+            #[cfg(test)]
+            offline,
+            #[cfg(test)]
+            simulated: None,
             hint: None,
         }
     }
@@ -134,6 +150,28 @@ impl Login {
         }
         Ok(())
     }
+    /// Run without a panel or a visible browser window.
+    pub fn automate_hidden(&mut self, account: &Account) -> Result<()> {
+        self.background = true;
+        self.automate(account)
+    }
+    pub fn background(&self) -> bool {
+        self.background
+    }
+    /// The user opened a background attempt and continues it in its window.
+    pub fn reveal(&mut self) {
+        self.background = false;
+        if let Some(browser) = &self.browser {
+            browser.reveal();
+        }
+    }
+    pub fn pause(&self) -> Option<Pause> {
+        self.pilot.as_ref()?.pause
+    }
+    /// The login page rejected a stored credential.
+    pub fn refused(&self) -> bool {
+        self.refused
+    }
     pub fn can_automate(&self) -> bool {
         self.pilot.is_none()
             && !self.email.is_empty()
@@ -158,7 +196,12 @@ impl Login {
         } else {
             "进行中"
         };
-        Some(format!("授权 {:02} · {status}", self.number))
+        let title = if self.background {
+            "后台授权"
+        } else {
+            "授权"
+        };
+        Some(format!("{title} {:02} · {status}", self.number))
     }
     pub fn cancel(&mut self) {
         self.browser = None;
@@ -177,6 +220,14 @@ impl Login {
             .append_pair("code", code)
             .finish();
         Some(format!("{}?{query}", fields["redirect_uri"]))
+    }
+    #[cfg(test)]
+    pub fn simulate_pause(&mut self, pause: Pause) {
+        self.pilot.as_mut().unwrap().pause = Some(pause);
+    }
+    #[cfg(test)]
+    pub fn simulate_refusal(&mut self) {
+        self.simulated = Some("登录页未接受密码");
     }
     #[cfg(test)]
     pub fn simulate_denial(&self) {
@@ -228,6 +279,12 @@ impl Login {
                 browser::Event::Error(message) => bail!(message),
             }
         }
+        #[cfg(test)]
+        if let Some(message) = self.simulated.take() {
+            self.pilot = None;
+            self.refused = true;
+            bail!(message);
+        }
         if let (Some(browser), Some(pilot)) = (&self.browser, &mut self.pilot) {
             match browser.drive(pilot) {
                 Outcome::Same => {}
@@ -235,6 +292,7 @@ impl Login {
                 Outcome::Refused(message) => {
                     // Forget the credentials. The page stays open for the user.
                     self.pilot = None;
+                    self.refused = true;
                     bail!(message);
                 }
             }
@@ -244,6 +302,10 @@ impl Login {
     fn open(&mut self) -> Result<()> {
         ensure!(!self.submitting, "回调已提交");
         let entry = self.entry.as_ref().context("授权链接还未生成")?;
+        #[cfg(test)]
+        if self.offline {
+            return Ok(());
+        }
         self.browser = None;
         if let Some(pilot) = &mut self.pilot {
             pilot.restart();
@@ -253,6 +315,7 @@ impl Login {
             entry.clone(),
             self.proxy,
             self.number,
+            self.background,
         )?);
         Ok(())
     }

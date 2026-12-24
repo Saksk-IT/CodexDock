@@ -532,8 +532,19 @@ pub(super) fn footer(
     c.button(Rect(x + w - 116., foot + 5., 116., 34.), caption, action, 4);
 }
 
-pub(super) fn actions(c: &mut Canvas, anchor: Option<Rect>, selected: bool) {
-    let mut rows = vec![("lab", "新建任务", ("newTask", 0))];
+pub(super) fn actions(
+    c: &mut Canvas,
+    anchor: Option<Rect>,
+    selected: bool,
+    renewing: Option<(usize, usize)>,
+) {
+    let stop = renewing.map(|(n, total)| format!("停止批量授权 {n}/{total}"));
+    let renew = match &stop {
+        Some(label) => ("stop", label.as_str(), ("stopRenew", 0)),
+        None if selected => ("key", "批量授权", ("renewSheet", 0)),
+        None => ("key", "授权失效账号", ("renewSheet", 0)),
+    };
+    let mut rows = vec![("lab", "新建任务", ("newTask", 0)), renew];
     if selected {
         rows.push(("bin", "删除所选", ("remove", 0)));
     } else {

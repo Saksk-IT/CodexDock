@@ -31,8 +31,8 @@ pub(in crate::auth) struct Pilot {
     begun: Instant,
     pending: Option<(Request, Slot, Instant)>,
     pub status: &'static str,
-    /// The page is waiting for the user or automatic filling has ended.
-    pub manual: bool,
+    /// The page is waiting for the user.
+    pub pause: Option<Pause>,
 }
 
 pub(in crate::auth) enum Outcome {
@@ -54,7 +54,7 @@ impl Pilot {
             begun: Instant::now(),
             pending: None,
             status: FILLING,
-            manual: false,
+            pause: None,
         })
     }
 
@@ -69,7 +69,7 @@ impl Pilot {
         self.begun = Instant::now();
         self.pending = None;
         self.status = FILLING;
-        self.manual = false;
+        self.pause = None;
     }
 
     pub(super) fn drive(&mut self, window: &Window) -> Outcome {
@@ -110,7 +110,7 @@ impl Pilot {
             return if source(&web)
                 .is_some_and(|url| super::navigation::trusted_host(&url).is_some())
             {
-                self.show(Pause::External.text(), true)
+                self.show(Pause::External.text(), Some(Pause::External))
             } else {
                 Outcome::Same
             };
@@ -129,11 +129,11 @@ impl Pilot {
             }
             Step::AwaitCode => {
                 self.run(&web, Request::Probe, &autologin::probe(self.origin));
-                self.show("验证码即将更新，稍后自动填写。", false)
+                self.show("验证码即将更新，稍后自动填写。", None)
             }
             Step::Pause(reason) => {
                 self.run(&web, Request::Probe, &autologin::probe(self.origin));
-                self.show(reason.text(), true)
+                self.show(reason.text(), Some(reason))
             }
             Step::Stop(reason) => Outcome::Refused(reason.text()),
             Step::Fill(field) => {
@@ -150,22 +150,22 @@ impl Pilot {
                 let script =
                     autologin::fill(self.origin, &page.path, field, value.unwrap_or_default());
                 self.run(&web, Request::Act(step), &script);
-                self.show(FILLING, false)
+                self.show(FILLING, None)
             }
             Step::Submit(field) => {
                 let script = autologin::submit(self.origin, &page.path, field);
                 self.run(&web, Request::Act(step), &script);
-                self.show(FILLING, false)
+                self.show(FILLING, None)
             }
         }
     }
 
-    fn show(&mut self, status: &'static str, manual: bool) -> Outcome {
-        if self.status == status && self.manual == manual {
+    fn show(&mut self, status: &'static str, pause: Option<Pause>) -> Outcome {
+        if self.status == status && self.pause == pause {
             return Outcome::Same;
         }
         self.status = status;
-        self.manual = manual;
+        self.pause = pause;
         Outcome::Changed
     }
 

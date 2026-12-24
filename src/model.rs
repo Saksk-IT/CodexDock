@@ -100,12 +100,22 @@ impl Access {
 pub struct AutoVerify {
     pub retry_failed: bool,
     pub verify_imported: bool,
+    /// Off unless the user asks for sign-ins without being present.
+    pub renew_login: bool,
+    pub renew_parallel: u32,
+}
+impl AutoVerify {
+    pub fn parallel(&self) -> usize {
+        (self.renew_parallel as usize).clamp(1, codexdock_core::renewal::MAX_PARALLEL)
+    }
 }
 impl Default for AutoVerify {
     fn default() -> Self {
         Self {
             retry_failed: true,
             verify_imported: true,
+            renew_login: false,
+            renew_parallel: 1,
         }
     }
 }
@@ -176,6 +186,8 @@ pub struct Account {
     pub issue: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<RefreshRetry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<codexdock_core::renewal::History>,
     pub cards: Option<u64>,
     pub card_until: Option<i64>,
     pub daily: BTreeMap<String, u64>,

@@ -173,7 +173,7 @@ impl App {
             .position(|a| a.id == id)
             .context("此账号已移除")
     }
-    pub(super) fn start_login(&mut self, k: usize, auto_open: bool) -> Result<()> {
+    pub(super) fn login_ready(&self, k: usize) -> Result<()> {
         let account = self.data.accounts.get(k).context("此账号已移除")?;
         ensure!(
             !self.reserved(&account.id),
@@ -185,7 +185,34 @@ impl App {
                 .is_none_or(|i| self.data.units[i].profile.last_pid.is_none()),
             "请先停止使用这个账号的实例，再重新授权"
         );
-        let id = account.id.clone();
+        Ok(())
+    }
+    fn free_number(&self) -> usize {
+        (1..)
+            .find(|n| self.authorizations.values().all(|a| a.login.number != *n))
+            .unwrap()
+    }
+    pub(super) fn start_hidden_login(&mut self, k: usize) -> Result<()> {
+        self.login_ready(k)?;
+        let number = self.free_number();
+        let account = &self.data.accounts[k];
+        let mut login = Login::new(account, true, &self.root, number, self.callbacks.clone());
+        login.automate_hidden(account)?;
+        let auth = Authorization {
+            login,
+            window: None,
+        };
+        self.authorizations.insert(account.id.clone(), auth);
+        self.enqueue(k, Job::Login);
+        Ok(())
+    }
+    pub(super) fn start_login(&mut self, k: usize, auto_open: bool) -> Result<()> {
+        self.login_ready(k)?;
+        let id = self.data.accounts[k].id.clone();
+        // Opening an account takes it out of the background queue. An attempt
+        // in progress continues in a visible window.
+        self.release_renewal(&id);
+        let account = &self.data.accounts[k];
         let active = self
             .authorizations
             .get(&id)
@@ -199,11 +226,7 @@ impl App {
             .authorizations
             .get(&id)
             .map(|a| a.login.number)
-            .unwrap_or_else(|| {
-                (1..)
-                    .find(|n| self.authorizations.values().all(|a| a.login.number != *n))
-                    .unwrap()
-            });
+            .unwrap_or_else(|| self.free_number());
         let title = format!("账号授权 {number:02}");
         let panel = Panel::create(self.hwnd, &title, AUTH_SIZE, number - 1)?;
         let form = Form::new(
@@ -219,6 +242,7 @@ impl App {
         if active.is_some() {
             let auth = self.authorizations.get_mut(&id).unwrap();
             auth.login.show(account)?;
+            auth.login.reveal();
             auth.window = window;
         } else {
             let mut login = Login::new(

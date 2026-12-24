@@ -3402,12 +3402,68 @@ impl App {
     }
 }
 
+/// An offscreen target. Pictures are only written to CODEXDOCK_TEST_IMAGES.
+struct Picture {
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
+    previous: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    data: *const u8,
+}
+impl Picture {
+    const SIZE: (i32, i32) = (1280, 800);
+    unsafe fn attach(a: &mut App) -> Self {
+        use windows::Win32::Graphics::Gdi::*;
+        let (w, h) = Self::SIZE;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(None);
+        let mut data = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, None, 0).unwrap();
+        let previous = SelectObject(dc, bitmap);
+        a.canvas.bind_test_dc(dc, w, h).unwrap();
+        a.canvas.test_scale(w as u32, h as u32, 96);
+        Self {
+            dc,
+            bitmap,
+            previous,
+            data: data.cast(),
+        }
+    }
+    fn save(&self, name: &str) {
+        let Some(dir) = std::env::var_os("CODEXDOCK_TEST_IMAGES") else {
+            return;
+        };
+        let pixels = unsafe {
+            let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+            std::slice::from_raw_parts(self.data, (Self::SIZE.0 * Self::SIZE.1 * 4) as usize)
+        };
+        fs::write(PathBuf::from(dir).join(format!("{name}.bgra")), pixels).unwrap();
+    }
+}
+impl Drop for Picture {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::*;
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(self.bitmap);
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
 #[test]
 fn automatic_login_needs_complete_credentials_and_starts_from_the_dialog() {
     use crate::tests;
-    use windows::Win32::{
-        Graphics::Gdi::*, System::Com::*, UI::WindowsAndMessaging::DestroyWindow,
-    };
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
     let t = tests::Sandbox::new();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
@@ -3423,32 +3479,8 @@ fn automatic_login_needs_complete_credentials_and_starts_from_the_dialog() {
         for account in &mut a.data.accounts {
             account.access = Access::Reauthorize;
         }
-        // Optional native pictures of the two surfaces, light and dark.
-        let (w, h) = (1280, 800);
-        let mut data = std::ptr::null_mut();
-        let dc = CreateCompatibleDC(None);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, None, 0).unwrap();
-        let previous = SelectObject(dc, bitmap);
-        a.canvas.bind_test_dc(dc, w, h).unwrap();
-        a.canvas.test_scale(w as u32, h as u32, 96);
-        let save = |name: &str| {
-            if let Some(dir) = std::env::var_os("CODEXDOCK_TEST_IMAGES") {
-                let _ = GdiFlush();
-                let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
-                fs::write(PathBuf::from(dir).join(format!("{name}.bgra")), pixels).unwrap();
-            }
-        };
+        let picture = Picture::attach(&mut a);
+        let save = |name: &str| picture.save(name);
         let offered = |a: &App| a.canvas.hits.iter().any(|(_, key)| *key == ("authMode", 2));
         a.act(("nav", 1));
         for k in [1, 2] {
@@ -3511,9 +3543,267 @@ fn automatic_login_needs_complete_credentials_and_starts_from_the_dialog() {
         assert!(!a.authorizations[&id].login.can_automate());
         a.panel_action(hwnd, "back");
         assert!(a.authorizations.is_empty());
-        SelectObject(dc, previous);
-        let _ = DeleteObject(bitmap);
-        let _ = DeleteDC(dc);
+        drop(a);
+        drop(picture);
+        DestroyWindow(main).unwrap();
+        CoUninitialize();
+    }
+}
+
+unsafe fn renewal_scene(root: &std::path::Path) -> App {
+    let main = crate::create_window().unwrap();
+    let mut a = App::open(
+        main,
+        Canvas::create(main, 1280, 800).unwrap(),
+        root.to_owned(),
+    )
+    .unwrap();
+    a.use_fixture_cli();
+    a.data.updates.automatic = false;
+    a.data.refresh = 0;
+    a.data.running_refresh = Some(0);
+    // Names in display order. Only "plain" lacks the stored credentials.
+    let rows = ["one", "two", "manual", "refused", "plain", "fine"]
+        .map(|name| {
+            let secrets = if name == "plain" {
+                ""
+            } else {
+                "----made up----GEZDGNBVGY3TQOJQ"
+            };
+            format!("{name}@example.com{secrets}")
+        })
+        .join("\n");
+    a.import_accounts(transfer::parse_text(&rows).unwrap())
+        .unwrap();
+    for account in &mut a.data.accounts {
+        let home = account.home(root);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("mock-email"), &account.contact.email).unwrap();
+        account.access = Access::Reauthorize;
+    }
+    a.data.accounts[5].access = Access::Verified;
+    a.commit().unwrap();
+    a
+}
+
+impl App {
+    fn renewing(&self) -> Vec<usize> {
+        let mut rows = self
+            .renewals
+            .running()
+            .map(|id| self.login_index(id).unwrap())
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
+    }
+    fn background_login(&mut self, k: usize) -> &mut Login {
+        let id = &self.data.accounts[k].id;
+        &mut self.authorizations.get_mut(id).unwrap().login
+    }
+    /// Move the renewal clock without waiting for its pauses.
+    fn skip_renewal_time(&mut self, seconds: i64) {
+        self.renewal_skew += seconds;
+        self.tick();
+    }
+    fn finish_background_login(&mut self, k: usize) {
+        wait(self, |a| a.callback_for(k).is_some());
+        assert_eq!(visit_callback(&self.callback_for(k).unwrap()), 200);
+        let id = self.data.accounts[k].id.clone();
+        wait(self, |a| !a.renewals.is_running(&id));
+    }
+}
+
+#[test]
+fn batch_renewal_runs_hidden_with_the_chosen_limit_and_reports_each_result() {
+    use crate::{auth::Pause, tests};
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let mut a = renewal_scene(&t.0);
+        let picture = Picture::attach(&mut a);
+        assert_eq!(a.data.auto_verify.parallel(), 1);
+        assert!(!a.data.auto_verify.renew_login);
+        a.act(("preferences", 1));
+        a.draw().unwrap();
+        a.act(("rateMenu", 2));
+        a.draw().unwrap();
+        picture.save("renew-settings");
+        a.click_visible(("setParallel", 2));
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert_eq!(saved.auto_verify.parallel(), 2);
+
+        // Nothing starts by itself while the switch is off.
+        a.skip_renewal_time(1_000);
+        assert!(a.renewals.idle());
+        a.act(("nav", 1));
+        a.draw().unwrap();
+        a.click_visible(("libraryMenu", 0));
+        a.draw().unwrap();
+        picture.save("renew-menu");
+        a.click_visible(("renewSheet", 0));
+        let notice = &a.inspector.notice;
+        assert!(notice.line.contains(" 4 个") && notice.info.contains("跳过 1 个"));
+        assert!(notice.info.contains("同时进行 2 个") && a.renewals.idle());
+        a.draw().unwrap();
+        picture.save("renew-confirm");
+        a.click_visible(("noticeOK", 0));
+        assert_eq!(a.renewals.progress(), Some((0, 4)));
+        a.tick();
+        assert_eq!(a.renewing(), [0]);
+        a.skip_renewal_time(3);
+        assert_eq!(a.renewing(), [0, 1]);
+        a.skip_renewal_time(3);
+        assert_eq!(a.renewing(), [0, 1]);
+        for auth in a.authorizations.values() {
+            assert!(auth.window.is_none() && auth.login.background());
+        }
+        a.act(("layout", 0));
+        a.act(("libraryMenu", 0));
+        a.draw().unwrap();
+        picture.save("renew-running");
+        a.dismiss();
+        a.finish_background_login(1);
+        assert!(a.data.accounts[1].active());
+        a.skip_renewal_time(3);
+        assert_eq!(a.renewing(), [0, 2]);
+        a.background_login(2).simulate_pause(Pause::Verification);
+        a.tick();
+        assert_eq!(a.renewing(), [0, 2]);
+        a.skip_renewal_time(10);
+        assert_eq!(a.data.accounts[2].issue, Pause::Verification.reason());
+        a.skip_renewal_time(3);
+        assert_eq!(a.renewing(), [0, 3]);
+        a.background_login(3).simulate_refusal();
+        a.tick();
+        assert_eq!(a.renewing(), [0]);
+        assert!(a.data.accounts[3].issue.contains("未接受密码"));
+        a.finish_background_login(0);
+        assert!(a.renewals.progress().is_none() && a.authorizations.is_empty());
+        let notice = &a.inspector.notice;
+        assert!(a.popup == Some(Popup::Inspector));
+        assert_eq!(notice.line, "共 4 个，成功 2 个，需手动 1 个，失败 1 个。");
+        a.draw().unwrap();
+        picture.save("renew-summary");
+        let records = a.ui.completed.iter().filter(|r| r.title == "授权").count();
+        assert_eq!(records, 4);
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        let blocked = |k: usize| saved.accounts[k].renewal.unwrap().blocked;
+        assert!(!blocked(0) && !blocked(1) && blocked(2) && blocked(3));
+        assert!(saved.accounts[4].renewal.is_none());
+        a.dismiss();
+
+        // Stopping cancels the running attempt and keeps the rest untouched.
+        a.act(("select", 2));
+        a.act(("select", 3));
+        a.act(("select", 5));
+        assert_eq!(a.selected.len(), 3);
+        a.act(("renewSheet", 0));
+        assert!(a.inspector.notice.line.contains(" 2 个"));
+        a.act(("noticeOK", 0));
+        a.skip_renewal_time(3);
+        assert_eq!(a.renewing(), [2]);
+        a.act(("libraryMenu", 0));
+        a.draw().unwrap();
+        a.click_visible(("stopRenew", 0));
+        assert!(a.renewals.idle() && a.authorizations.is_empty());
+        wait(&mut a, |a| a.idle());
+        assert_eq!(a.data.accounts[2].access, Access::Reauthorize);
+        let main = a.hwnd;
+        drop(a);
+        drop(picture);
+        DestroyWindow(main).unwrap();
+        CoUninitialize();
+    }
+}
+
+#[test]
+fn dropped_accounts_renew_once_and_never_loop_or_disturb_running_instances() {
+    use crate::tests;
+    use windows::Win32::{System::Com::*, UI::WindowsAndMessaging::DestroyWindow};
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let mut a = renewal_scene(&t.0);
+        for account in &mut a.data.accounts[1..5] {
+            account.access = Access::Verified;
+        }
+        // Switching it on also covers an account that dropped earlier.
+        let id = a.data.accounts[0].id.clone();
+        a.act(("preferences", 1));
+        a.draw().unwrap();
+        a.act(("renewLogin", 0));
+        assert!(a.data.auto_verify.renew_login);
+        a.tick();
+        assert_eq!(a.renewing(), [0]);
+        a.finish_background_login(0);
+        wait(&mut a, |a| a.idle());
+        assert!(a.data.accounts[0].active());
+
+        // It drops again while its instance still uses the login.
+        a.db.bind(&t.0, &mut a.data, 0, Some(0), false).unwrap();
+        let home = a.data.accounts[0].home(&t.0);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("mock-email"), "one@example.com").unwrap();
+        a.data.accounts[0].access = Access::Reauthorize;
+        a.data.units[0].profile.last_pid = Some(std::process::id());
+        a.renewal_skew += 7 * 3600;
+        a.poll_renewals(vec![]);
+        assert!(a.renewals.idle());
+        a.data.units[0].profile.last_pid = None;
+        a.skip_renewal_time(10);
+        assert_eq!(a.renewing(), [0]);
+        assert!(a.authorizations[&id].window.is_none());
+        assert!(a.renewals.progress().is_none());
+        a.finish_background_login(0);
+        assert!(a.data.accounts[0].active() && a.popup.is_none());
+        assert!(a.notice.contains("已自动重新授权"));
+        wait(&mut a, |a| a.idle());
+
+        // An account that drops again at once waits, also after a restart.
+        a.data.accounts[0].access = Access::Reauthorize;
+        a.commit().unwrap();
+        a.skip_renewal_time(60);
+        assert!(a.renewals.idle());
+        let saved = Store::open(&t.0).unwrap().read().unwrap();
+        assert!(saved.accounts[0].renewal.unwrap().at > 0 && saved.auto_verify.renew_login);
+        a.skip_renewal_time(6 * 3600);
+        assert_eq!(a.renewing(), [0]);
+
+        // Opening the account hands the same attempt to the user.
+        wait(&mut a, |a| a.callback_for(0).is_some());
+        let link = a.callback_for(0).unwrap();
+        a.start_login(0, false).unwrap();
+        assert!(a.renewals.idle() && !a.background_login(0).background());
+        assert_eq!(a.callback_for(0).unwrap(), link);
+        let hwnd = a.auth_hwnd(0);
+        a.panel_action(hwnd, "back");
+        wait(&mut a, |a| a.idle());
+
+        // A refusal is final until the user signs in. Turning the switch off
+        // ends the attempt in progress.
+        a.skip_renewal_time(7 * 3600);
+        assert_eq!(a.renewing(), [0]);
+        a.background_login(0).simulate_refusal();
+        a.tick();
+        assert!(a.notice.contains("未完成"));
+        a.skip_renewal_time(30 * 24 * 3600);
+        assert!(a.renewals.idle());
+        a.data.accounts[1].access = Access::Reauthorize;
+        a.skip_renewal_time(10);
+        assert_eq!(a.renewing(), [1]);
+        a.act(("preferences", 1));
+        a.act(("renewLogin", 0));
+        assert!(a.renewals.idle() && a.authorizations.is_empty());
+        a.skip_renewal_time(60);
+        assert!(a.renewals.idle());
+        wait(&mut a, |a| a.idle());
+        a.act(("renewLogin", 0));
+        a.skip_renewal_time(10);
+        assert_eq!(a.renewing(), [1]);
+        a.act(("renewLogin", 0));
+        assert!(a.renewals.idle());
+        let main = a.hwnd;
         drop(a);
         DestroyWindow(main).unwrap();
         CoUninitialize();

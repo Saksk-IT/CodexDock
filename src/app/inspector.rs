@@ -558,6 +558,12 @@ impl App {
                 self.submit(("removeUnit", i), vec![])?;
                 self.dismiss();
             }
+            (Notice, "noticeOK") if d.notice.action.0 == "applyRenew" => {
+                // Closing the dialog clears its accounts, so take them first.
+                let ids = std::mem::take(&mut d.ids);
+                self.dismiss();
+                return self.apply_renewals(ids);
+            }
             (Notice, "noticeOK") => {
                 let action = d.notice.action;
                 self.dismiss();

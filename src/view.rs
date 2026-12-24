@@ -1086,12 +1086,18 @@ impl App {
                 Popup::TaskKinds | Popup::SessionUnits(_) => {
                     workspace::filter_menu(c, m, &self.ui, p, self.scroll, other_tasks)
                 }
-                Popup::LibraryMenu => library::actions(c, anchor, !self.selected.is_empty()),
+                Popup::LibraryMenu => library::actions(
+                    c,
+                    anchor,
+                    !self.selected.is_empty(),
+                    self.renewals.progress(),
+                ),
                 Popup::LibraryField(i) => {
                     if let Some(r) = anchor {
                         library::choices(c, r, i, &self.ui.library_choices);
                     }
                 }
+                Popup::RateMenu(2) => workspace::parallel_menu(c, anchor, m.auto_verify.parallel()),
                 Popup::RateMenu(j) => workspace::interval_menu(
                     c,
                     anchor,

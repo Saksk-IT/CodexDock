@@ -33,6 +33,7 @@ use panels::Panel;
 mod proxies;
 #[cfg(test)]
 mod qa;
+mod renewals;
 mod results;
 pub(crate) mod rules;
 mod task_dialogs;
@@ -164,6 +165,10 @@ pub struct App {
     pub operations: HashMap<String, Operation>,
     progress: HashMap<String, Panel>,
     pub(crate) authorizations: HashMap<String, Authorization>,
+    pub renewals: codexdock_core::renewal::Queue,
+    renewal_scan: i64,
+    #[cfg(test)]
+    renewal_skew: i64,
     callbacks: crate::auth::Callbacks,
     pub tested: HashSet<String>,
     pub cards_view: bool,
@@ -249,6 +254,10 @@ impl App {
             operations: HashMap::new(),
             progress: HashMap::new(),
             authorizations: HashMap::new(),
+            renewals: Default::default(),
+            renewal_scan: 0,
+            #[cfg(test)]
+            renewal_skew: 0,
             callbacks: Default::default(),
             cards_view: false,
             library_details: false,
@@ -687,6 +696,14 @@ impl App {
         if self.ui.quota_result.is_some_and(|(n, _, _)| n == ticket) {
             self.ui.quota_result = None;
         }
+        if kind == Kind::Login && self.renewals.is_running(&id) {
+            use codexdock_core::renewal::Outcome;
+            match result {
+                Ok(()) => self.end_renewal(&id, Outcome::Done, ""),
+                Err(e) => self.end_renewal(&id, renewals::outcome(&e), &e.to_string()),
+            }
+            return;
+        }
         if matches!(kind, Kind::Wake | Kind::Test) {
             if self.page == workbench::TASKS {
                 self.load_records();
@@ -788,6 +805,8 @@ impl App {
                     );
                     let bytes = update.login_file.take().context("未收到已核对的登录资料")?;
                     transfer::install_login(a, &self.root, &bytes)?;
+                    a.renewal = None;
+                    update.account.renewal = None;
                 }
                 let plan = update.account.contact.plan;
                 update.account.portable = a.portable.clone();
@@ -886,7 +905,7 @@ impl App {
         Ok(())
     }
     pub fn idle(&self) -> bool {
-        self.tasks.idle() && !self.operating() && !self.proxy_ui.busy()
+        self.tasks.idle() && self.renewals.idle() && !self.operating() && !self.proxy_ui.busy()
     }
     fn job_error(&mut self, ticket: u64, kind: Kind, id: &str, err: anyhow::Error) {
         if kind == Kind::Refresh {
@@ -973,6 +992,7 @@ impl App {
         }
         changed |= self.poll_version();
         let mut hidden_error = None;
+        let mut ended = Vec::new();
         for a in self
             .authorizations
             .values_mut()
@@ -980,6 +1000,11 @@ impl App {
         {
             match a.login.poll() {
                 Ok(progress) => changed |= progress,
+                Err(e) if a.login.background() => ended.push(renewals::Ended {
+                    id: a.login.id.clone(),
+                    refused: a.login.refused(),
+                    message: e.to_string(),
+                }),
                 Err(e) => {
                     if let Some(window) = &mut a.window {
                         window.form.error = e.to_string();
@@ -998,6 +1023,7 @@ impl App {
             self.pump();
             changed = true;
         }
+        changed |= self.poll_renewals(ended);
         if self.popup == Some(Popup::Tasks(Kind::Login))
             && self.tasks.list(Kind::Login).next().is_none()
         {
@@ -1401,6 +1427,7 @@ impl App {
                 | "taskbarSessions"
                 | "retryFailed"
                 | "verifyImported"
+                | "renewLogin"
         ) {
             if self.form.is_some() || self.page != workbench::SETTINGS || self.popup.is_some() {
                 return Ok(());
@@ -1428,12 +1455,20 @@ impl App {
                 }
                 "retryFailed" => verify.retry_failed = !verify.retry_failed,
                 "verifyImported" => verify.verify_imported = !verify.verify_imported,
+                "renewLogin" => verify.renew_login = !verify.renew_login,
                 "installOnExit" => *on_exit = !*on_exit,
                 _ => *auto = !*auto,
             }
+            let renew = verify.renew_login;
             self.commit()?;
             if key == "autoUpdate" {
                 self.updater.reset();
+            }
+            if key == "renewLogin" {
+                self.renewal_scan = 0;
+                if !renew {
+                    self.stop_renewals(codexdock_core::renewal::Source::Automatic);
+                }
             }
             return Ok(());
         }
@@ -1652,6 +1687,12 @@ impl App {
             self.dismiss();
             return Ok(());
         }
+        if let (Some(Popup::RateMenu(2)), "setParallel") = (self.popup, key) {
+            self.data.auto_verify.renew_parallel = k as u32;
+            self.commit()?;
+            self.dismiss();
+            return Ok(());
+        }
         if key == "pickRefresh" {
             for id in 0..self.data.accounts.len() {
                 if self.data.accounts[id].can_verify() {
@@ -1674,7 +1715,7 @@ impl App {
                 self.prompt("本机数据目录",&location,"该目录含账号和会话资料，请勿共享。","folder","完成",("back",0));
             }
             "preferences"=>{self.go(workbench::SETTINGS);self.ui.settings_tab=k.min(3);}
-            "rateMenu" if self.page==workbench::SETTINGS && k<=1=>self.popup=Some(Popup::RateMenu(k)),
+            "rateMenu" if self.page==workbench::SETTINGS && k<=2=>self.popup=Some(Popup::RateMenu(k)),
             "nav" => {if k==workbench::SETTINGS {self.ui.settings_tab=0;}self.go(k)},
             "checkCli" => {
                 let path = codex::cli()?;
@@ -1700,6 +1741,11 @@ impl App {
                 draft.offset=self.visible_accounts_on(page).iter().position(|&idx|idx==k).unwrap_or(0)/3*3;
                 self.ui.composer=Some(draft);
                 self.popup=Some(Popup::NewTask);
+            }
+            "renewSheet" if self.page == 1 => self.renewal_sheet()?,
+            "stopRenew" => {
+                self.stop_renewals(codexdock_core::renewal::Source::Batch);
+                self.toast("已停止批量授权，已完成的账号不受影响");
             }
             "taskMenu" => self.popup = Some(Popup::TaskMenu),
             "clearArchive"|"applyClear"|"queuedWake"|"queuedTest"|"failedRefresh"=>return self.task_dialog(key,k),

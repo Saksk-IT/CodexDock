@@ -130,7 +130,7 @@ impl Login {
             y + 277.,
             304.,
             if let Some(pilot) = &self.pilot {
-                if pilot.manual {
+                if pilot.pause.is_some() {
                     "自动填写已暂停，请返回登录页处理。"
                 } else {
                     "自动填写密码和 2FA，结束后清除会话。"
@@ -192,7 +192,7 @@ impl Login {
         } else if let Some((hint, _)) = self.hint.filter(|(_, until)| *until > now) {
             (hint, GREEN)
         } else if let Some(pilot) = &self.pilot {
-            (pilot.status, if pilot.manual { RED } else { BLUE })
+            (pilot.status, if pilot.pause.is_some() { RED } else { BLUE })
         } else if self.private_error {
             ("无法解密本机登录资料，请手动登录或重新导入。", RED)
         } else {
