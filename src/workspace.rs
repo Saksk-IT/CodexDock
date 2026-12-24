@@ -2436,6 +2436,8 @@ pub(super) fn records(
                 r.message.as_str()
             } else if replied {
                 "已收到回复"
+            } else if failed && r.title == Kind::Login.title() && !r.message.is_empty() {
+                r.message.as_str()
             } else if failed {
                 "查看失败原因"
             } else {

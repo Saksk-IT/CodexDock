@@ -168,6 +168,10 @@ impl Login {
     pub fn pause(&self) -> Option<Pause> {
         self.pilot.as_ref()?.pause
     }
+    /// The pause in words, with the page's own notice where that helps.
+    pub fn reason(&self) -> Option<String> {
+        self.pilot.as_ref()?.reason()
+    }
     /// The login page rejected a stored credential.
     pub fn refused(&self) -> bool {
         self.refused
@@ -289,11 +293,16 @@ impl Login {
             match browser.drive(pilot) {
                 Outcome::Same => {}
                 Outcome::Changed => changed = true,
-                Outcome::Refused(message) => {
+                Outcome::Refused(reason, notice) => {
                     // Forget the credentials. The page stays open for the user.
                     self.pilot = None;
                     self.refused = true;
-                    bail!(message);
+                    match (self.background, notice.is_empty()) {
+                        (true, true) => bail!(reason.reason()),
+                        (true, false) => bail!("{}：{notice}", reason.reason()),
+                        (false, true) => bail!(reason.text()),
+                        (false, false) => bail!("{}页面提示：{notice}", reason.text()),
+                    }
                 }
             }
         }

@@ -167,6 +167,7 @@ pub struct App {
     pub(crate) authorizations: HashMap<String, Authorization>,
     pub renewals: codexdock_core::renewal::Queue,
     renewal_scan: i64,
+    renewal_reasons: Vec<(String, usize)>,
     #[cfg(test)]
     renewal_skew: i64,
     callbacks: crate::auth::Callbacks,
@@ -256,6 +257,7 @@ impl App {
             authorizations: HashMap::new(),
             renewals: Default::default(),
             renewal_scan: 0,
+            renewal_reasons: vec![],
             #[cfg(test)]
             renewal_skew: 0,
             callbacks: Default::default(),

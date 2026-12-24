@@ -193,6 +193,13 @@ pub struct Account {
     pub daily: BTreeMap<String, u64>,
 }
 impl Account {
+    /// Why the last sign-in failed, beyond the fact that it expired.
+    pub fn login_issue(&self) -> Option<&str> {
+        (self.access == Access::Reauthorize
+            && !self.issue.is_empty()
+            && !self.issue.starts_with("登录已失效"))
+        .then_some(self.issue.as_str())
+    }
     pub fn same_identity(&self, other: &Account) -> bool {
         self.contact
             .email

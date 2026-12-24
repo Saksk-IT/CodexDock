@@ -291,7 +291,7 @@ fn quota_pair(
             Verification::Manual if pending => ("尚未授权", "首次授权后同步套餐与额度"),
             Verification::Manual if imported => ("已导入", "刷新或切换实例时验证并同步额度"),
             Verification::Manual if retry => ("刷新失败", "自动重试已关闭，可手动重试"),
-            Verification::Manual => ("授权已失效", "唤醒和测智已暂停"),
+            Verification::Manual => ("授权已失效", a.login_issue().unwrap_or("唤醒和测智已暂停")),
         };
         c.t(
             x + 33.,
@@ -918,8 +918,13 @@ fn compact(c: &mut Canvas, m: &Model, state: &Library<'_>, area: Rect, at: i64) 
                 .and_then(|r| r.label())
                 .is_none()
         {
-            for left in qs {
-                c.t(left, y + 16., 48., "—", 13, SUB, false);
+            if let Some(issue) = a.login_issue() {
+                let width = status_x - qs[0] - 16.;
+                c.t(qs[0], y + 16., width, issue, 12, WARN, false);
+            } else {
+                for left in qs {
+                    c.t(left, y + 16., 48., "—", 13, SUB, false);
+                }
             }
             c.t(status_x, y + 16., 78., "重新授权", 12, BLUE, true);
             c.hit(Rect(status_x - 3., y + 9., 76., 40.), ("authFull", k));

@@ -3667,11 +3667,11 @@ fn batch_renewal_runs_hidden_with_the_chosen_limit_and_reports_each_result() {
         assert!(a.data.accounts[1].active());
         a.skip_renewal_time(3);
         assert_eq!(a.renewing(), [0, 2]);
-        a.background_login(2).simulate_pause(Pause::Verification);
+        a.background_login(2).simulate_pause(Pause::Phone);
         a.tick();
         assert_eq!(a.renewing(), [0, 2]);
         a.skip_renewal_time(10);
-        assert_eq!(a.data.accounts[2].issue, Pause::Verification.reason());
+        assert_eq!(a.data.accounts[2].issue, Pause::Phone.reason());
         a.skip_renewal_time(3);
         assert_eq!(a.renewing(), [0, 3]);
         a.background_login(3).simulate_refusal();
@@ -3683,6 +3683,9 @@ fn batch_renewal_runs_hidden_with_the_chosen_limit_and_reports_each_result() {
         let notice = &a.inspector.notice;
         assert!(a.popup == Some(Popup::Inspector));
         assert_eq!(notice.line, "共 4 个，成功 2 个，需手动 1 个，失败 1 个。");
+        for part in ["需要绑定手机号 1 个", "登录页未接受密码 1 个"] {
+            assert!(notice.info.contains(part), "{}", notice.info);
+        }
         a.draw().unwrap();
         picture.save("renew-summary");
         let records = a.ui.completed.iter().filter(|r| r.title == "授权").count();
@@ -3692,6 +3695,18 @@ fn batch_renewal_runs_hidden_with_the_chosen_limit_and_reports_each_result() {
         assert!(!blocked(0) && !blocked(1) && blocked(2) && blocked(3));
         assert!(saved.accounts[4].renewal.is_none());
         a.dismiss();
+
+        // The reason is on the account in both layouts and in the task list.
+        assert_eq!(a.data.accounts[2].login_issue(), Some("需要绑定手机号"));
+        a.draw().unwrap();
+        picture.save("reason-cards");
+        a.act(("layout", 1));
+        a.draw().unwrap();
+        picture.save("reason-list");
+        a.act(("nav", workbench::TASKS));
+        a.draw().unwrap();
+        picture.save("reason-tasks");
+        a.act(("nav", 1));
 
         // Stopping cancels the running attempt and keeps the rest untouched.
         a.act(("select", 2));

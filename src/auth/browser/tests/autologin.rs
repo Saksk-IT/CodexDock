@@ -31,13 +31,13 @@ struct Case {
     worker: crate::auth::Worker,
 }
 
-fn open(root: &std::path::Path, account: &Account, i: usize, password: &str, verify: bool) -> Case {
+fn open(root: &std::path::Path, account: &Account, i: usize, password: &str, page: &str) -> Case {
     let private = Credentials::load(account).unwrap();
     let codes = (0..4)
         .map(|n| private.code(now() + n * 30).unwrap().to_string())
         .collect::<Vec<_>>();
     let setup = serde_json::json!({
-        "email": account.contact.email, "password": password, "codes": codes, "verify": verify,
+        "email": account.contact.email, "password": password, "codes": codes, "page": page,
         "callback": format!("http://localhost:1455/auth/callback?code=fake&state=auto{i}"),
     });
     let site = root.join("auth-browser/fixture");
@@ -107,7 +107,7 @@ fn fills_two_isolated_windows_with_their_own_credentials() {
     let mut cases = [0, 1].map(|i| {
         let private = Credentials::load(&accounts[i]).unwrap();
         let password = private.password().unwrap().to_owned();
-        open(&sandbox.0, &accounts[i], i, &password, i == 1)
+        open(&sandbox.0, &accounts[i], i, &password, ["", "verify"][i])
     });
     let mut profiles = vec![];
     let mut verified = false;
@@ -165,7 +165,7 @@ fn refused_password_is_sent_once_and_leaves_the_page_open() {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
     let sandbox = Sandbox::new();
     let accounts = stored(&sandbox.0);
-    let mut case = open(&sandbox.0, &accounts[0], 0, "changed", false);
+    let mut case = open(&sandbox.0, &accounts[0], 0, "changed", "");
     let mut message = String::new();
     wait_for(|| {
         if let Err(error) = case.login.poll() {
@@ -189,6 +189,37 @@ fn refused_password_is_sent_once_and_leaves_the_page_open() {
     let profile = case.login.browser.as_ref().unwrap().0.profile.path.clone();
     drop(case);
     wait_for(|| !profile.exists());
+    unsafe { CoUninitialize() };
+}
+
+#[test]
+#[ignore = "requires a WebView2 Runtime; only serves a local test page"]
+fn pages_that_end_a_login_are_named_or_quoted() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+    let sandbox = Sandbox::new();
+    let accounts = stored(&sandbox.0);
+    let expected = [
+        ("phone", "需要绑定手机号"),
+        ("gone", "账号已被停用或删除"),
+        ("news", "无法识别登录页：Review our new terms"),
+    ];
+    let mut cases = expected.map(|(page, _)| {
+        // Each attempt has its own profile, so one account is enough.
+        let root = sandbox.0.join(page);
+        fs::create_dir_all(&root).unwrap();
+        open(&root, &accounts[0], 0, "unused", page)
+    });
+    wait_for(|| {
+        for case in &mut cases {
+            case.login.poll().unwrap();
+        }
+        cases.iter().all(|case| case.login.reason().is_some())
+    });
+    for (case, (page, reason)) in cases.iter().zip(expected) {
+        assert_eq!(case.login.reason().as_deref(), Some(reason), "{page}");
+        assert!(!case.login.submitting && case.login.browser.is_some());
+    }
+    drop(cases);
     unsafe { CoUninitialize() };
 }
 

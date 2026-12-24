@@ -96,7 +96,7 @@ impl Browser {
         match outcome {
             Outcome::Same => {}
             Outcome::Changed => self.0.notify(pilot.status, pilot.pause.is_some()),
-            Outcome::Refused(message) => self.0.notify(message, true),
+            Outcome::Refused(reason, _) => self.0.notify(reason.text(), true),
         }
         outcome
     }

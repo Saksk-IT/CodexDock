@@ -4,7 +4,7 @@
 use super::{navigation::source, Window};
 use crate::{auth::Credentials, model::now};
 use anyhow::{ensure, Context, Result};
-use codexdock_core::autologin::{self, Flow, Page, Pause, Step};
+use codexdock_core::autologin::{self, Flow, Page, Pause, Refused, Step};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -33,12 +33,14 @@ pub(in crate::auth) struct Pilot {
     pub status: &'static str,
     /// The page is waiting for the user.
     pub pause: Option<Pause>,
+    /// What the current page says. For display only, never for a log.
+    notice: String,
 }
 
 pub(in crate::auth) enum Outcome {
     Same,
     Changed,
-    Refused(&'static str),
+    Refused(Refused, String),
 }
 
 impl Pilot {
@@ -55,6 +57,7 @@ impl Pilot {
             pending: None,
             status: FILLING,
             pause: None,
+            notice: String::new(),
         })
     }
 
@@ -70,6 +73,18 @@ impl Pilot {
         self.pending = None;
         self.status = FILLING;
         self.pause = None;
+        self.notice.clear();
+    }
+
+    /// Why the page waits. Quotes it when the kind of page says too little.
+    pub fn reason(&self) -> Option<String> {
+        let pause = self.pause?;
+        let mut text = pause.reason().to_owned();
+        if pause.vague() && !self.notice.is_empty() {
+            text += "：";
+            text += &self.notice;
+        }
+        Some(text)
     }
 
     pub(super) fn drive(&mut self, window: &Window) -> Outcome {
@@ -107,6 +122,7 @@ impl Pilot {
         });
         if !trusted {
             // Only a committed third-party login page needs the user.
+            self.notice.clear();
             return if source(&web)
                 .is_some_and(|url| super::navigation::trusted_host(&url).is_some())
             {
@@ -121,6 +137,7 @@ impl Pilot {
         };
         let time = now();
         let life = Duration::from_secs(30 - time.rem_euclid(30) as u64);
+        self.notice = page.notice();
         let step = self.flow.next(&page, self.begun.elapsed(), life);
         match step {
             Step::Wait => {
@@ -135,7 +152,10 @@ impl Pilot {
                 self.run(&web, Request::Probe, &autologin::probe(self.origin));
                 self.show(reason.text(), Some(reason))
             }
-            Step::Stop(reason) => Outcome::Refused(reason.text()),
+            Step::Stop(reason) => {
+                let alert = !page.text.trim().is_empty();
+                Outcome::Refused(reason, if alert { page.notice() } else { String::new() })
+            }
             Step::Fill(field) => {
                 let code;
                 let value = match field {

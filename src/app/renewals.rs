@@ -1,7 +1,7 @@
 //! Sign expired accounts in again without a visible window. The order, limits
 //! and retry rules are in codexdock-core. This adapter owns the attempts.
 use super::*;
-use crate::auth::{Credentials, Pause};
+use crate::auth::Credentials;
 use crate::model::Workspace;
 use codexdock_core::renewal::{Finished, Outcome, Source, Summary};
 use workbench::Record;
@@ -104,6 +104,9 @@ impl App {
     }
 
     pub(super) fn apply_renewals(&mut self, ids: Vec<(String, Workspace)>) -> Result<()> {
+        if self.renewals.progress().is_none() {
+            self.renewal_reasons.clear();
+        }
         let mut n = 0;
         for (id, _) in ids {
             if let Ok(k) = self.login_index(&id) {
@@ -192,12 +195,9 @@ impl App {
             let pause = auth.login.pause();
             if self.renewals.needs_user(&id, pause.is_some(), t) {
                 if let Some(pause) = pause {
-                    let result = if pause == Pause::Stalled {
-                        Outcome::Failed
-                    } else {
-                        Outcome::Manual
-                    };
-                    self.end_renewal(&id, result, pause.reason());
+                    let message = auth.login.reason().unwrap_or_default();
+                    diagnostic!("renewal.pause", reason = pause.code());
+                    self.end_renewal(&id, pause.outcome(), &message);
                     changed = true;
                 }
             }
@@ -266,6 +266,14 @@ impl App {
         let Some(end) = self.renewals.finish(id, result, t) else {
             return;
         };
+        if end.source == Source::Batch && !done {
+            // Count by kind. The quoted page text differs between accounts.
+            let kind = message.split('：').next().unwrap_or(message);
+            match self.renewal_reasons.iter_mut().find(|(r, _)| r == kind) {
+                Some((_, n)) => *n += 1,
+                None => self.renewal_reasons.push((kind.into(), 1)),
+            }
+        }
         if end.source == Source::Automatic {
             self.toast(if done {
                 format!("{who} 已自动重新授权")
@@ -301,14 +309,27 @@ impl App {
             self.toast(format!("批量授权结束，{line}"));
             return;
         }
+        let info = if done == total {
+            "登录身份均已核对，正在刷新额度。".into()
+        } else {
+            self.renewal_reasons
+                .sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            let mut list = self
+                .renewal_reasons
+                .iter()
+                .take(3)
+                .map(|(reason, n)| format!("{reason} {n} 个"))
+                .collect::<Vec<_>>()
+                .join("、");
+            if self.renewal_reasons.len() > 3 {
+                list.push('等');
+            }
+            format!("{list}。每个账号的原因见账号库和任务记录。")
+        };
         self.prompt(
             "批量授权结束",
             &line,
-            if done == total {
-                "登录身份均已核对，正在刷新额度。"
-            } else {
-                "原因见任务记录。未完成的账号可在账号库点「重新授权」，在窗口中继续登录。"
-            },
+            &info,
             "guard",
             "查看任务记录",
             ("nav", workbench::TASKS),

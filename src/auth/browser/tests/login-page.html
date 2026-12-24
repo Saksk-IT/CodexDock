@@ -34,10 +34,20 @@ function form(path, type, name, accepts, next, extra = '') {
     else { box.setAttribute('aria-invalid', 'true'); document.title = 'refused ' + name; }
   });
 }
-const email = () => form('/log-in', 'email', 'email', [setup.email], setup.verify ? verify : password);
+const email = () => form('/log-in', 'email', 'email', [setup.email], setup.page === 'verify' ? verify : setup.page ? stop : password);
 const verify = () => {
   document.title = 'verify';
   form('/email-verification', 'text', 'code', ['by-user'], password);
+};
+// Pages without a form that end the login. Only their wording differs.
+const stop = () => {
+  const [path, text] = {
+    phone: ['/add-phone', '<h1>Phone number required</h1><form><input type="tel"><button type="submit">Continue</button></form>'],
+    gone: ['/log-in/ended', `<h1>Oops!</h1><p>${setup.email}: you do not have an account because it has been deleted or deactivated.</p>`],
+    news: ['/new-step/12345678', `<h1>Review our new terms</h1><p>${setup.email}</p><button>Continue</button>`],
+  }[setup.page];
+  history.pushState(null, '', path);
+  main.innerHTML = text;
 };
 const password = () => form('/log-in/password', 'password', 'current-password', [setup.password], code, 'autocomplete="current-password"');
 const code = () => form('/mfa-challenge/fixture', 'text', 'code', setup.codes, consent, 'autocomplete="one-time-code"');
