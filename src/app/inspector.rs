@@ -55,6 +55,7 @@ pub struct Inspector {
     pub group_changed: bool,
     pub tags_changed: bool,
     pub external: bool,
+    pub auto: bool,
     pub full: bool,
     pub password: bool,
     pub code: bool,
@@ -93,6 +94,10 @@ impl Inspector {
         Ok(())
     }
 
+    /// Automatic filling needs every secret the login page asks for.
+    pub fn can_automate(&self) -> bool {
+        self.password && self.code
+    }
     pub fn back(&mut self) -> bool {
         let Some(page) = self.previous.pop() else {
             return false;
@@ -191,6 +196,7 @@ impl App {
                     if let Ok(fields) = Credentials::load(a) {
                         draft.password = fields.password().is_some();
                         draft.code = fields.code(now()).is_some();
+                        draft.auto = draft.can_automate();
                     }
                 }
                 vec![k]
@@ -345,10 +351,14 @@ impl App {
                 }
                 self.toast("已复制，请妥善保管");
             }
-            (Auth, "authMode") => d.external = k == 1,
+            (Auth, "authMode") => {
+                d.external = k == 1;
+                d.auto = k == 2 && d.can_automate();
+            }
             (Auth, "manualHelp") => d.open(Callback),
             (Callback, "prepareCallback") => {
                 d.external = true;
+                d.auto = false;
                 d.open(Identity);
             }
             (Auth, "reviewIdentity") => d.open(Identity),
@@ -358,8 +368,12 @@ impl App {
                     self.data.accounts[i].contact.email == d.contact.email,
                     "邮箱已变化，请重新授权"
                 );
-                let internal = !d.external;
-                self.start_login(i, internal)?;
+                let (internal, auto) = (!d.external, d.auto);
+                if auto {
+                    self.start_auto_login(i)?;
+                } else {
+                    self.start_login(i, internal)?;
+                }
                 self.dismiss();
             }
             (Import, "importMode") => {

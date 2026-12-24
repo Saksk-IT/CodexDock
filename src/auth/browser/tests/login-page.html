@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>iframe{width:1px;height:1px;border:0}</style>
+<body>
+<iframe src="about:blank"></iframe>
+<main></main>
+<script>
+// A local stand-in for the official login page. It keeps the controlled inputs,
+// delayed buttons and in-page navigation that automatic filling must handle.
+const setup = /*SETUP*/null;
+const main = document.querySelector('main');
+const fresh = document.cookie === '' && !localStorage.getItem('seen');
+document.cookie = 'seen=yes; Path=/; Secure';
+localStorage.setItem('seen', 'yes');
+window.count = {};
+const fail = why => { document.title = 'failed ' + why; };
+if (!fresh) fail('shared session');
+
+function form(path, type, name, accepts, next, extra = '') {
+  history.pushState(null, '', path);
+  main.innerHTML = `<form><input type="${type}" name="${name}" ${extra}><button type="submit" name="intent" value="${name}" disabled>Continue</button>
+    <button type="button">Other</button></form>`;
+  const box = main.querySelector('input'), go = main.querySelector('button');
+  let state = '';
+  box.addEventListener('input', () => {
+    state = box.value;
+    setTimeout(() => { go.disabled = false; }, 500);
+  });
+  main.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault();
+    count[name] = (count[name] || 0) + 1;
+    if (accepts.includes(state)) { main.innerHTML = ''; setTimeout(next, 100); }
+    else { box.setAttribute('aria-invalid', 'true'); document.title = 'refused ' + name; }
+  });
+}
+const email = () => form('/log-in', 'email', 'email', [setup.email], setup.verify ? verify : password);
+const verify = () => {
+  document.title = 'verify';
+  form('/email-verification', 'text', 'code', ['by-user'], password);
+};
+const password = () => form('/log-in/password', 'password', 'current-password', [setup.password], code, 'autocomplete="current-password"');
+const code = () => form('/mfa-challenge/fixture', 'text', 'code', setup.codes, consent, 'autocomplete="one-time-code"');
+const consent = () => {
+  history.pushState(null, '', '/sign-in-with-chatgpt/codex/consent');
+  main.innerHTML = '<form><button type="button">Cancel</button><button type="submit">Continue</button></form>';
+  main.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault();
+    location.href = setup.callback;
+  });
+};
+if (fresh) email();
+</script>

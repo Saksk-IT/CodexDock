@@ -1,4 +1,5 @@
 use super::*;
+mod autologin;
 use crate::{
     auth::{clear_abandoned, Login, Progress},
     tests::{account, Sandbox},

@@ -13,7 +13,7 @@ use crate::{
     proxy::Endpoint,
 };
 use anyhow::{bail, ensure, Context, Result};
-use browser::Browser;
+use browser::{Browser, Outcome, Pilot};
 use callback::Callback;
 pub use callback::Entry;
 pub(crate) use credentials::copy;
@@ -54,6 +54,7 @@ pub struct Login {
     auto_open: bool,
     root: PathBuf,
     browser: Option<Browser>,
+    pilot: Option<Pilot>,
     proxy: Option<Endpoint>,
     worker: Option<Worker>,
     events: mpsc::Receiver<Progress>,
@@ -87,6 +88,7 @@ impl Login {
             auto_open,
             root: root.to_owned(),
             browser: None,
+            pilot: None,
             proxy: None,
             worker: Some(Worker {
                 dialog: Dialog {
@@ -116,6 +118,28 @@ impl Login {
         self.private = fields.unwrap_or_default();
         Ok(())
     }
+    /// Fill the login page with this account's own stored credentials. They are
+    /// kept apart from the panel, which clears its copy when it is hidden.
+    pub fn automate(&mut self, account: &Account) -> Result<()> {
+        ensure!(self.id == account.id, "授权窗口与账号不匹配");
+        ensure!(!self.submitting && !self.checking, "回调已提交");
+        self.pilot = Some(Pilot::new(&self.email, Credentials::load(account)?)?);
+        self.hint = None;
+        if self.browser.is_none() {
+            if self.entry.is_some() {
+                self.open()?;
+            } else {
+                self.auto_open = true;
+            }
+        }
+        Ok(())
+    }
+    pub fn can_automate(&self) -> bool {
+        self.pilot.is_none()
+            && !self.email.is_empty()
+            && self.private.password().is_some()
+            && self.private.code(now()).is_some()
+    }
     pub fn hide(&mut self) {
         self.private = Credentials::default();
         self.hint = None;
@@ -138,6 +162,7 @@ impl Login {
     }
     pub fn cancel(&mut self) {
         self.browser = None;
+        self.pilot = None;
         if let Some(signal) = self.cancel.take() {
             let _ = signal.send(());
         }
@@ -165,6 +190,7 @@ impl Login {
     }
     pub fn failed(&mut self, message: String) {
         self.browser = None;
+        self.pilot = None;
         self.entry = None;
         self.deadline = None;
         self.hint = None;
@@ -185,6 +211,7 @@ impl Login {
                 }
                 Progress::Checking => {
                     self.browser = None;
+                    self.pilot = None;
                     self.entry = None;
                     self.deadline = None;
                     self.checking = true;
@@ -201,12 +228,26 @@ impl Login {
                 browser::Event::Error(message) => bail!(message),
             }
         }
+        if let (Some(browser), Some(pilot)) = (&self.browser, &mut self.pilot) {
+            match browser.drive(pilot) {
+                Outcome::Same => {}
+                Outcome::Changed => changed = true,
+                Outcome::Refused(message) => {
+                    // Forget the credentials. The page stays open for the user.
+                    self.pilot = None;
+                    bail!(message);
+                }
+            }
+        }
         Ok(changed)
     }
     fn open(&mut self) -> Result<()> {
         ensure!(!self.submitting, "回调已提交");
         let entry = self.entry.as_ref().context("授权链接还未生成")?;
         self.browser = None;
+        if let Some(pilot) = &mut self.pilot {
+            pilot.restart();
+        }
         self.browser = Some(Browser::open(
             &self.root,
             entry.clone(),
@@ -222,6 +263,7 @@ impl Login {
             .map_err(|_| anyhow::anyhow!("授权已结束，请重新授权"))?;
         self.submitting = true;
         self.browser = None;
+        self.pilot = None;
         Ok(())
     }
     pub fn action(&mut self, key: &str, owner: HWND, form: &mut Form) -> Result<()> {

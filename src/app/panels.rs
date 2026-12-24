@@ -253,6 +253,15 @@ impl App {
         self.progress[id].show();
         Ok(())
     }
+    pub(super) fn start_auto_login(&mut self, k: usize) -> Result<()> {
+        self.start_login(k, false)?;
+        self.automate_login(k)
+    }
+    fn automate_login(&mut self, k: usize) -> Result<()> {
+        let account = &self.data.accounts[k];
+        let auth = self.authorizations.get_mut(&account.id);
+        auth.context("授权已结束")?.login.automate(account)
+    }
     fn auth_action(&mut self, id: &str, key: &str) -> Result<()> {
         match key {
             "back" => {
@@ -267,6 +276,14 @@ impl App {
                 }
             }
             "retryAuth" => self.start_login(self.login_index(id)?, false)?,
+            "autoAuth" => {
+                let window = self
+                    .authorizations
+                    .get_mut(id)
+                    .and_then(|a| a.window.as_mut());
+                window.context("授权窗口已关闭")?.form.error.clear();
+                self.automate_login(self.login_index(id)?)?;
+            }
             "hideAuth" => {
                 if let Some(a) = self.authorizations.get_mut(id) {
                     a.login.hide();

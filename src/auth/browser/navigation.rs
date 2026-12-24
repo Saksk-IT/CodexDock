@@ -4,9 +4,7 @@ use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     core::{w, Interface, Result, HSTRING, PWSTR},
     Win32::{
-        Foundation::BOOL,
-        System::WinRT::EventRegistrationToken,
-        UI::{Shell::SHCreateMemStream, WindowsAndMessaging::SetWindowTextW},
+        Foundation::BOOL, System::WinRT::EventRegistrationToken, UI::Shell::SHCreateMemStream,
     },
 };
 use zeroize::Zeroizing;
@@ -31,6 +29,15 @@ pub(super) fn trusted_host(url: &str) -> Option<&str> {
         #[cfg(test)]
         "login.test" | "redirect.test" => Some(host),
         _ => None,
+    }
+}
+
+/// The committed top-level address, which a page cannot forge.
+pub(super) fn source(web: &ICoreWebView2) -> Option<Zeroizing<String>> {
+    unsafe {
+        let mut value = PWSTR::null();
+        web.Source(&mut value).ok()?;
+        Some(Zeroizing::new(take_pwstr(value)))
     }
 }
 
@@ -112,15 +119,11 @@ pub(super) unsafe fn start(
     web.add_SourceChanged(
         &SourceChangedEventHandler::create(Box::new(move |web, _| {
             if let (Some(window), Some(web)) = (weak.upgrade().filter(|w| !w.closed.get()), web) {
-                let mut value = PWSTR::null();
-                web.Source(&mut value)?;
-                let url = Zeroizing::new(take_pwstr(value));
-                if let Some(host) = trusted_host(&url) {
-                    let title = format!(
-                        "{host}   ·   账号授权 {:02}   |   CodexDock 内置浏览器",
-                        window.number
-                    );
-                    SetWindowTextW(window.hwnd, &HSTRING::from(title))?;
+                let Some(url) = source(&web) else {
+                    return Ok(());
+                };
+                if trusted_host(&url).is_some() {
+                    window.retitle(&url);
                 } else if login.is_destination(&url) {
                     window.finish(match login.callback(&url) {
                         Ok(callback) => Event::Redirect(callback),

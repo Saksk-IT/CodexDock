@@ -69,6 +69,7 @@ impl Window {
                 controller: OnceCell::new(),
                 closed: Cell::new(false),
                 event: Default::default(),
+                note: Cell::new(""),
             });
             // The HWND owns one reference until WM_NCDESTROY. The Browser
             // owner synchronously destroys it on cancel, replacement or drop.

@@ -2,7 +2,10 @@
 //! outcomes. The normal login poll closes the view outside of WebView2 callbacks.
 use crate::webview;
 mod navigation;
+mod pilot;
 mod window;
+
+pub(super) use pilot::{Outcome, Pilot};
 
 use super::{Callback, Entry, Profile};
 use anyhow::{ensure, Context, Result};
@@ -15,10 +18,14 @@ use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     Microsoft::Web::WebView2::Win32::*,
 };
-use windows::Win32::{
-    Foundation::HWND,
-    UI::WindowsAndMessaging::{
-        DestroyWindow, GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            DestroyWindow, FlashWindow, GetForegroundWindow, IsIconic, SetForegroundWindow,
+            SetWindowTextW, ShowWindow, SW_RESTORE,
+        },
     },
 };
 
@@ -37,6 +44,7 @@ struct Window {
     closed: Cell<bool>,
     event: RefCell<Option<Event>>,
     profile: Profile,
+    note: Cell<&'static str>,
 }
 
 pub(super) struct Browser(Rc<Window>);
@@ -79,6 +87,17 @@ impl Browser {
         self.0.event.take()
     }
 
+    /// Advance automatic filling. The title always starts with the real host.
+    pub fn drive(&self, pilot: &mut Pilot) -> Outcome {
+        let outcome = pilot.drive(&self.0);
+        match outcome {
+            Outcome::Same => {}
+            Outcome::Changed => self.0.notify(pilot.status, pilot.manual),
+            Outcome::Refused(message) => self.0.notify(message, true),
+        }
+        outcome
+    }
+
     pub fn focus(&self) -> Result<()> {
         ensure!(!self.0.closed.get(), "内置浏览器已关闭，请重新打开。");
         unsafe {
@@ -105,6 +124,39 @@ impl Drop for Browser {
 }
 
 impl Window {
+    fn notify(&self, note: &'static str, attention: bool) {
+        self.note.set(note);
+        if let Some(control) = self.controller.get() {
+            if let Some(url) = unsafe { control.CoreWebView2() }
+                .ok()
+                .and_then(|web| navigation::source(&web))
+            {
+                self.retitle(&url);
+            }
+        }
+        // Do not steal the focus from what the user is typing elsewhere.
+        if attention {
+            unsafe {
+                let _ = FlashWindow(self.hwnd, true);
+            }
+        }
+    }
+
+    fn retitle(&self, url: &str) {
+        let Some(host) = navigation::trusted_host(url) else {
+            return;
+        };
+        let mut title = format!("{host}   ·   账号授权 {:02}", self.number);
+        if !self.note.get().is_empty() {
+            title += "   ·   ";
+            title += self.note.get();
+        }
+        title += "   |   CodexDock 内置浏览器";
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
+        }
+    }
+
     fn finish(&self, event: Event) {
         self.event.borrow_mut().get_or_insert(event);
     }

@@ -120,11 +120,22 @@ impl Login {
             c.t(x + 137., y + 250., 135., "返回登录页", 13, BLUE, true);
             c.hit(Rect(x + 112., y + 248., 102., 30.), ("focusAuth", 0));
         }
+        if ready && self.can_automate() {
+            c.glyph("lock", x + 226., y + 256., 14., BLUE);
+            c.t(x + 245., y + 250., 80., "自动填写", 13, BLUE, true);
+            c.hit(Rect(x + 220., y + 248., 94., 30.), ("autoAuth", 0));
+        }
         c.t(
             x + 24.,
             y + 277.,
             304.,
-            if self.proxy.is_some() {
+            if let Some(pilot) = &self.pilot {
+                if pilot.manual {
+                    "自动填写已暂停，请返回登录页处理。"
+                } else {
+                    "自动填写密码和 2FA，结束后清除会话。"
+                }
+            } else if self.proxy.is_some() {
                 "内置登录已使用代理，外部浏览器需单独设置。"
             } else if self.browser.is_some() {
                 "重开会话将关闭当前窗口，清除登录进度。"
@@ -180,6 +191,8 @@ impl Login {
             (self.failure.as_str(), RED)
         } else if let Some((hint, _)) = self.hint.filter(|(_, until)| *until > now) {
             (hint, GREEN)
+        } else if let Some(pilot) = &self.pilot {
+            (pilot.status, if pilot.manual { RED } else { BLUE })
         } else if self.private_error {
             ("无法解密本机登录资料，请手动登录或重新导入。", RED)
         } else {

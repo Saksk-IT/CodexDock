@@ -125,16 +125,17 @@ pub(super) fn message(c: &mut Canvas, n: &Message, action: Action, error: &str) 
     );
 }
 fn segments(c: &mut Canvas, r: Rect, labels: [&str; 2], second: bool, key: &'static str) {
+    let [first, last] = labels;
+    choices(c, r, &[(first, 0), (last, 1)], second as usize, key);
+}
+/// Each choice carries its own action value, so the order can change freely.
+fn choices(c: &mut Canvas, r: Rect, list: &[(&str, usize)], current: usize, key: &'static str) {
+    let width = r.2 / list.len() as f32;
     c.fill(r, LINE, 8.);
-    for (i, label) in labels.iter().enumerate() {
-        let selected = second == (i == 1);
-        let cell = Rect(
-            r.0 + 3. + i as f32 * r.2 / 2.,
-            r.1 + 3.,
-            r.2 / 2. - 6.,
-            r.3 - 6.,
-        );
-        c.hit(cell, (key, i));
+    for (i, (label, value)) in list.iter().enumerate() {
+        let selected = *value == current;
+        let cell = Rect(r.0 + 3. + i as f32 * width, r.1 + 3., width - 6., r.3 - 6.);
+        c.hit(cell, (key, *value));
         if selected || c.over(cell) {
             c.fill(cell, if selected { PAPER } else { BG }, 6.);
         }
@@ -419,13 +420,18 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     BG,
                 );
             }
-            segments(
-                c,
-                Rect(x, y + if d.full { 142. } else { 148. }, 544., 36.),
-                ["内置浏览器", "系统浏览器"],
-                d.external,
-                "authMode",
-            );
+            let bar = Rect(x, y + if d.full { 142. } else { 148. }, 544., 36.);
+            if d.can_automate() {
+                choices(
+                    c,
+                    bar,
+                    &[("自动授权", 2), ("内置浏览器", 0), ("系统浏览器", 1)],
+                    if d.auto { 2 } else { d.external as usize },
+                    "authMode",
+                );
+            } else {
+                segments(c, bar, ["内置浏览器", "系统浏览器"], d.external, "authMode");
+            }
             if d.full {
                 c.t(x, y + 201., 100., "本机资料", 14, INK, true);
                 c.t(x + 76., y + 203., 300., "仅在本机复制使用", 12, SUB, false);
@@ -462,7 +468,11 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     x,
                     y + 411.,
                     544.,
-                    "请核对授权页面和目标账号。验证码仅在当前周期内有效。",
+                    if d.auto {
+                        "在内置浏览器自动填写以上资料。遇到人机验证等步骤时由你完成。"
+                    } else {
+                        "请核对授权页面和目标账号。验证码仅在当前周期内有效。"
+                    },
                     13,
                     SUB,
                     false,
@@ -493,7 +503,9 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                 c.fill(Rect(x, y + 265., 544., 1.), LINE, 0.);
                 c.wrap(
                     Rect(x, y + 295., 544., 55.),
-                    if d.external {
+                    if d.auto {
+                        "在内置浏览器自动填写密码和 2FA。遇到人机验证或邮箱验证码时由你完成，之后自动继续。"
+                    } else if d.external {
                         "授权窗口提供独立链接，请复制到系统浏览器。完成后只提交本次授权的回调地址。"
                     } else {
                         "请先核对授权页面和目标账号。账号不匹配时不会覆盖现有资料。"
@@ -525,7 +537,12 @@ pub(super) fn draw(c: &mut Canvas, m: &Model, d: &Inspector, _offset: f32) -> f3
                     n.unit = !d.full;
                     n.title = "核对登录身份".into();
                     n.line = format!("{mail}   ·   本次授权的目标账号");
-                    n.info = "授权完成后核对实际登录身份。身份不匹配时禁止覆盖。".into();
+                    n.info = if d.auto {
+                        "将在官方登录页填写本机保存的密码和 2FA，并确认允许 Codex 访问此账号。身份不匹配时禁止覆盖。"
+                    } else {
+                        "授权完成后核对实际登录身份。身份不匹配时禁止覆盖。"
+                    }
+                    .into();
                     n.button = "确认授权".into();
                     n.icon = "guard";
                     ("authorizeTarget", 0)

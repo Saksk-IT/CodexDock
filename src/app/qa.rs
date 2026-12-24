@@ -3401,3 +3401,121 @@ impl App {
         );
     }
 }
+
+#[test]
+fn automatic_login_needs_complete_credentials_and_starts_from_the_dialog() {
+    use crate::tests;
+    use windows::Win32::{
+        Graphics::Gdi::*, System::Com::*, UI::WindowsAndMessaging::DestroyWindow,
+    };
+    let t = tests::Sandbox::new();
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let main = crate::create_window().unwrap();
+        let mut a = App::open(main, Canvas::create(main, 1280, 800).unwrap(), t.0.clone()).unwrap();
+        a.use_fixture_cli();
+        a.data.updates.automatic = false;
+        a.data.refresh = 0;
+        let rows = "auto@example.com----made up----GEZDGNBVGY3TQOJQ\nmail@example.com\nbad@example.com----made up----!!";
+        a.import_accounts(transfer::parse_text(rows).unwrap())
+            .unwrap();
+        assert_eq!(a.data.accounts.len(), 3);
+        for account in &mut a.data.accounts {
+            account.access = Access::Reauthorize;
+        }
+        // Optional native pictures of the two surfaces, light and dark.
+        let (w, h) = (1280, 800);
+        let mut data = std::ptr::null_mut();
+        let dc = CreateCompatibleDC(None);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, None, 0).unwrap();
+        let previous = SelectObject(dc, bitmap);
+        a.canvas.bind_test_dc(dc, w, h).unwrap();
+        a.canvas.test_scale(w as u32, h as u32, 96);
+        let save = |name: &str| {
+            if let Some(dir) = std::env::var_os("CODEXDOCK_TEST_IMAGES") {
+                let _ = GdiFlush();
+                let pixels = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize);
+                fs::write(PathBuf::from(dir).join(format!("{name}.bgra")), pixels).unwrap();
+            }
+        };
+        let offered = |a: &App| a.canvas.hits.iter().any(|(_, key)| *key == ("authMode", 2));
+        a.act(("nav", 1));
+        for k in [1, 2] {
+            a.act(("authSheet", k));
+            a.draw().unwrap();
+            assert!(!offered(&a) && !a.inspector.auto);
+            a.act(("authMode", 2));
+            assert!(!a.inspector.auto);
+            a.dismiss();
+        }
+        for full in [false, true] {
+            a.act((if full { "authFull" } else { "authSheet" }, 0));
+            for dark in [true, false] {
+                a.draw_theme(dark).unwrap();
+                save(&format!("dialog-{full}-{dark}"));
+            }
+            assert!(offered(&a) && a.inspector.auto && !a.inspector.external);
+            a.click_visible(("authMode", 1));
+            assert!(!a.inspector.auto && a.inspector.external);
+            a.draw().unwrap();
+            a.click_visible(("authMode", 0));
+            assert!(!a.inspector.auto && !a.inspector.external);
+            a.draw().unwrap();
+            a.click_visible(("authMode", 2));
+            a.draw().unwrap();
+            a.click_visible(("reviewIdentity", 0));
+            a.draw_theme(false).unwrap();
+            save(&format!("identity-{full}"));
+            if !full {
+                a.dismiss();
+            }
+        }
+        // The worker only reports its link through tick, which would open the
+        // real site. Inspect the attempt and cancel it before the next tick.
+        a.click_visible(("authorizeTarget", 0));
+        assert!(a.popup.is_none());
+        let id = a.data.accounts[0].id.clone();
+        let hwnd = a.auth_hwnd(0);
+        let panel = |a: &mut App, name: &str| {
+            let auth = &a.authorizations[&id];
+            let c = &mut a.canvas;
+            c.start();
+            c.fill(Rect(0., 0., 1280., 800.), PAPER, 0.);
+            auth.login.draw(&auth.window.as_ref().unwrap().form, c);
+            c.finish().unwrap();
+            save(name);
+        };
+        assert!(!a.authorizations[&id].login.can_automate());
+        panel(&mut a, "panel-auto");
+        a.panel_action(hwnd, "back");
+        assert!(!a.authorizations.contains_key(&id));
+        // The plain entry stays manual until automatic filling is chosen there.
+        a.act(("login", 0));
+        assert!(a.authorizations[&id].login.can_automate());
+        let hwnd = a.auth_hwnd(0);
+        let window = a.authorizations.get_mut(&id).unwrap().window.as_mut();
+        window.unwrap().form.error = "上次的错误".into();
+        a.panel_action(hwnd, "autoAuth");
+        assert!(a.auth_window(0).form.error.is_empty());
+        assert!(!a.authorizations[&id].login.can_automate());
+        a.panel_action(hwnd, "back");
+        assert!(a.authorizations.is_empty());
+        SelectObject(dc, previous);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(dc);
+        drop(a);
+        DestroyWindow(main).unwrap();
+        CoUninitialize();
+    }
+}
