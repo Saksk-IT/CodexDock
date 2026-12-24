@@ -2,7 +2,7 @@
 
 CodexDock 是一款本地多实例工作台，支持 Windows x64 和 [Apple Silicon Mac](docs/macOS.md)。你可以为不同项目分别启动 Codex 桌面版或 CLI，集中管理账号、查看额度，在切换账号后继续原来的会话。Mac 版还可以从独立实例启动 ChatGPT。
 
-[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.19) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.21) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
+[**下载 Mac 版 · M 系列**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.19) · [**下载 Windows 免安装版**](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.22) · [使用手册](docs/使用手册.md) · [历史版本](https://github.com/Saksk-IT/CodexDock/releases) · [反馈问题](https://github.com/Saksk-IT/CodexDock/issues/new/choose)
 
 [![Windows CI](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saksk-IT/CodexDock/actions/workflows/ci.yml)
 
@@ -47,7 +47,7 @@ CodexDock 使用已有的登录文件只读查询。无法核对账号身份或�
 
 ## Windows 首次运行
 
-1. 在 [Windows 正式版](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.21) 的 **Assets** 中下载 `CodexDock-windows-x86_64-版本号.exe`，放进本机可写目录，双击启动。
+1. 在 [Windows 正式版](https://github.com/Saksk-IT/CodexDock/releases/tag/v0.5.22) 的 **Assets** 中下载 `CodexDock-windows-x86_64-版本号.exe`，放进本机可写目录，双击启动。
 2. 在「账号库」中添加自己的账号。在「工作台」点击「新建实例」，绑定账号后选择「启动实例」。
 3. 先确认实例可以正常工作，再按需开启任务栏监控、自动恢复或代理。关闭主窗口会收起到托盘，退出时请选择「彻底退出」。
 
